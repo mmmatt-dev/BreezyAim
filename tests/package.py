@@ -211,10 +211,11 @@ def windows(folder):
         os.startfile(f'breezyaim://replay/{GOOD}')
         until('a link opens the game', lambda: any('/scene' in a for a in asked))
         time.sleep(2)
-        # As a double-click does it, but waiting for the game, which only ends well if it could play the file.
-        ask = f"(Start-Process -FilePath '{folder / 'from a friend/Größe 1.breezy'}' -Wait -PassThru).ExitCode"
-        done = subprocess.run(['powershell', '-NoProfile', '-Command', ask], capture_output=True, text=True, timeout=120)
-        check('Windows opens shared replays with the game', done.stdout.strip() == '0', done.stdout + done.stderr)
+        # As a double-click does it, but waiting for the game. A damaged one shows that it was really read.
+        for name, code in ('from a friend/Größe 1.breezy', 0), ('broken.breezy', 1):
+            ask = f"(Start-Process -FilePath '{folder / name}' -Wait -PassThru).ExitCode"
+            done = subprocess.run(['powershell', '-NoProfile', '-Command', ask], capture_output=True, text=True, timeout=120)
+            check(f'Windows opens {name} with the game', done.stdout.strip() == str(code), done.stdout + done.stderr)
     subprocess.run([next(place.glob('unins*.exe')), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], check=True, timeout=120)
     # It carries on from a copy of itself.
     until('uninstalled', lambda: not (place / 'BreezyAim.exe').exists() and not shortcut.exists())

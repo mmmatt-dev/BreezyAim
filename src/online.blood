@@ -1,4 +1,4 @@
-/// Leaderboards on the server in `server/`. Runs only go there while the player is logged in, or when they submit one.
+/// Leaderboards on the server in `server/`. Runs only go there while the player is logged in, with automatic personal best uploads.
 ///
 /// Requests go through the system's `curl`, because Blood's own TLS has not been audited yet.
 namespace aim
@@ -41,13 +41,27 @@ fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.Io
 
 /// Send a request and return the answer, or fail with what the server says is wrong.
 fn Online.send(o: Online, method: str, path: str, body: Option<[u8]>) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.send_as(method, path, body, "")?
+}
+
+fn Online.send_as(o: Online, method: str, path: str, body: Option<[u8]>, login: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     let cmd = std.sys.command("curl")
     // -q leaves the player's own curl settings out of it. The status follows the answer.
     for word in ["-q", "--silent", "--show-error", "--proto", if is_local(o.server) { "=http" } else { "=https" }, "--connect-timeout", "10", "--max-time", "30",
         "--max-filesize", "4194304", "--request", method.clone(), "--write-out", "%{http_code}"] { std.sys.arg(mut cmd, word) }
-    if std.sys.Fs.exists(o.token_path())? { for word in ["--header", "@${o.token_path()}"] { std.sys.arg(mut cmd, word) } }
     let sent = "${o.home}/online/${hex(random_bytes(8)?)}.body"
     defer { let _ = (try std.sys.Fs.remove(sent)).ok() }
+    // Pin an upload to its original account even if a different login replaces the header while curl starts.
+    let pinned = "$sent.header"
+    defer { if !login.is_empty() { let _ = (try std.sys.Fs.remove(pinned)).ok() } }
+    let header = o.token_path()
+    if !login.is_empty() {
+        let bytes = std.sys.Fs.read(header)?
+        if sha(std.text.from_utf8_lossy(bytes)) != login { fail Problem { message: "Login changed" } }
+        write_private(pinned, bytes)?
+        header = pinned.clone()
+    }
+    if std.sys.Fs.exists(header)? { for word in ["--header", "@$header"] { std.sys.arg(mut cmd, word) } }
     if body is .Some(bytes) {
         write_private(sent, bytes)?
         for word in ["--header", "content-type: application/octet-stream", "--data-binary", "@$sent"] { std.sys.arg(mut cmd, word) }
@@ -83,7 +97,7 @@ fn Online.login(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.R
     open_page(login.page)?
     for _ in 0..LOGIN_WAIT_MS / LOGIN_ASK_MS {
         std.sys.Clock.sleep(std.time.millis(LOGIN_ASK_MS.to_i64()))
-        if o.collect(login)? is .Some(player) { return "{\"logged_in\":true,\"player\":${std.json.encode(player)}}" }
+        if o.collect(login.secret, "")? is .Some(player) { return "{\"logged_in\":true,\"player\":${std.json.encode(player)}}" }
     }
     fail Problem { message: "Nobody logged in within 10 minutes. Try again" }
 }
@@ -96,13 +110,16 @@ fn Online.begin_login(o: Online) -> Login needs { std.sys.Random } fails { Probl
     Login { secret: secret, code: "${std.text.upper(code[0..4])}-${std.text.upper(code[4..8])}", page: "${o.server}/login?code=$code" }
 }
 
-fn Online.collect(o: Online, login: Login) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
-    let secret = login.secret.clone()
-    let said = o.ask("POST", "/login/token", .Some("{\"secret\":\"$secret\"}"))?
+fn Online.collect(o: Online, secret: str, ticket: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let extra = if ticket.is_empty() { "" } else { ",\"ticket\":\"$ticket\"" }
+    let said = o.ask("POST", "/login/token", .Some("{\"secret\":\"$secret\"$extra}"))?
     let .Some(token) = text_arg(said, "token") else { return .None }
     // It becomes a header, so take nothing but a token.
     if token.len() != 64 || !all_hex(token) { fail Problem { message: "The leaderboard server gave an unreadable answer" } }
-    write_private(o.token_path(), std.bytes.of_str("Authorization: Bearer $token\n"))?
+    let header = "Authorization: Bearer $token\n"
+    // Older logins predate the notice about publishing saved PBs.
+    write_private("${o.token_path()}.sync", std.bytes.of_str(sha(header)))?
+    write_private(o.token_path(), std.bytes.of_str(header))?
     .Some(text_arg(said, "player") ?? "")
 }
 
@@ -120,13 +137,13 @@ fn Saved.public_copy(s: Saved) -> std.bytes.Bytes {
     write_replay(Meta { look: "{}", played: .None, rules: s.meta.rules.clone(), run: s.meta.run.clone(), summary: s.meta.summary.clone(), kind: s.meta.kind.clone(), complete: s.meta.complete }, s.events)
 }
 
-fn Online.submit(o: Online, s: Saved) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+fn Online.submit(o: Online, s: Saved, login: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     if s.meta.kind != "player" { fail Problem { message: "Only runs that you played yourself can be submitted" } }
     if !s.meta.complete { fail Problem { message: "Only finished runs can be submitted" } }
     s.replay(0, 0)?
     if !std.sys.Fs.exists(o.token_path())? { fail Problem { message: "Log in first: aim login" } }
     let points = if s.meta.summary.points is .Some(p) { "?points=${std.json.encode(p)}" } else { "" }
-    std.text.from_utf8_lossy(o.send("POST", "/api/runs$points", .Some(s.public_copy()))?)
+    std.text.from_utf8_lossy(o.send_as("POST", "/api/runs$points", .Some(s.public_copy()), login)?)
 }
 
 /// The ID of the leaderboard with this name or ID.
@@ -222,13 +239,21 @@ fn Online.check_board(o: Online, id: str) -> Checked needs { std.sys.Fs, std.sys
 /// The commands that use the server. `None` for any other.
 fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         needs { std.tasks.Tasks, Stage, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !"update login logout submit leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
+    if !"update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
     let o = Online.open(home)?
     .Some(match name {
         "update" => o.update(flag(args, "check"))?
-        "login" => o.login()?
+        "login" => {
+            let result = o.login()?
+            let runs = Runs.open(home)?
+            let q = BoardQueue.new()
+            defer { BoardQueue.release(move q) }
+            q.sync_bests(o, runs)
+            q.jobs.close()
+            q.submit_runs(home, .Ok(o))
+            result
+        }
         "logout" => o.logout()?
-        "submit" => o.submit(Runs.open(home)?.load(need_arg(args, "run")?)?)?
         "leaderboard" => {
             let path = if text_arg(args, "scenario") is .Some(wanted) { "/api/boards/${o.find_board(wanted)?}" } else { "/api/boards" }
             o.ask("GET", path, .None)?.encode()

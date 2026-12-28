@@ -96,18 +96,15 @@ fn watch(home: str, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env,
     finished
 }
 
-fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q: BoardQueue) -> After needs { Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q: BoardQueue) -> After needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     let chart = r.chart(fresh)
     loop {
         let action = g.results_with(r, mut chart, q)?
         chart.party_ms = PARTY_MS
         if action is .Online { act } {
+            let before = g.shelf.board.logged_in
             g.scorecard_online(r, chart, act)?
-            if g.closed { return .Exit }
-            continue
-        }
-        if action is .Submit {
-            g.submit_run(q, r.shown_id())
+            if !before && g.shelf.board.logged_in && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
             if g.closed { return .Exit }
             continue
         }
@@ -137,7 +134,7 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
 }
 
 fn Game.scorecard_online(mut g: Game, r: Results, chart: Chart, act: Act)
-        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
     g.shelf.board.prepare(act)
     defer { g.shelf.board.loading = .None }
     if g.shelf.board.loading != .None { g.draw_results(r, chart, .None, .None)? }
@@ -204,7 +201,7 @@ fn random_seed() -> u64 needs { std.sys.Random } fails { Problem } {
 
 /// Keep one window open between runs. Returns the last run saved.
 fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
-        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     if std.os.target() is .Wasm || g.desk.is_empty() { return session_loop(mut g, home, launch, q)? }
@@ -226,7 +223,7 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
 }
 
 fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option<Row>
-        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
     let runs = Runs.open(home)?
     let look = launch.look.clone()
     // Refuse a bad launch before opening a window.
@@ -242,6 +239,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     g.shelf.looking = !g.desk.is_empty() && can_update(home)
     if !(std.os.target() is .Wasm) && (try Online.open(home)).ok() is .Some(o) {
         g.shelf.board.logged_in = (try std.sys.Fs.exists(o.token_path())).ok() ?? false
+        if g.shelf.board.logged_in { q.sync_bests(o, runs) }
     }
     let selected: u64 = 0
     let ready = false
@@ -277,7 +275,9 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Online { at, act } => {
                     selected = at
+                    let before = g.shelf.board.logged_in
                     g.online_action(list.entries, at, act)?
+                    if !before && g.shelf.board.logged_in && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
                     continue
                 }
                 .Recent { at, n } => { selected = at; recent = .Some(n) }
@@ -354,7 +354,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                         let saved = runs.load(g.shelf.records[k].runs[n].id)?
                         let report = results(runs, saved.meta.row(), saved.replay(0, 0)?, entry)
                         match g.scorecard_with(runs, move report, false, q)? {
-                            .Exit | .Online | .Submit | .Share | .Watch | .Select | .Technique => { break }
+                            .Exit | .Online | .Share | .Watch | .Select | .Technique => { break }
                             .Library => { continue }
                             .Retry { next } => { choice = next }
                         }
@@ -410,7 +410,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             rules.fov = p.fov
             let row = runs.save_played(rules, p.look, p.run.score, p.events, "player", .Some(p.played))?
             latest = .Some(row.clone())
-            g.shelf.board.finished(q, home, row)
+            g.shelf.board.finished(q, home, runs, row)
             if row.complete { g.shelf.scores(runs); done = .Some((row, p.run.clone())) }
         }
         save_changes(home, mut look, g.look)?
@@ -418,7 +418,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
         if !(g.restart is .Default) { choice = g.restart; ready = true; continue }
         if done is .Some(d) {
             match g.scorecard_with(runs, move results(runs, d.0, d.1, active), true, q)? {
-                .Exit | .Online | .Submit | .Share | .Watch | .Select | .Technique => { break }
+                .Exit | .Online | .Share | .Watch | .Select | .Technique => { break }
                 .Library => {}
                 .Retry { next } => { choice = next; ready = true }
             }

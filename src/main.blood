@@ -99,13 +99,13 @@ fn play_once(home: str, mut look: Look, mut rules: Rules) -> str
     let runs = Runs.open(home)?
     let row = runs.save_played(rules, played.look, played.run.score, played.events, "player", .Some(played.played))?
     let text = std.json.encode(row)
-    let .Some(said) = submit_finished(home, row) else { return text }
+    let .Some(said) = submit_finished(home, runs, row) else { return text }
     "${text[..text.len() - 1]},\"leaderboard\":${std.json.encode(said)}}"
 }
 
 /// Commands that open the window, play sound or use the leaderboard server.
 fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
-        needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     if call_online(home, name, args)? is .Some(done) { return done }
     let cancelled = "{\"cancelled\":true}"
     match name {
@@ -251,7 +251,7 @@ fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Cl
 }
 
 fn run_cli(home: str, given: Vec<str>) -> str
-        needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     // The system opens an installed game with `open`, and a link or a shared replay if there is one.
     let words: Vec<str> = if given.is_empty() || given.len() == 1 && given[0] == "open" { ["browse"] } else { given.clone() }
     let name = words[0].clone()
@@ -296,7 +296,8 @@ fn run_cli(home: str, given: Vec<str>) -> str
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
         let given = std.os.args()
-        let alone = (given.is_empty() || given[0] == "open") && screen.opened_alone()
+        // Without a window nobody is there to close a box either, and the game would wait for them for ever.
+        let alone = (given.is_empty() || given[0] == "open") && screen.opened_alone() && std.sys.Env.var("AIM_HEADLESS").is_none()
         let problem = try {
             let text = run_cli(home_folder(), given)?
             if !alone { std.sys.Stdio.write_out(text)? }

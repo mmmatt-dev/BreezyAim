@@ -3,18 +3,65 @@
 namespace aim
 
 /// What the player agrees to by logging in.
-const PUBLIC_NOTICE: str = "While you're logged in, every finished run on a leaderboard scenario is submitted automatically.\nYour Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public."
+const PUBLIC_NOTICE: str = "Signing in automatically uploads your saved and future personal bests for published leaderboards.\nYour Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public."
 
-/// `Held` runs were finished while logged out, and `Skipped` ones have no leaderboard. Neither leaves this computer.
+/// A held run can become eligible after login. Skipped setups have no leaderboard.
 @derive(Copy, Eq) enum PostState { Held, Sending, Skipped, Done, Failed }
 struct Post { state: PostState, text: str = "" }
-struct PostJob { run: str, login: str }
+struct PostJob { run: str, login: str, bests: Map<str, Past> = Map.new() }
 struct PostReply { run: str, board: str = "", accepted: bool = false, post: Post }
 
 /// What the server has said, so that private setups and runs below the player's best are never uploaded.
 struct Known { boards: Vec<str> = [], best: Map<str, f64> = Map.new() }
 
 fn Row.can_submit(row: Row) -> bool { row.kind == "player" && row.complete }
+
+/// Keep the first run to reach each score. Runs are indexed oldest first.
+fn Runs.personal_bests(runs: Runs) -> Map<str, Past> {
+    let bests: Map<str, Past> = Map.new()
+    for row in runs.rows {
+        if !row.can_submit() { continue }
+        if bests.get_view(row.variant) is .Some(old) && old.score >= row.score() { continue }
+        bests.insert(row.variant.clone(), Past { id: row.run.clone(), score: row.score() })
+    }
+    bests
+}
+
+fn Runs.new_best(runs: Runs, row: Row) -> bool {
+    if !row.can_submit() { return false }
+    for old in runs.rows {
+        if old.variant == row.variant && old.run != row.run && old.can_submit() && old.score() >= row.score() { return false }
+    }
+    true
+}
+
+/// Queue the local bests together so the worker can compare them in one request.
+fn BoardQueue.sync_bests(q: BoardQueue, o: Online, runs: Runs) needs { std.sys.Fs } {
+    let login = (try o.login_id()).ok() ?? ""
+    if login.is_empty() || (std.sys.Fs.read_text("${o.token_path()}.sync") ?? "") != login { return }
+    let bests = runs.personal_bests()
+    if !bests.is_empty() { let _ = q.jobs.try_send(PostJob { run: "", login: login, bests: bests }) }
+}
+
+fn BoardQueue.upload_bests(q: BoardQueue, o: Online, runs: Runs, job: PostJob, mut known: Known)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if (o.login_id() ?? "") != job.login { return }
+    let list = (try o.ask("GET", "/api/bests", .None)).ok() ?? { return }
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        let board = text_arg(item, "id") ?? ""
+        let .Some(local) = job.bests.get_view(board) else { continue }
+        if !known.boards.contains(board) { known.boards.push(board.clone()) }
+        if number_arg(item, "score") is .Some(score) {
+            known.best.insert("${job.login}/$board", score)
+            if score >= local.score { continue }
+        }
+        let reply = o.post(runs, PostJob { run: local.id.clone(), login: job.login.clone() }, mut known)
+        let stop = reply.post.state == .Held || (reply.post.state == .Failed && (q.jobs.is_closed() || reply.post.text.contains("Too many uploads")))
+        let _ = q.posts.try_send(move reply)
+        if stop { break }
+    }
+}
 
 /// Tells one login from another without giving the token away. Empty when logged out.
 fn Online.login_id(o: Online) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -36,7 +83,7 @@ fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostRep
         if known.best.lookup(key) is .Some(best) && saved.meta.row().score() <= best {
             return PostReply { run: job.run.clone(), board: board, post: Post { state: .Done, text: standing(best) } }
         }
-        let said = o.submit(saved)?
+        let said = o.submit(saved, job.login)?
         let text = submission(said)?
         let reply = std.json.Value.parse(said) ?? { fail damaged() }
         let accepted = flag(reply, "accepted")
@@ -55,6 +102,7 @@ fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Probl
     let known = Known {}
     loop {
         let job = q.jobs.recv() ?? { return }
+        if !job.bests.is_empty() { q.upload_bests(o, runs, job, mut known); continue }
         let reply = o.post(runs, job, mut known)
         let failed = reply.post.state == .Failed
         let _ = q.posts.try_send(move reply)
@@ -63,12 +111,9 @@ fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Probl
 }
 
 /// A run was just finished and saved.
-fn Rankings.finished(mut r: Rankings, q: BoardQueue, home: str, row: Row) needs { std.sys.Env, std.sys.Fs } {
-    if std.os.target() is .Wasm || !row.can_submit() { return }
-    r.send(q, home, row.run)
-}
-
-fn Rankings.send(mut r: Rankings, q: BoardQueue, home: str, run: str) needs { std.sys.Env, std.sys.Fs } {
+fn Rankings.finished(mut r: Rankings, q: BoardQueue, home: str, runs: Runs, row: Row) needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Wasm || !runs.new_best(row) { return }
+    let run = row.run.clone()
     // Without a readable login or a usable server address, the run counts as finished while logged out.
     let o = (try Online.open(home)).ok()
     let login = if o is .Some(server) { (try server.login_id()).ok() ?? "" } else { "" }
@@ -99,12 +144,6 @@ fn Rankings.collect(mut r: Rankings, q: BoardQueue) -> bool {
 
 fn Rankings.sending(r: Rankings, run: str) -> bool { if r.posts.get_view(run) is .Some(p) { p.state == .Sending } else { false } }
 
-/// Logged-in players only need the button for a run that wasn't submitted when it finished.
-fn Rankings.offers(r: Rankings, run: str) -> bool {
-    if !r.logged_in { return true }
-    if r.posts.get_view(run) is .Some(p) { p.state == .Held || p.state == .Failed } else { false }
-}
-
 /// One line for the results screen. Only the first sentence of an error fits.
 fn Post.line(p: Post) -> str {
     match p.state {
@@ -116,11 +155,11 @@ fn Post.line(p: Post) -> str {
 }
 
 /// For a single attempt, whose window has already closed. `None` when logged out.
-fn submit_finished(home: str, row: Row) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
-    if !row.can_submit() { return .None }
+fn submit_finished(home: str, runs: Runs, row: Row) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if !runs.new_best(row) { return .None }
     let o = (try Online.open(home)).ok() ?? { return .None }
     let login = (try o.login_id()).ok() ?? ""
     if login.is_empty() { return .None }
     let known = Known {}
-    .Some(o.post(Runs { folder: "$home/runs" }, PostJob { run: row.run.clone(), login: login }, mut known).post.text.clone())
+    .Some(o.post(runs, PostJob { run: row.run.clone(), login: login }, mut known).post.text.clone())
 }

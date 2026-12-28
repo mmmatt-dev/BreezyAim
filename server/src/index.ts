@@ -194,6 +194,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []
     const isBoard = /^[0-9a-f]{20}$/.test(id), isRun = /^[0-9a-f]{32}$/.test(id), isPlayer = /^[1-9][0-9]{0,14}$/.test(id)
     switch (`${request.method} ${kind}${id && '/id'}${what && `/${what}`}`) {
+        case 'GET bests': {
+            const player = await whoSent(request, env)
+            const { results } = await env.DB.prepare(`SELECT b.id, r.score FROM boards b
+                LEFT JOIN runs r ON r.board = b.id AND r.player = ? AND r.best = 1`).bind(player.id).all()
+            return json(results, { 'cache-control': 'private, no-store' })
+        }
         case 'GET me': { const { id, name, admin } = await whoSent(request, env); return json({ player_id: id, player: name, admin }) }
         case 'DELETE me': return logout(request, env)
         case 'GET boards': return boards(env)

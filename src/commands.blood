@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
-const TOOLS: [Tool; 41] = [
+const TOOLS: [Tool; 40] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run or a .breezy file that someone shared.", args: "run:string!" },
@@ -53,11 +53,10 @@ const TOOLS: [Tool; 41] = [
     Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
     Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page.", args: "" },
     Tool { cli: "update", mcp: "update_game", about: "Bring the game to the newest version, or only check for one. Ask the player first.", args: "check:boolean" },
-    Tool { cli: "login", mcp: "login", about: "Log in to the online leaderboards. Opens the browser and waits for the player. While logged in, finished runs on leaderboard scenarios are submitted automatically and their scores and replays are public. Ask the player first.", args: "" },
+    Tool { cli: "login", mcp: "login", about: "Log in to the online leaderboards. Opens the browser and waits for the player. Existing and future personal bests on leaderboard scenarios are uploaded automatically with public replays. Ask the player first.", args: "" },
     Tool { cli: "logout", mcp: "logout", about: "Forget the login on this computer.", args: "" },
     Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all.", args: "scenario:string" },
-    Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. If logged in, a finished run is submitted.", args: "scenario:string! seed:integer sensitivity:number fov:number" },
-    Tool { cli: "submit", mcp: "submit_run", about: "Put an earlier run on its leaderboard, where anyone can watch the replay. New runs are submitted by themselves while logged in. Ask the player first.", args: "run:string!" },
+    Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. If logged in, a new personal best is submitted.", args: "scenario:string! seed:integer sensitivity:number fov:number" },
     Tool { cli: "watch-online", mcp: "watch_online", about: "Check a run from a leaderboard, then watch it.", args: "run:string!" },
     Tool { cli: "check-board", mcp: "check_leaderboard", about: "Simulate every run on a leaderboard and list those whose score is wrong.", args: "scenario:string!" },
     Tool { cli: "publish", mcp: "publish_leaderboard", about: "Admins only. Open a leaderboard for a run's scenario, exactly as it was played.", args: "run:string!" },
