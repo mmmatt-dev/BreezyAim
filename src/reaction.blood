@@ -1,0 +1,50 @@
+/// Reaction times for single-target drills, measured on the input timeline.
+namespace aim
+
+@repr(C) @derive(Copy)
+struct Latency { life: u64 = 0, count: u64 = 0, total: u64 = 0 }
+
+fn Latency.first(mut l: Latency, life: u64, ns: u64) {
+    if l.life == life { return }
+    l.life = life
+    l.count += 1
+    l.total += ns
+}
+
+fn Latency.mean(l: Latency) -> Option<f64> {
+    if l.count == 0 { .None } else { .Some(round_to(l.total.to_f64() / l.count.to_f64() / MS.to_f64(), 3)) }
+}
+
+fn Latency.label(l: Latency) -> str {
+    if l.mean() is .Some(ms) { "${std.f64.round(ms).to_u64()} ms" } else { "--" }
+}
+
+@repr(C) struct Reaction {
+    life: u64 = 0, start: u64 = 0, appearances: u64 = 0, expired: u64 = 0
+    movement: Latency = Latency {}, shot: Latency = Latency {}, hit: Latency = Latency {}
+}
+
+fn Reaction.see(mut r: Reaction, life: u64, at: u64) {
+    if r.life == life { return }
+    r.life = life
+    r.start = at
+    r.appearances += 1
+}
+
+fn Reaction.motion(mut r: Reaction, at: u64) { r.movement.first(r.life, at - r.start) }
+fn Reaction.fire(mut r: Reaction, at: u64) { r.shot.first(r.life, at - r.start) }
+fn Reaction.land(mut r: Reaction, at: u64) { r.hit.first(r.life, at - r.start) }
+
+@derive(std.Json, Eq)
+struct ReactionSummary {
+    appearances: u64, expired: u64
+    movements: u64, shots: u64, hits: u64
+    mean_movement_ms: Option<f64>, mean_shot_ms: Option<f64>, mean_hit_ms: Option<f64>
+}
+
+fn Reaction.summary(r: Reaction) -> Option<ReactionSummary> {
+    if r.appearances == 0 { return .None }
+    .Some(ReactionSummary { appearances: r.appearances, expired: r.expired,
+        movements: r.movement.count, shots: r.shot.count, hits: r.hit.count,
+        mean_movement_ms: r.movement.mean(), mean_shot_ms: r.shot.mean(), mean_hit_ms: r.hit.mean() })
+}

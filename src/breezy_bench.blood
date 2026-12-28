@@ -1,0 +1,74 @@
+/// The scenarios that ship with the game. Local copies and imports stay in player data.
+namespace aim
+
+fn breezy_bench() -> Vec<Scenario> {
+    // Stagger opportunities to flatten each axis so the two never stop together.
+    let horizontal = Track { way: "sideways", limit: 800.0, moves: [
+        Move { name: "Sweep", chance: 76.0, turn: 1.0, speed: just(380.0), seconds: span(0.38, 1.02), accel: 1430.0 },
+        Move { name: "Vertical line", during: span(0.26, 0.45), chance: 24.0, turn: 0.0, speed: just(0.0), seconds: span(0.36, 0.56), accel: 1430.0, next: ["Sweep"] },
+        Move { name: "Vertical finish", during: span(0.75, 0.98), chance: 24.0, turn: 0.0, speed: just(0.0), seconds: span(0.36, 0.56), accel: 1430.0, next: ["Sweep"] }
+    ] }
+    let vertical = Track { way: "vertical", limit: 360.0, moves: [
+        Move { name: "Rise and fall", chance: 65.0, turn: 1.0, speed: span(150.0, 178.88), seconds: span(0.46, 1.38), accel: 467.5 },
+        Move { name: "Level", during: span(0.02, 0.24), chance: 35.0, turn: 0.0, speed: just(0.0), seconds: span(0.5, 0.91), accel: 467.5, next: ["Rise and fall"] },
+        Move { name: "Level again", during: span(0.47, 0.73), chance: 35.0, turn: 0.0, speed: just(0.0), seconds: span(0.5, 0.91), accel: 467.5, next: ["Rise and fall"] }
+    ] }
+    let base = Scenario { name: "Snapglide", id: .Some("snapglide"), verified: .Some(true),
+        radius: whole(16), near: whole(1000), far: whole(1000), height: real(0.0),
+        score: .Some(Scoring { by: "time", each: 31.5 }), pattern: [horizontal, vertical],
+        about: .Some(About { description: "Match the ball through sweeping turns and straight runs.", moves: "Sweeps and straight runs", technique: "Flick to smoothness, Tension management" }) }
+    let all = ladder(base, [("Novice", Setup { size: 150.0, speed: 60.0 }), ("Easy", Setup { size: 120.0, speed: 90.0, acceleration: 85.0 }), ("Hard", Setup { size: 85.0, speed: 105.0, acceleration: 110.0 })])
+    for s in speed_matching() { all.push(s.clone()) }
+    all
+}
+
+/// The normal version, then its other levels.
+fn ladder(base: Scenario, levels: [(str, Setup); 3]) -> Vec<Scenario> {
+    let all = [base.clone()]
+    for level in levels {
+        all.push(Scenario { name: "${base.name} ${level.0}", id: .Some("${base.id ?? ""}-${std.text.lower(level.0)}"),
+            based_on: .Some(base.name.clone()), setup: .Some(level.1.clone()), ..base.clone() })
+    }
+    all
+}
+
+/// The same drill at two paces. The slow ball is smaller so that both are about as hard to stay on at every level.
+/// Speeds change in the same direction far more often than the ball turns, and never abruptly.
+fn speed_matching() -> Vec<Scenario> {
+    let fast = Scenario { name: "Swiftglide", id: .Some("swiftglide"), verified: .Some(true), radius: whole(22), near: whole(1000), far: whole(1000), height: real(0.0),
+        score: .Some(Scoring { by: "time", each: 31.5 }),
+        about: .Some(About { description: "Stay with a fast ball as it speeds up and slows down.", moves: "Long, fast sweeps", technique: "Speed matching, Smoothness" }),
+        pattern: [changing_pace(1000.0, 1957.0, [span(747.0, 933.0), span(1093.0, 1307.0), span(400.0, 560.0)], [span(0.75, 1.275), span(0.6, 0.975), span(0.6, 0.975)]),
+            Track { way: "vertical", limit: 300.0, moves: [Move { name: "Rise and fall", turn: 0.6, speed: span(120.0, 320.0), seconds: span(0.825, 1.5), accel: 622.0 }] }] }
+    let slow = Scenario { name: "Slowglide", id: .Some("slowglide"), radius: whole(7),
+        about: .Some(About { description: "Stay with a small, slow ball as it speeds up and slows down.", moves: "Long, slow sweeps", technique: "Speed matching, Smoothness" }),
+        pattern: [changing_pace(500.0, 427.0, [span(173.0, 227.0), span(280.0, 347.0), span(80.0, 127.0)], [span(1.05, 1.8), span(0.825, 1.35), span(0.825, 1.35)]),
+            Track { way: "vertical", limit: 180.0, moves: [Move { name: "Rise and fall", turn: 0.6, speed: span(33.0, 87.0), seconds: span(1.2, 2.25), accel: 159.0 }] }], ..fast.clone() }
+    let all = ladder(fast, [("Novice", Setup { size: 120.0, speed: 52.0 }), ("Easy", Setup { size: 109.0, speed: 75.0 }), ("Hard", Setup { size: 88.0, speed: 110.0 })])
+    for s in ladder(slow, [("Novice", Setup { size: 170.0, speed: 52.0 }), ("Easy", Setup { size: 128.5, speed: 75.0 }), ("Hard", Setup { size: 95.0, speed: 115.0 })]) { all.push(s.clone()) }
+    all
+}
+
+/// Sideways at a cruise, faster and slower, in that order. Only a cruise can start by turning around.
+fn changing_pace(limit: f64, accel: f64, speeds: [Span; 3], seconds: [Span; 3]) -> Track {
+    Track { way: "sideways", limit: limit, moves: [
+        Move { name: "Cruise", chance: 40.0, turn: 0.45, speed: speeds[0], seconds: seconds[0], accel: accel },
+        Move { name: "Speed up", chance: 30.0, turn: 0.0, most: 1, speed: speeds[1], seconds: seconds[1], accel: accel },
+        Move { name: "Slow down", chance: 30.0, turn: 0.0, most: 1, speed: speeds[2], seconds: seconds[2], accel: accel }
+    ] }
+}
+
+/// Keep the original playtest score and tuning keys private to serialisation.
+fn Scenario.playtest_key(mut s: Scenario) {
+    if !s.builtin() { return }
+    let legacy = match s.id ?? "" {
+        "snapglide" => "flick-and-flow-standard-177a7953",
+        "snapglide-novice" => "flick-and-flow-novice-9ea36486",
+        "snapglide-easy" => "flick-and-flow-easy-e7b3cceb",
+        "snapglide-hard" => "flick-and-flow-hard-6615f400",
+        _ => { return }
+    }
+    s.id = .Some(legacy)
+    s.source = "custom"
+    if s.based_on.is_some() { s.based_on = .Some("Flick and Flow Standard") }
+}

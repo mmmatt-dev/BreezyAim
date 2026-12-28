@@ -1,0 +1,93 @@
+namespace aim
+
+fn wall_fixture() -> Scenario {
+    let s = Scenario { name: "Wall", source: "custom", id: .Some("wall-test"),
+        speed: whole(0), chance: whole(0), targets: .Some(Group { wide: 500.0, high: 250.0 }),
+        setup: .Some(Setup { wall: .Some(Wall {}) }),
+        score: .Some(Scoring { by: "kills", each: 100.0, accuracy: true }) }
+    Wall {}.apply(mut s)
+    s
+}
+
+test "wall holds its positions until a kill and switches fire modes independently of health" {
+    let s = wall_fixture()
+    let look = Look.defaults()
+    let standard = make_rules(s, s.defaults(), 42, look)?
+    let c = standard.engine()
+    let run = Run.new(c)
+    assert run.foes.len() == 3 && c.arms.health == 1.0
+    let first = run.foes[0].target
+    let other = run.foes[1].target
+    run.advance(c, [], 1000)
+    assert run.foes[0].target == first && run.foes[1].target == other
+    run.aim.yaw = first.yaw
+    run.aim.pitch = first.pitch
+    run.advance(c, [trigger(1000, true)], 1100)
+    assert run.score.kills == 1 && run.score.value() == 100.0
+    assert run.foes[0].target != first && run.foes[1].target == other
+    for switching in [false, true] {
+        let setup = Setup { wall: .Some(Wall { targets: 5, hits: 3, switching: switching }), size: 125.0 }
+        let tuned = make_rules(s, setup, 42, look)?
+        let config = tuned.engine()
+        let r = Run.new(config)
+        assert r.foes.len() == 5 && config.radius == 40.0
+        r.aim.yaw = r.foes[0].target.yaw
+        r.aim.pitch = r.foes[0].target.pitch
+        r.advance(config, [trigger(0, true)], 120)
+        if switching { assert r.score.shots == 3 && r.score.kills == 1 }
+        else { assert r.score.shots == 1 && r.foes[0].left == 2.0 }
+    }
+}
+
+test "wall controls persist, reset and reproduce a small wobble" {
+    provide { std.sys.Host } {
+        let home = fresh("static")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let s = wall_fixture()
+        keep_scenario(home, s)?
+        let look = Look.defaults()
+        let original = make_rules(s, s.defaults(), 7, look)?
+        let list = catalogue(home, .None)?
+        let i = list.entries.find_index({ e => e.name == s.name }) ?? list.entries.len()
+        provide { std.Unsafe } { provide { std.tasks.PoolTasks, screen.System, speaker.System } {
+            provide { std.sys.Env.Fixed(quiet()) } {
+                let g = Game.open(plain_look())?
+                // Increment targets, size and hits. Toggle both switches, then change shape on General.
+                for row in 0..3u64 { g.typed.push(tap(1180.0, row_y(row))) }
+                for row in 3..5u64 { g.typed.push(tap(1090.0, row_y(row))) }
+                g.typed.push(tap(1020.0, 238.0))
+                g.typed.push(tap(1180.0, row_y(4)))
+                keys(mut g, [RETURN])
+                assert g.browse(mut list.entries, i, "")? is .Play { .. }
+                Game.close(move g)?
+            }
+        } }
+        let e = list.entries[i].clone()
+        assert e.size == 105.0 && e.shape == 1
+        let setup = e.setup()
+        assert setup.wall == .Some(Wall { targets: 4, hits: 2, switching: true, wobble: true })
+        write_tuning(home, s, setup)?
+        assert read_tuning(home, s)? == setup
+        let copy = save_copy(home, s, setup, "My wall")?
+        assert copy.verified.is_none() && read_sheet(std.bytes.of_str(definition(copy)))?.defaults() == setup
+        e.reset()
+        assert e.setup() == s.defaults()
+        let variants: Vec<str> = [original.variant.clone()]
+        for wall in [Wall { targets: 4 }, Wall { hits: 2 }, Wall { switching: true }, Wall { wobble: true }] {
+            let rules = make_rules(s, Setup { wall: .Some(wall) }, 7, look)?
+            assert !variants.contains(rules.variant)
+            variants.push(rules.variant.clone())
+        }
+        let c = make_rules(s, setup, 7, look)?.engine()
+        let a = Run.new(c)
+        let b = Run.new(c)
+        let start = a.foes[0].target
+        a.advance(c, [], 300)
+        b.advance(c, [], 300)
+        assert a.foes[0].target != start && a.foes[0].target == b.foes[0].target
+        assert std.f64.abs(a.foes[0].target.yaw - start.yaw) < 0.015
+        for w in [Wall { targets: 0 }, Wall { targets: 13 }, Wall { hits: 0 }, Wall { hits: 101 }] {
+            assert (try make_rules(s, Setup { wall: .Some(w) }, 7, look)).is_err()
+        }
+    }
+}

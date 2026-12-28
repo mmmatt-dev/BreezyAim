@@ -1,0 +1,139 @@
+/// Player coordinates in cm. Positive x is right and positive z is forward at zero yaw.
+namespace aim
+
+const WALK: u32 = 263
+const PACE_CM: f64 = 350.0
+
+@derive(Eq)
+struct Player {
+    speed: f64 = 0.0
+    heading_x: f64 = 0.0, heading_z: f64 = 0.0, pivot_x: f64 = 0.0, pivot_z: f64 = 0.0, last_turn: u64 = 0
+    keys: [bool; 4] = [false; 4]
+    x: f64 = 0.0, z: f64 = 0.0
+}
+
+/// Integrate between input events. Only ground actually covered counts, including when sliding along a wall.
+fn Player.walk(mut p: Player, yaw: f64, near: f64, ns: u64) -> f64 {
+    let side: f64 = if p.keys[1] == p.keys[3] { 0.0 } else if p.keys[3] { 1.0 } else { -1.0 }
+    let forward: f64 = if p.keys[0] == p.keys[2] { 0.0 } else if p.keys[0] { 1.0 } else { -1.0 }
+    if side == 0.0 && forward == 0.0 { return 0.0 }
+    let step = PACE_CM * ns.to_f64() / 1000000000.0 / length(side, forward)
+    let s = std.f64.sin(yaw)
+    let c = std.f64.cos(yaw)
+    // Even the corners stay inside the nearest orbit, including distance variants.
+    let limit = walk_limit(near)
+    let x = std.num.clamp(p.x + step * (c * side + s * forward), -limit, limit)
+    let z = std.num.clamp(p.z + step * (c * forward - s * side), -limit, limit)
+    let travel = length(x - p.x, z - p.z)
+    p.x = x
+    p.z = z
+    travel
+}
+
+/// The sine and cosine of the last angle asked for.
+@derive(Copy) struct Facing { of: f64 = 0.0, sin: f64 = 0.0, cos: f64 = 1.0 }
+
+/// Keep the seeded orbit in world space. Only the apparent angle and size change with the viewpoint.
+fn Foe.project(mut f: Foe, c: Config, p: Player) {
+    let yaw = f.bot.yaw + f.home
+    // The player moves more often than the target does.
+    if f.facing.of.to_bits() != yaw.to_bits() { f.facing = Facing { of: yaw, sin: std.f64.sin(yaw), cos: std.f64.cos(yaw) } }
+    let x = f.bot.distance * f.facing.sin - p.x
+    let z = f.bot.distance * f.facing.cos - p.z
+    let height = f.bot.height + c.height + f.bot.offset
+    f.depth = length(x, z)
+    f.target = Target { yaw: simulation_angle(x, z), pitch: simulation_angle(height, f.depth), shape: c.shape,
+        radius: std.f64.asin(std.f64.min(1.0, c.radius / length(f.depth, height))) }
+}
+
+fn walk_limit(near: f64) -> f64 { std.f64.min(250.0, near * 0.5) }
+
+/// Top-down view of the playable area. The short line points along the view.
+fn Canvas.footing(mut c: Canvas, r: Run, opacity: u32) {
+    let d = c.d
+    let x = 62.0 * d
+    let y = c.h - 62.0 * d
+    let half = 36.0 * d
+    let px = x + half * r.player.x / r.limit
+    let py = y - half * r.player.z / r.limit
+    c.opacity = opacity
+    c.fill(x - half - d, y - half - d, 2.0 * (half + d), 2.0 * (half + d), c.t.muted)
+    c.fill(x - half, y - half, 2.0 * half, 2.0 * half, c.t.well)
+    c.fill(x - d, y - d, 2.0 * d, 2.0 * d, c.t.muted)
+    c.line(px, py, px + 10.0 * d * std.f64.sin(r.aim.yaw), py - 10.0 * d * std.f64.cos(r.aim.yaw), 2.0 * d, ink(WHITE, c.faded(SOLID)))
+    c.fill(px - 3.0 * d, py - 3.0 * d, 6.0 * d, 6.0 * d, c.t.main)
+    c.opacity = 100
+}
+
+@derive(std.Json, Eq)
+struct Movement {
+    bonus: f64 = 0.0, metric: str = "speed", min_cm: f64 = 30.0, mode: str = "scaled", window_ms: u64 = 1000
+}
+
+@derive(Copy)
+struct WalkRule {
+    enabled: bool = false, add: bool = false, full: bool = false, speed: bool = false, turns: bool = false,
+    bonus: f64 = 0.0, min_cm: f64 = 0.0, window: u64 = 0
+}
+
+fn Movement.check(m: Movement) fails { Problem } {
+    if option_index("full scaled add", m.mode).is_none() { refuse("movement mode must be full, scaled or add")? }
+    if option_index("speed turns both", m.metric).is_none() { refuse("movement metric must be speed, turns or both")? }
+    if m.window_ms < 1 || m.window_ms > 60000 { refuse("window_ms must be from 1 to 60000")? }
+    check_span("min_cm", just(m.min_cm), 1.0, 500.0)?
+    check_span("bonus", just(m.bonus), 0.0, 1000000.0)?
+    if (m.mode == "add") != (m.bonus > 0.0) { refuse("Use a positive movement bonus only with add")? }
+}
+
+fn Movement.rule(m: Movement) -> WalkRule {
+    WalkRule { enabled: true, add: m.mode == "add", full: m.mode == "full",
+        speed: m.metric != "turns", turns: m.metric != "speed", bonus: m.bonus, min_cm: m.min_cm, window: m.window_ms * MS }
+}
+
+fn Arms.walking(a: Arms) -> bool { a.by == BY_MOVING || a.walk.enabled }
+
+/// Keep the last point still travelling along the established heading. A turn needs
+/// a new leg at least 90 degrees away, long enough to rule out key chatter.
+fn Player.turned(mut p: Player, before: Player, min_cm: f64, now: u64) -> bool {
+    let started = p.heading_x != 0.0 || p.heading_z != 0.0
+    if (p.x - before.x) * p.heading_x + (p.z - before.z) * p.heading_z > 0.000000001 {
+        p.pivot_x = p.x
+        p.pivot_z = p.z
+        return false
+    }
+    let dx = p.x - p.pivot_x
+    let dz = p.z - p.pivot_z
+    let length = length(dx, dz)
+    if length < min_cm { return false }
+    p.heading_x = dx / length
+    p.heading_z = dz / length
+    p.pivot_x = p.x
+    p.pivot_z = p.z
+    if started { p.last_turn = now }
+    started
+}
+
+fn WalkRule.credit(w: WalkRule, speed: f64, last: u64, now: u64) -> f64 {
+    if w.turns && (last == 0 || now - last >= w.window) { return 0.0 }
+    if !w.speed { return 1.0 }
+    if speed >= 0.999999 { return 1.0 }
+    if w.full { 0.0 } else { speed }
+}
+
+/// A shot is instantaneous. Probe one simulation step without moving the player.
+fn Run.shot_factor(r: Run, w: WalkRule, near: f64, at: u64) -> f64 {
+    if w.add { return 1.0 }
+    let probe = r.player.clone()
+    w.credit(std.f64.min(r.player.speed, probe.walk(r.aim.yaw, near, MS) * 1000.0 / PACE_CM), r.player.last_turn, at)
+}
+
+fn Run.reward_walk(mut r: Run, w: WalkRule, before: Player, travel: f64, at: u64, to: u64) -> f64 {
+    let seconds = (to - at).to_f64() / 1000000000.0
+    let credit = w.credit(travel / (PACE_CM * seconds), before.last_turn, at)
+    let turn = travel > 0.0 && r.player.turned(before, w.min_cm, to)
+    if turn { r.score.turns += 1 }
+    if !w.add { return credit }
+    if w.speed { r.score.bonus += w.bonus * seconds * credit }
+    else if turn { r.score.bonus += w.bonus }
+    1.0
+}

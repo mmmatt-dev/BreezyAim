@@ -1,0 +1,60 @@
+/// Learns how likely each count of a mouse is from real runs, for `recording_model.blood`:
+///   blood run --release training.main -- FOLDER... > model.txt
+/// Replays need the model they were written with, so once one has shipped, add a new one beside it under a new `FORMAT`
+/// instead of replacing it.
+namespace aim
+
+fn learn(folders: [str]) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let seen = Vec.filled<f64>(CELLS * KINDS, 0.0)
+    let runs: u64 = 0
+    for folder in folders {
+        let from = Runs { folder: folder.clone() }
+        for file in std.sys.Fs.list(folder)? {
+            if !file.name.ends_with(".aat") { continue }
+            let s = (try from.load(file.name.replace(".aat", ""))).ok() ?? { continue }
+            if s.meta.kind != "player" { continue }
+            standardise(mut s.events, s.rules.duration * MS)
+            let .Some(unit) = motion_unit(s.events) else { continue }
+            let main = Vec.with_capacity<bool>(s.events.len())
+            for i in 0..s.events.len() { main.push(is_main(s.events, i)) }
+            let counts = main_counts(s.events, main, slots_of(s.events), unit.to_f64())
+            // Left should look like right, and up like down.
+            for way in [1i32, -1] {
+                let axes = [Axis {}, Axis {}]
+                for i in 0..counts.len() {
+                    let g = axes[i % 2].guess()
+                    seen[g.row + kind_of(counts[i] * way - g.middle)] += 1.0
+                    axes[i % 2].go(counts[i] * way)
+                }
+            }
+            runs += 1
+        }
+    }
+    std.sys.Stdio.eprintln("$runs runs")
+    let all = 0.0
+    let usual = Vec.filled<f64>(KINDS, 1.0)
+    for i in 0..seen.len() { usual[i % KINDS] += seen[i]; all += seen[i] }
+    let out: Vec<u8> = []
+    for cell in 0..CELLS {
+        let here = 0.0
+        for k in 0..KINDS { here += seen[cell * KINDS + k] }
+        for k in 0..KINDS {
+            // A cell with few examples leans on the others.
+            let share = (seen[cell * KINDS + k] + 3.0 * usual[k] / (all + 16.0)) / (here + 3.0)
+            let n = std.f64.clamp(std.f64.round_ties_even(-5.0 * std.f64.log2(share)), 0.0, 75.0).to_u8()
+            // Without the backslash. `weight` reads this.
+            out.push(if n + 37 >= 92 { n + 38 } else { n + 37 })
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+namespace training
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { std.sys.Stdio.write_out(aim.learn(std.os.args())?)?; 0 } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 }
+        }
+    }
+}

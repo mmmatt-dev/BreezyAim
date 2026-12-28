@@ -1,0 +1,184 @@
+namespace aim
+
+fn walking_at(ns: u64, direction: u32, down: bool) -> Input {
+    Input { timestamp: ns, apply: ns, dx: 0.0, dy: 0.0, button: WALK + direction, down: if down { 1 } else { 0 } }
+}
+
+test "walking follows yaw, normalises diagonals and stops at the boundary" {
+    let p = Player { keys: [true, false, false, true] }
+    assert close_to(p.walk(0.0, 800.0, 100 * MS), 35.0) && close_to(p.x, p.z)
+    p.keys = [true, true, true, true]
+    assert p.walk(0.0, 800.0, 100 * MS) == 0.0
+    p = Player { keys: [true, false, false, false] }
+    assert close_to(p.walk(90.0 * RAD, 800.0, 100 * MS), 35.0)
+    assert close_to(p.x, 35.0) && close_to(p.z, 0.0)
+    p.keys = [false, false, false, true]
+    assert close_to(p.walk(0.0, 800.0, 1000 * MS), 215.0)
+    assert p.walk(0.0, 800.0, 1000 * MS) == 0.0
+}
+
+test "movement points require firing on target and actual displacement" {
+    let c = make_rules(movement_drills()[0], Setup {}, 5, Look.defaults())?.engine()
+    let r = Run.new(c)
+    let radius = r.target.radius
+    let events = [trigger(0, true), walking_at(100 * MS + MS / 2, 0, true)]
+    r.advance(c, events, 100)
+    assert r.score.hit == 100 * MS && r.score.value() == 0.0
+    r.advance(c, events, 200)
+    assert close_to(r.score.value(), 9.95) && r.target.radius > radius
+    r.advance(c, events, 2000)
+    assert close_to(r.score.travel, 250.0) && close_to(r.score.value(), 250.0 / 3.5)
+    let side = Run.new(c)
+    side.advance(c, [walking_at(0, 3, true), trigger(200, true)], 500)
+    assert side.target.yaw < 0.0 && !side.on_target() && side.score.value() == 0.0
+    let fixed = test_config()?
+    let still = Run.new(fixed)
+    still.advance(fixed, events, 200)
+    assert still.player == Player {}
+}
+
+test "movement survives a saved replay, seeking and a mid-step reversal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("walking")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let drill = movement_drills()[1].clone()
+        drill.seconds = whole(2)
+        let rules = make_rules(drill, Setup {}, 5, Look.defaults())?
+        let c = rules.engine()
+        let at = 125 * MS + MS / 2
+        let events = [trigger(0, true), walking_at(0, 3, true), walking_at(at, 3, false), walking_at(at, 1, true), walking_at(251 * MS, 1, false)]
+        let row = keep(home, rules, events, "player")?
+        assert row.distance_cm == .Some(87.85) && (row.hit_distance_cm ?? 0.0) > 0.0
+        let saved = Runs.open(home)?.load("latest")?
+        let replay = saved.replay(0, 300)?
+        assert close_to(replay.player.x, 0.0) && close_to(replay.samples[99].player_x_cm ?? 0.0, 35.0)
+        let index = ReplayIndex.new(c, events)
+        let shown = Run.new(c)
+        for ns in [300 * MS, at + 1, 350 * MS, 1, 2000 * MS] {
+            let _ = index.seek(mut shown, c, events, ns)
+            let linear = Run.new(c)
+            linear.advance(c, events, ns / MS)
+            while linear.next < events.len() && events[linear.next].apply <= ns { linear.take(events[linear.next]) }
+            assert linear.player == shown.player && linear.target == shown.target && linear.score.digest == shown.score.digest
+        }
+    }
+}
+
+test "movement bindings work from ready and release on pause" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let look = plain_look()
+            look.rebind(FORWARD, 'i')
+            let g = Game.open(look)?
+            let c = make_rules(movement_drills()[0], Setup {}, 5, look)?.engine()
+            let events: Vec<Input> = []
+            keys(mut g, ['i', SPACE])
+            assert g.ready(mut events, c, MODE_PLAY, "Test")?
+            assert events.len() == 1 && events[0].button == WALK && events[0].down == 1
+            g.live = [key('a'), .KeyUp { sym: 'i', at: 0 }, key('p')]
+            keys(mut g, [SPACE])
+            g.frame(mut events, 0, Run.new(c))?
+            assert events[1].button == WALK + 1 && events[1].down == 1
+            assert events[2].button == WALK && events[2].down == 0
+            assert events[4].button == WALK + 1 && events[4].down == 0
+            Game.close(move g)?
+        }
+    } }
+}
+
+test "old bindings keep their actions when a movement default is already taken" {
+    provide { std.sys.Host } {
+        let home = fresh("walk-keys")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text(settings_path(home), "{\"key_fire\":\"w\",\"key_pause\":\"a\"}")?
+        let l = read_settings(home)?
+        assert l.keys[FIRE] == 'w' && l.keys[PAUSE] == 'a'
+        for i in 1..KEYS.len() { for j in 0..i { assert l.keys[i] != l.keys[j] } }
+    }
+}
+
+test "full speed hits reject standing and sliding while scaled hits earn partial credit" {
+    let s = stand(.None, Weapon { fires: "click" }, Scoring { by: "hits", each: 10.0, movement: .Some(Movement { mode: "full" }) })
+    let c = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let r = Run.new(c)
+    r.advance(c, [trigger(0, true), trigger(10, false), walking_at(100 * MS, 0, true), trigger(200, true)], 250)
+    assert r.score.landed == 2 && r.score.value() == 10.0
+    r.player.z = r.limit
+    r.player.keys[3] = true
+    assert r.shot_factor(c.arms.walk, c.near, 250 * MS) == 0.0
+    assert close_to(r.shot_factor(Movement {}.rule(), c.near, 250 * MS), 0.70710678)
+}
+
+test "turns require two real legs and expire while both also requires speed" {
+    let s = stand(.None, Weapon {}, Scoring { by: "time", each: 100.0, movement: .Some(Movement { metric: "both", mode: "full", window_ms: 200 }) })
+    let c = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let r = Run.new(c)
+    let events = [trigger(0, true), walking_at(0, 0, true), walking_at(200 * MS, 0, false), walking_at(200 * MS, 2, true), walking_at(350 * MS, 2, false)]
+    r.advance(c, events, 280)
+    assert r.score.turns == 0 && r.score.value() == 0.0
+    r.advance(c, events, 400)
+    assert r.score.turns == 1 && close_to(r.score.value(), 6.4)
+    assert c.arms.walk.credit(0.0, r.player.last_turn, 400 * MS) == 0.0
+    let turns = Movement { metric: "turns", window_ms: 200 }.rule()
+    assert turns.credit(0.0, r.player.last_turn, 400 * MS) == 1.0
+    assert turns.credit(1.0, r.player.last_turn, 500 * MS) == 0.0
+}
+
+test "movement bonuses add independently of aim and round trip through scenario files" {
+    for m in [Movement { mode: "add", bonus: 14.0 }, Movement { mode: "add", metric: "turns", bonus: 7.0 }] {
+        let s = stand(.None, Weapon {}, Scoring { by: "time", each: 40.0, movement: .Some(m.clone()) })
+        let imported = read_sheet(std.bytes.of_str(definition(s)))?
+        let events = [trigger(0, true), walking_at(0, 0, true), trigger(100, false), walking_at(250 * MS, 0, false), walking_at(250 * MS, 2, true), walking_at(500 * MS, 2, false)]
+        let r = play_through(imported, events)?
+        assert r.score.turns == 1 && close_to(r.score.bonus, 7.0) && close_to(r.score.value(), 11.0)
+    }
+    for bad in [Movement { mode: "add" }, Movement { mode: "other" }, Movement { metric: "other" }, Movement { min_cm: 0.0 }, Movement { window_ms: 0 }] {
+        assert (try bad.check()).is_err()
+    }
+}
+
+test "movement walls clear the far target and rails are cached only for movement" {
+    let g = bench_game(1, 0)
+    g.canvas.start(1280, 720)
+    let fixed = Run.new(bench_config())
+    g.draw_run(fixed)
+    let n = g.canvas.corners.len()
+    for distance in [100.0f64, 250.0] {
+        let c = make_rules(movement_drills()[1], Setup { distance: distance }, 5, Look.defaults())?.engine()
+        let r = Run.new(c)
+        assert WALL * r.room_unit > c.far + c.radius
+        g.draw_run(r)
+        assert g.canvas.corners.len() > n
+        let count = g.canvas.built
+        r.player.x = r.limit
+        g.draw_run(r)
+        assert g.canvas.built == count
+    }
+    g.draw_run(fixed)
+    assert g.canvas.corners.len() == n
+}
+
+fn movement_drills() -> Vec<Scenario> {
+    let scoring = Scoring { by: "moving", each: 100.0 }
+    let drills: Vec<Scenario> = [Scenario { id: .Some("strafe-anchor"), name: "Strafe Anchor", near: whole(800), far: whole(800),
+        speed: whole(0), chance: whole(0), radius: whole(30), score: .Some(scoring.clone()),
+        about: .Some(About { moves: "movement", technique: "stationary target", description: "Move while firing on the fixed target. Reverse before you reach the edge." }) }
+     Scenario { id: .Some("strafe-duel"), name: "Strafe Duel", near: whole(850), far: whole(850),
+        radius: whole(34), score: .Some(scoring.clone()),
+        about: .Some(About { moves: "movement", technique: "mirror tracking", description: "Match the target's strafe, then try moving against it. Only hits while moving score." }),
+        pattern: [Track { way: "sideways", limit: 450.0, moves: [
+            Move { name: "strafe", speed: span(240.0, 410.0), seconds: span(0.45, 1.4), accel: 2800.0, turn: 0.85 }] }] }]
+    let duel = drills[1].clone()
+    drills.push(Scenario { id: .Some("strafe-burst"), name: "Strafe Burst",
+        weapon: .Some(Weapon { fires: "auto", rate: 10.0 }),
+        score: .Some(Scoring { by: "hits", each: 10.0, movement: .Some(Movement { mode: "full" }) }),
+        about: .Some(About { moves: "movement", technique: "full speed hits", description: "Each hit at full speed earns 10 points. Keep moving as you fire." }), ..duel.clone() })
+    drills.push(Scenario { id: .Some("strafe-rhythm"), name: "Strafe Rhythm",
+        score: .Some(Scoring { by: "time", each: 100.0, movement: .Some(Movement { mode: "full", metric: "both" }) }),
+        about: .Some(About { moves: "movement", technique: "speed and turns", description: "Turn every second and hit at full speed. Travel 30 cm on each leg." }), ..duel.clone() })
+    drills.push(Scenario { id: .Some("turn-bonus"), name: "Turn Bonus",
+        score: .Some(Scoring { by: "time", each: 75.0, movement: .Some(Movement { mode: "add", metric: "turns", min_cm: 75.0, bonus: 20.0 }) }),
+        about: .Some(About { moves: "movement", technique: "direction changes", description: "Earn 75 points per second on target plus 20 per turn. Travel 75 cm on each leg." }), ..duel.clone() })
+    drills
+}

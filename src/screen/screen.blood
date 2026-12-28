@@ -1,0 +1,331 @@
+/// The window the game draws on and hears from. Linux, macOS, Windows and browsers each have their own in
+/// `linux/`, `mac/`, `windows/` and `web/`. `blood check` reads them all, and a build leaves out the others with the libraries they need.
+namespace screen
+
+/// What the game hears about. Places are in pixels, times in nanoseconds on `std.sys.Clock`.
+@derive(Copy) pub enum Event {
+    Close
+    /// The window has a new size, so draw it again.
+    Redraw
+    /// The keyboard went to another window.
+    Blur
+    Point { x: f64, y: f64 }
+    /// One raw mouse step, only while the mouse is held by `grab`.
+    Motion { dx: f32, dy: f32, at: u64 }
+    /// 1 is left, 2 middle, 3 right.
+    Button { button: u32, down: bool, x: f64, y: f64, at: u64 }
+    Wheel { dx: f32, dy: f32, at: u64 }
+    /// `text` is the ASCII character typed, or 0.
+    Key { sym: u32, text: u8, ctrl: bool, shift: bool, repeat: bool, at: u64 }
+    /// The same `sym` that went down, even if Shift changed since.
+    KeyUp { sym: u32, at: u64 }
+    /// A file was dropped. Its path is in `Window.dropped`.
+    Drop { x: f64, y: f64 }
+}
+
+/// Queue where the pointer is now, in place of a move that nobody has read yet. Menus draw again for a move, and a mouse can
+/// report 8,000 a second, so drawing for each would fall further and further behind. The first `taken` events have been read.
+pub fn point(mut events: Vec<Event>, taken: u64, x: f64, y: f64) {
+    let n = events.len()
+    if n > taken && events[n - 1] is .Point { .. } { events[n - 1] = .Point { x: x, y: y } } else { events.push(.Point { x: x, y: y }) }
+}
+
+/// Pixels, a place in the picture, and what to draw: colour in the low three bytes with red lowest, and
+/// the kind of ink in the top one. The fragment shaders in `assets/shaders` give each kind its meaning.
+@repr(C) @derive(Copy)
+pub struct Vertex { x: f32, y: f32, u: f32, v: f32, ink: u32 }
+/// The most a frame can hold.
+pub const VERTICES: u64 = 65536
+
+/// One of the four corners of a tile in the room behind the picture, in the room's own units. What `ink` draws starts at `a`, `b` in
+/// an image. When `side` is not 0 the corner belongs to a line one pixel wide instead: `a`, `b`, `c` is the line's other end,
+/// 1 and -1 are the two corners at the first end, and 2 and -2 the two at the other.
+@repr(C) @derive(Copy, Eq)
+pub struct Corner { x: f32, y: f32, z: f32, a: f32, b: f32, c: f32, side: f32, ink: u32 }
+/// The most a room can have.
+pub const CORNERS: u64 = 24576
+/// The corners of each tile's two triangles, counted from the room's first. Each number holds two 16-bit ones.
+pub fn tile_corners() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..(CORNERS / 4).to_u32() {
+        let n = 4 * i
+        for pair in [(n, n + 1), (n + 2, n), (n + 2, n + 3)] { out.push(pair.0 | (pair.1 << 16)) }
+    }
+    out
+}
+/// The room comes in this many parts, so that the ones out of view cost nothing.
+pub const PARTS: u64 = 8
+/// After those come the colours behind these four, the walls. A picture that starts out in the walls' colour has them already.
+pub const WALLS: [u64; 4] = [2, 3, 5, 6]
+/// Where the room is seen from. Each row times a place in it gives how far across, down and deep that is. The first two
+/// divided by the last run from -1 to 1 over the window. `shown` has a bit for each part of the room that may be in view.
+@derive(Copy, Eq) pub struct Eye { across: [f32; 3], down: [f32; 3], deep: [f32; 3], origin: [f32; 3], shown: u32 }
+
+/// The sheet with the font and logo, then the wall, floor and ceiling images.
+pub const PICTURES: u64 = 4
+
+/// Everything a window needs from the system, whichever it is.
+pub bundle System = { linux.Vk, linux.Wl, linux.Xkb, linux.Card, linux.Found, mac.Kit, mac.Metal, windows.Win, web.Page, C }
+
+/// The one that belongs to this system is a list of one, because Blood cannot change an enum's payload in place.
+pub struct Window { linux: Vec<linux.Window> = [], mac: Vec<mac.Window> = [], windows: Vec<windows.Window> = [], web: Vec<web.Window> = [] }
+pub struct Screen { linux: Vec<linux.Screen> = [], mac: Vec<mac.Screen> = [], windows: Vec<windows.Screen> = [], web: Vec<web.Screen> = [] }
+
+/// Open a window and wait until it has a size. The first present shows it. `wide` and `high` are what to
+/// open at when the desktop leaves it to us.
+pub fn Window.open(title: str, wide: u32, high: u32) -> Window needs { System, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Broken } {
+    if std.os.target() is .Wasm {
+        let w = web.Window.open()
+        web.Page.title(std.bytes.of_str(title))
+        Window { web: [move w] }
+    } else if std.os.target() is .MacOs {
+        Window { mac: [mac.Window.open(title, wide, high, std.sys.Env.var("AIM_ASIDE").is_some())?] }
+    } else if std.os.target() is .Windows {
+        Window { windows: [windows.Window.open(title, wide, high, std.sys.Env.var("AIM_ASIDE").is_some())?] }
+    } else {
+        let socket = linux.adopt_display()
+        let w = linux.Window.open(socket, std.sys.Env.var("AIM_APP_ID") ?? "aim", wide, high)?
+        w.title(title)
+        Window { linux: [move w] }
+    }
+}
+
+/// The size to draw at, in pixels.
+pub fn Window.size(w: Window) -> (u32, u32) {
+    if std.os.target() is .Wasm { (w.web[0].w, w.web[0].h) } else if std.os.target() is .MacOs { (w.mac[0].w, w.mac[0].h) } else if std.os.target() is .Windows { (w.windows[0].w, w.windows[0].h) } else { (w.linux[0].w, w.linux[0].h) }
+}
+
+/// How many pixels make one of the desktop's own units, for the few things drawn at a fixed size. Only
+/// macOS doubles its pixels as a matter of course.
+pub fn Window.density(w: Window) -> f64 { if std.os.target() is .Wasm { w.web[0].scale } else if std.os.target() is .MacOs { w.mac[0].scale } else { 1.0 } }
+
+pub fn Window.title(mut w: Window, title: str) needs { System, std.Unsafe } {
+    if std.os.target() is .Wasm { web.Page.title(std.bytes.of_str(title)) } else if std.os.target() is .MacOs { w.mac[0].title(title) } else if std.os.target() is .Windows { w.windows[0].title(title) } else { w.linux[0].title(title) }
+}
+
+/// Show this PNG in the Dock. Wayland desktops take a program's icon from its installed files.
+pub fn Window.icon(w: Window, png: [u8]) needs { System } { if std.os.target() is .MacOs { w.mac[0].icon(png) } }
+
+/// The monitors' names, in the order `fill` counts them.
+pub fn Window.monitors(w: Window) -> Vec<str> needs { System } { if std.os.target() is .Wasm { [] } else if std.os.target() is .MacOs { w.mac[0].monitors() } else if std.os.target() is .Windows { w.windows[0].monitors() } else { w.linux[0].monitors() } }
+
+/// Fill a monitor, counted from 1, or whichever the desktop picks for 0. Or go back to a plain window.
+pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { System } {
+    if std.os.target() is .Wasm { web.Page.fill(if on { 1 } else { 0 }) } else if std.os.target() is .MacOs { w.mac[0].fill(on, monitor) } else if std.os.target() is .Windows { w.windows[0].fill(on, monitor) } else { w.linux[0].fill(on, monitor) }
+}
+
+/// Wait until the desktop has answered what we sent. macOS animates the change, and the picture follows along.
+pub fn Window.settle(mut w: Window) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Linux { w.linux[0].settle()? }
+}
+
+/// Sleep until `at`. Sleeping can overrun by a little, so it watches the clock at the end. Longer costs CPU on
+/// every frame.
+pub fn wait_until(at: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if at > now + 60000 { std.sys.Clock.sleep(std.time.nanos(at - now - 60000)) }
+    while std.sys.Clock.now() < at {}
+}
+
+/// Wait until the next frame of a replay or preview, which is `due` one refresh after the last. A browser says when, because
+/// its timers don't keep to the screen.
+pub fn Window.wait_for_refresh(w: Window, due: u64) needs { System, std.sys.Clock } {
+    if std.os.target() is .Wasm { let _ = web.Page.frame(); return }
+    let now = std.sys.Clock.now()
+    if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+}
+
+@derive(Copy) pub struct Pacing { in_time: bool = false, tears: bool = false }
+@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false }
+@derive(Copy) pub struct Frame { picture: u64 = 0, playing: bool = false, more: bool = false }
+
+/// From now on `turn` waits until just before each refresh, or, when the picture `tears`, for the last frame to land.
+/// A Mac does the first whenever it waits for the screen.
+pub fn Window.pace(mut w: Window, pace: Pacing) needs { System } { if std.os.target() is .Wasm { web.Page.pace(if pace.in_time { 1 } else { 0 }) } else if std.os.target() is .Linux { w.linux[0].pace(pace) } }
+
+/// Wait until it is time to draw on `s`.
+pub fn Window.turn(mut w: Window, mut s: Screen) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if !(std.os.target() is .Linux) || !(w.linux[0].in_time || w.linux[0].tears) { return }
+    let from = std.sys.Clock.now()
+    w.linux[0].turn(s.linux[0].awake)?
+    s.linux[0].waited += std.sys.Clock.now() - from
+}
+
+/// Sleep until `at`, when the next frame is due, without letting the GPU doze off.
+pub fn Screen.rest(mut s: Screen, at: u64) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Linux { return s.linux[0].rest(at)? }
+    let from = std.sys.Clock.now()
+    wait_until(at)
+    if std.os.target() is .Wasm { s.web[0].waited += std.sys.Clock.now() - from } else if std.os.target() is .Windows { s.windows[0].waited += std.sys.Clock.now() - from } else { s.mac[0].waited += std.sys.Clock.now() - from }
+}
+
+/// How long play has waited in all: for a refresh, for an image or for a frame's time. The rest went into making frames.
+pub fn Screen.waited(s: Screen) -> u64 { if std.os.target() is .Wasm { s.web[0].waited } else if std.os.target() is .MacOs { s.mac[0].waited } else if std.os.target() is .Windows { s.windows[0].waited } else { s.linux[0].waited } }
+
+/// How long frames have waited in all: for the GPU to finish an earlier one, for the desktop to give an image back, and for it to
+/// take the finished picture.
+@derive(Copy) pub struct Waits { pub gpu: u64 = 0, pub image: u64 = 0, pub present: u64 = 0 }
+
+/// Windows only.
+pub fn Screen.waits(s: Screen) -> Option<Waits> { if std.os.target() is .Windows { .Some(s.windows[0].waits) } else { .None } }
+
+/// The graphics card and the way it shows frames, or "" for what the system doesn't say.
+pub fn Screen.about(s: Screen) -> (str, str) { if std.os.target() is .Windows { s.windows[0].about() } else if std.os.target() is .Linux { s.linux[0].about() } else { ("", "") } }
+
+/// Whether the desktop says when each frame is shown, so that `pace` works.
+pub fn Window.can_time(w: Window) -> bool { std.os.target() is .Wasm || (std.os.target() is .Linux && w.linux[0].can_time()) }
+
+/// Keep up with input lag for `lag`, or not. It takes asking about a few frames more.
+pub fn Window.watch_lag(mut w: Window, on: bool) { if std.os.target() is .Linux { w.linux[0].lag = linux.Lag { on: on } } }
+/// How long a movement of the mouse took to be on the screen, on average since the last call. `None` when the desktop does not say.
+pub fn Window.take_lag(mut w: Window) -> Option<u64> { if std.os.target() is .Linux { w.linux[0].lag.take() } else { .None } }
+
+/// Note when each frame was shown. Linux only.
+pub fn Window.time_frames(mut w: Window) { if std.os.target() is .Linux { w.linux[0].timed = true } }
+/// When each frame shown had last looked for input, and when it was shown.
+pub fn Window.landed(w: Window) -> Vec<(u64, u64)> { if std.os.target() is .Linux { w.linux[0].landed.clone() } else { [] } }
+/// When we last looked for input, how many frames are on their way to the screen, and the time between refreshes.
+pub fn Window.last_read(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].read } else { 0 } }
+pub fn Window.waiting(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].sent.len() } else { 0 } }
+pub fn Window.refresh(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].beat.refresh } else { 0 } }
+
+/// The next event, oldest first.
+pub fn Window.next(mut w: Window) -> Option<Event> { if std.os.target() is .Wasm { w.web[0].next() } else if std.os.target() is .MacOs { w.mac[0].next() } else if std.os.target() is .Windows { w.windows[0].next() } else { w.linux[0].next() } }
+
+/// Read and handle whatever has arrived, waiting up to `ms` for something, or for ever below zero.
+pub fn Window.pump(mut w: Window, ms: i32) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Wasm { w.web[0].pump(ms) } else if std.os.target() is .MacOs { w.mac[0].pump(ms) } else if std.os.target() is .Windows { w.windows[0].pump(ms) } else { w.linux[0].pump(ms)? }
+}
+
+/// Take the mouse for looking around. `Event.Motion` follows until `release`.
+pub fn Window.grab(mut w: Window) needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .Wasm { w.web[0].grab() } else if std.os.target() is .MacOs { w.mac[0].grab() } else if std.os.target() is .Windows { w.windows[0].grab()? } else { w.linux[0].grab()? }
+}
+
+pub fn Window.release(mut w: Window) needs { System, std.Unsafe } { if std.os.target() is .Wasm { web.Page.release() } else if std.os.target() is .MacOs { w.mac[0].release() } else if std.os.target() is .Windows { w.windows[0].release() } else { w.linux[0].release() } }
+
+/// The text on the clipboard, or "".
+pub fn Window.paste(mut w: Window) -> str needs { System, std.Unsafe } {
+    if std.os.target() is .Wasm { web.paste() } else if std.os.target() is .MacOs { w.mac[0].paste() } else if std.os.target() is .Windows { w.windows[0].paste() } else { w.linux[0].paste() }
+}
+
+/// Put text on the clipboard.
+pub fn Window.offer(mut w: Window, words: str) needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .Wasm { web.Page.offer(std.bytes.of_str(words)) } else if std.os.target() is .MacOs { w.mac[0].offer(words) } else if std.os.target() is .Windows { w.windows[0].offer(words) } else { w.linux[0].offer(words)? }
+}
+
+/// The path of the file dropped last.
+pub fn Window.dropped(w: Window) -> str needs { System } { if std.os.target() is .Wasm { web.dropped() } else if std.os.target() is .MacOs { w.mac[0].dropped.clone() } else if std.os.target() is .Windows { w.windows[0].dropped.clone() } else { w.linux[0].dropped.clone() } }
+
+/// The path in a `file://` address.
+pub fn path_at(address: str) -> Option<str> {
+    if !address.starts_with("file://") { return .None }
+    let path = ""
+    std.url.decode_component(address[7..], mut path) catch { std.Malformed { .. } => { return .None } }
+    // A host name may stand before the path.
+    let start = path.find("/") ?? { return .None }
+    .Some(path[start..].clone())
+}
+
+/// Whether the system has handed this window a link, or the address of a file to open, that nobody has taken yet. Only macOS does, and a `Redraw` says so.
+pub fn Window.linked(w: Window) -> bool { std.os.target() is .MacOs && !w.mac[0].link.is_empty() }
+pub fn Window.take_link(mut w: Window) -> str { if std.os.target() is .MacOs { std.mem.take(mut w.mac[0].link) } else { "" } }
+
+/// Close after the screen, which draws to this window.
+pub fn Window.close(move w: Window) needs { System, std.Unsafe } {
+    let Window { linux: ours, mac: theirs, windows: others, .. } = move w
+    if std.os.target() is .MacOs { for x in move theirs { mac.Window.close(move x) } } else if std.os.target() is .Windows { for x in move others { windows.Window.close(move x) } } else if std.os.target() is .Linux { for x in move ours { linux.Window.close(move x) } }
+}
+
+/// Get ready to draw `Vertex` triangles to this window. `sheet` is straight RGBA.
+pub fn Screen.open(w: Window, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { System, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Broken } {
+    if std.os.target() is .Wasm { Screen { web: [web.Screen.open(sheet_w, sheet_h, sheet)] } } else if std.os.target() is .MacOs { Screen { mac: [mac.Screen.open(w.mac[0], sheet_w, sheet_h, sheet)?] } }
+    else if std.os.target() is .Windows { Screen { windows: [windows.Screen.open(w.windows[0].gpu()?, sheet_w, sheet_h, sheet)?] } }
+    else { Screen { linux: [linux.Screen.open(w.linux[0].gpu()?, w.linux[0].ties(), w.linux[0].w, w.linux[0].h, sheet_w, sheet_h, sheet)?] } }
+}
+
+/// Wait for the screen between frames, or not. macOS shows whole frames in a window either way, so there it
+/// only matters in full screen. `tear` lets Linux change the picture part way down the screen, and `apart` says
+/// that something else keeps frames from following each other at once.
+pub fn Screen.sync(mut s: Screen, mut w: Window, sync: Sync) needs { System } {
+    if std.os.target() is .MacOs { w.mac[0].wait_for_screen(sync.on) } else if std.os.target() is .Windows { s.windows[0].sync(sync) } else if std.os.target() is .Linux { s.linux[0].sync(sync) }
+}
+
+/// Change one of the wall, floor and ceiling images.
+pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .Wasm { web.Page.picture(at.to_u32(), w, h, pixels) } else if std.os.target() is .MacOs { s.mac[0].hang(at, w, h, pixels)? } else if std.os.target() is .Windows { s.windows[0].hang(at, w, h, pixels)? } else { s.linux[0].hang(at, w, h, pixels)? }
+}
+
+/// Get ready to draw a frame the size of the window, and hold an image for it until it is presented. False when nothing is
+/// free yet, for example while the window is hidden: handle events and ask again. It waits first, so asking in
+/// a loop is cheap. macOS hands images out only a few hundred times a second, so there `playing` keeps the
+/// wait to a millisecond and the game reads the mouse, simulates and makes its sounds in between. Waiting for the
+/// screen there, it says yes once a refresh, just in time for it.
+pub fn Screen.begin(mut s: Screen, mut w: Window, playing: bool) -> bool needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Wasm { return s.web[0].begin(playing) }
+    let size = w.size()
+    if std.os.target() is .MacOs {
+        let from = std.sys.Clock.now()
+        let yes = s.mac[0].begin(size.0, size.1, w.mac[0].refresh, if playing { 1 } else { 100 })
+        s.mac[0].waited += std.sys.Clock.now() - from
+        return yes
+    }
+    if std.os.target() is .Windows { return s.windows[0].begin(size.0, size.1)? }
+    // Without good word of when frames are shown, wait for the screen in the plain way.
+    if w.linux[0].in_time { s.linux[0].sync(Sync { on: w.linux[0].trust.blind, apart: true }) }
+    s.linux[0].begin(mut w.linux[0], size.0, size.1)?
+}
+
+/// Whether `begin` said yes and nothing has been presented since.
+pub fn Screen.held(s: Screen) -> bool { if std.os.target() is .Wasm { s.web[0].held } else if std.os.target() is .MacOs { s.mac[0].held() } else if std.os.target() is .Windows { s.windows[0].held } else { s.linux[0].held } }
+
+/// A 0xRRGGBB colour in the parts a GPU fills a picture with.
+pub fn parts(rgb: u32) -> [f64; 3] { [((rgb >> 16) & 255).to_f64() / 255.0, ((rgb >> 8) & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0] }
+
+/// Change the room. `ends` says where in it each part ends. This waits for the GPU, so not while playing.
+pub fn Screen.build(mut s: Screen, room: [Corner], ends: [u32; 12]) needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .Wasm { web.Page.build(room, ends) } else if std.os.target() is .MacOs { s.mac[0].build(room, ends)? } else if std.os.target() is .Windows { s.windows[0].build(room, ends)? } else { s.linux[0].build(room, ends)? }
+}
+
+/// Draw and present the frame that `begin` said yes to, over the colour `back`. `eye` puts the room behind it. The same
+/// `picture` as before promises the same `verts` and `eye`, which saves Linux from copying them again. 0 promises nothing. When there are `more`
+/// frames to come at once, the desktop can get this one as late as with the next. With `playing`, Linux learns when it is
+/// shown.
+pub fn Screen.present(mut s: Screen, mut w: Window, verts: [Vertex], back: u32, eye: Option<Eye>, frame: Frame) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Wasm { s.web[0].present(verts, back, eye) }
+    else if std.os.target() is .MacOs { s.mac[0].present(verts, back, eye)? } else if std.os.target() is .Windows { s.windows[0].present(verts, back, eye, frame)? } else { s.linux[0].present(mut w.linux[0], verts, back, eye, frame)? }
+}
+
+/// The frames of our own that the GPU has finished, and those the desktop was given. `None` when it gets every frame as it
+/// is presented.
+pub fn Screen.progress(s: Screen) -> Option<(linux.Given, linux.Given)> {
+    if !(std.os.target() is .Linux) || !s.linux[0].shares() { .None } else { .Some((s.linux[0].done, s.linux[0].given)) }
+}
+
+/// Call after presenting a frame of play, to learn how long it took to draw. It waits for the GPU, but only when the
+/// next frame is not due for a while anyway.
+pub fn Screen.finish(s: Screen, mut w: Window) needs { System, std.sys.Clock } fails { Broken } {
+    if !(std.os.target() is .Linux) || !w.linux[0].in_time || w.linux[0].trust.blind { return }
+    w.linux[0].drew(s.linux[0].finish()?)
+}
+
+pub fn Screen.close(move s: Screen) needs { System, std.Unsafe } fails { Broken } {
+    let Screen { linux: ours, mac: theirs, windows: others, .. } = move s
+    if std.os.target() is .MacOs { for x in move theirs { mac.Screen.close(move x) } } else if std.os.target() is .Windows { for x in move others { windows.Screen.close(move x)? } } else if std.os.target() is .Linux { for x in move ours { linux.Screen.close(move x)? } }
+}
+
+/// Give back memory that only getting ready took. Not during play, as it takes a few milliseconds.
+pub fn trim() needs { System, std.sys.Fs } { if std.os.target() is .Linux { linux.trim() } }
+
+/// How the benchmark names the way it was drawn.
+pub fn renderer() -> str { if std.os.target() is .Wasm { "webgl2, browser" } else if std.os.target() is .MacOs { "metal, appkit" } else if std.os.target() is .Windows { "vulkan, windows" } else { "vulkan, wayland" } }
+
+pub fn Window.interval(w: Window) -> u64 needs { System } {
+    if std.os.target() is .Wasm { web.Page.period().to_u64() } else if std.os.target() is .MacOs { w.mac[0].interval() } else if std.os.target() is .Windows { w.windows[0].interval() } else { w.linux[0].interval() }
+}
+
+/// Tell the player why the game can't go on in a box of its own, if it was opened without a terminal to say it in.
+pub fn complain(message: str) needs { System } { if std.os.target() is .Windows { windows.complain(message) } }
+
+/// Whether the game was opened from its icon, with no terminal to print to. Only Windows makes a difference between the two.
+pub fn opened_alone() -> bool needs { System } { std.os.target() is .Windows && windows.opened_alone() }

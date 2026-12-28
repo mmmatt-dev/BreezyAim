@@ -1,0 +1,62 @@
+/// When the next frame may come, for frames that tear.
+///
+/// Such a frame goes on the screen at once, wherever the scan is. But that takes a moment, and Hyprland 0.57 says it is there
+/// before it is. One that comes too soon fails, and then the desktop copies the picture and waits for two refreshes.
+///
+/// In the gap between two scans there is only room for one. The next waits for a whole refresh and is then shown in the gap
+/// again, so the one after that has to wait as well. Nobody would see those frames anyway, so leave the gap out.
+namespace screen.linux
+
+/// How long the gap lasts by the usual standards for monitors: 0.46 ms, or 45 lines out of 1125. And a little to spare.
+const BLANK: u64 = 460000
+const LINES: u64 = 25
+const SPARE: u64 = 40000
+/// How long before the gap a frame has to be with the desktop to go on the screen first.
+const BEFORE: u64 = 150000
+
+/// How long the last frame gets to go on the screen. On an RTX 3080, 8% failed at 0.15 ms, 1% at 0.16 and none of 20,000 at
+/// 0.25 and more but one.
+const FLIP: u64 = 300000
+
+@derive(Copy) pub struct Gap {
+    /// When a refresh began that we know of, and how many there were since the `first`. And how far apart they are supposed
+    /// to be, which is not quite right by our clock.
+    first: u64 = 0, last: u64 = 0, count: u64 = 0, refresh: u64 = 0
+    /// When the desktop got the last frame, and how long the last two took from looking for input until then.
+    given: u64 = 0, work: [u64; 2] = [0; 2]
+}
+
+fn Gap.apart(g: Gap) -> f64 { if g.count == 0 { g.refresh.to_f64() } else { (g.last - g.first).to_f64() / g.count.to_f64() } }
+
+/// How long after the nearest refresh `at` is, or before it if negative.
+fn Gap.beside(g: Gap, at: u64) -> f64 {
+    let n = (at.to_f64() - g.last.to_f64()) / g.apart()
+    (n - n.round()) * g.apart()
+}
+
+/// A frame that had looked for input at `read` and went to the desktop at `given` was shown.
+fn Gap.saw(mut g: Gap, read: u64, given: u64, shown: u64, refresh: u64) {
+    if !steady(refresh) { g = Gap {}; return }
+    if refresh > g.refresh + g.refresh / 50 || refresh < g.refresh - g.refresh / 50 { g = Gap { refresh: refresh } }
+    g.given = given
+    g.work = [given.saturating_sub(read), g.work[0]]
+    // Only one that had to wait says when a refresh was.
+    if shown < given + refresh / 4 || shown <= g.last { return }
+    if g.last == 0 || g.beside(shown).abs() > (refresh / 8).to_f64() { g = Gap { first: shown, last: shown, refresh: refresh, given: given, work: g.work }; return }
+    let n = ((shown - g.last).to_f64() / g.apart()).round().to_u64()
+    g.count += n
+    g.last = shown
+}
+
+/// When to start the next frame, if one that starts at `now` would get to the desktop too soon after the last or in the gap.
+fn Gap.after(g: Gap, now: u64) -> Option<u64> {
+    // One slow frame says little about the next.
+    let work = std.num.min(g.work[0], g.work[1])
+    let at = std.num.max(now + work, g.given + FLIP)
+    if g.last != 0 {
+        let from = g.beside(at)
+        let end = (std.num.max(BLANK, g.refresh / LINES) + SPARE).to_f64()
+        if from >= -(BEFORE.to_f64()) && from < end { at += (end - from).to_u64() }
+    }
+    if at > now + work { .Some(at - work) } else { .None }
+}

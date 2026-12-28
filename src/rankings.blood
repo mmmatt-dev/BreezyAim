@@ -1,0 +1,331 @@
+/// The centre pane of the desktop scenario browser.
+namespace aim
+
+const BOARD_ROWS: u64 = 10
+
+@derive(std.Json)
+struct Standing { rank: u64, player: str, score: f64, run: str }
+
+@derive(std.Json)
+struct Board { id: str, unit: str, entries: Vec<Standing> }
+
+struct KeptBoard { at: u64, board: Board }
+/// Refresh, or a new best of the player's own, loads it sooner.
+const KEEP_BOARD: u64 = 300000 * MS
+
+struct Rankings {
+    pending: bool = false, ticket: u64 = 0
+    open: bool = false, loading: Act = .None, unavailable: bool = false, id: str = "", scroll: f64 = 0.0, board: Option<Board> = .None
+    /// Boards already loaded, and when. Looking through scenarios then asks the server for each only once in a while.
+    kept: Map<str, KeptBoard> = Map.new()
+    published: Option<Vec<str>> = .None, logged_in: bool = false, notice: str = ""
+    /// This session's runs, by ID.
+    posts: Map<str, Post> = Map.new()
+}
+
+fn score_tab(online: bool) -> Button {
+    area(if online { Act.Rankings } else { Act.LocalScores }, if online { 261.0 } else { 201.0 }, 35.0, if online { 66.0 } else { 56.0 }, 16.0)
+}
+
+fn Rankings.count(r: Rankings) -> u64 { if r.board is .Some(b) { b.entries.len() } else { 0 } }
+
+/// Every row came with the board, so scrolling never contacts the server.
+fn Rankings.first(r: Rankings) -> u64 { first_row(r.scroll, r.count(), BOARD_ROWS) }
+
+fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
+    out.push(area(.Discord, 201.0, 293.0, 111.0, 18.0))
+    out.push(area(.RefreshBoard, 317.0, 293.0, 58.0, 18.0))
+    let .Some(b) = r.board else { return }
+    let first = r.first()
+    for n in first..std.num.min(b.entries.len(), first + BOARD_ROWS) {
+        out.push(area(.WatchOnline { n: n }, 338.0, 73.0 + (n - first).to_f64() * 18.0, 37.0, 16.0))
+    }
+}
+
+fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
+    let t = c.t
+    let buttons: Vec<Button> = []
+    r.buttons(mut buttons)
+    for b in buttons {
+        let label = match b.act {
+            .Discord => if r.logged_in { "Log out" } else { "Log in with Discord" }
+            .RefreshBoard => if r.pending { "Loading..." } else { "Refresh" }
+            .WatchOnline => if b.act == r.loading { "Loading" } else { "Watch" }
+            _ => { continue }
+        }
+        c.chip(b, label, hot, b.act == r.loading)
+    }
+    if !r.notice.is_empty() { c.fit_note(202.0, 278.0, 172.0, cut(ascii(r.notice), 65), t.second) }
+    if r.pending && r.board.is_none() {
+        for i in 0..6u64 {
+            let y = 76.0 + i.to_f64() * 18.0
+            let bars: [(f64, f64); 4] = [(204.0, 13.0), (229.0, if i % 2 == 0 { 48.0 } else { 37.0 }), (306.0, 26.0), (342.0, 29.0)]
+            for bar in bars {
+                c.pane(bar.0, y, bar.1, 7.0, 3.5, ink(WHITE, see_through(10)))
+            }
+        }
+        return
+    }
+    if r.unavailable && r.board.is_none() {
+        c.label_in(288.0, 137.0, "Leaderboard unavailable", WHITE)
+        c.note_in(288.0, 154.0, "Choose Refresh to try again.", t.muted)
+        return
+    }
+    let .Some(b) = r.board else {
+        c.label_in(288.0, 137.0, "No leaderboard", WHITE)
+        c.note_in(288.0, 154.0, "Check the scenario and its settings.", t.muted)
+        return
+    }
+    c.note(203.0, 60.0, "Rank", t.muted)
+    c.note(229.0, 60.0, "Player", t.muted)
+    c.note_to(332.0, 60.0, if b.unit == "points" { "Points" } else { "Score" }, t.muted)
+    if b.entries.is_empty() { c.note_in(288.0, 140.0, "No scores yet. Be the first!", WHITE) }
+    let first = r.first()
+    for i in first..std.num.min(first + BOARD_ROWS, b.entries.len()) {
+        let e = b.entries[i]
+        let y = 78.0 + (i - first).to_f64() * 18.0
+        if i % 2 == 0 { c.pane(201.0, y - 5.0, 134.0, 16.0, 4.0, ink(WHITE, see_through(9))) }
+        c.note(204.0, y, "#${e.rank}", if e.rank == 1 { GOLD } else { t.second })
+        c.fit_note(229.0, y, 61.0, cut(ascii(e.player), 18), WHITE)
+        let score = if b.unit == "points" { plain(round_to(e.score, 3)) } else { percent(e.score) }
+        let w = std.f64.min(39.0, width(BODY, score, NOTE))
+        c.fit_note(332.0 - w, y, w, score, t.main)
+    }
+    c.scrollbar(377.5, 73.0, 178.0, first, BOARD_ROWS, b.entries.len())
+    if b.entries.len() > BOARD_ROWS { c.note_in(288.0, 259.0, "${first + 1} - ${std.num.min(first + BOARD_ROWS, b.entries.len())} of ${b.entries.len()}", WHITE) }
+}
+
+/// Only request IDs already published by the server. Private setups stay local.
+fn Online.published(o: Online) -> Vec<str> needs { std.sys.Process, std.sys.Random, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let list = o.ask("GET", "/api/boards", .None)?
+    let ids: Vec<str> = []
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        let id = text_arg(item, "id") ?? ""
+        if is_scene_id(id) { ids.push(id) }
+    }
+    ids
+}
+
+fn read_board(raw: [u8], id: str) -> Board fails { Problem } {
+    let b = std.json.decode_bytes<Board>(raw) ?? { fail damaged() }
+    if b.id != id || b.entries.len() > 100 || (b.unit != "points" && b.unit != "percent") { fail damaged() }
+    for e in b.entries {
+        if e.run.len() != 32 || !all_hex(e.run) || e.rank == 0 || e.rank > 100 || std.f64.abs(e.score) > 1e9 { fail damaged() }
+    }
+    b
+}
+
+enum Request {
+    Replay { id: str, entry: Standing }
+    Run { run: str }
+    SignIn { login: Login }
+    SignOut
+}
+enum Answer { Replay { saved: Saved }, Message { text: str } }
+
+fn submission(text: str) -> str fails { Problem } {
+    let reply = std.json.Value.parse(text) ?? { fail damaged() }
+    if flag(reply, "accepted") {
+        let .Some(rank) = whole_arg(reply, "rank") else { fail damaged() }
+        return "Submitted! Your rank is #$rank."
+    }
+    let .Some(best) = number_arg(reply, "best") else { fail damaged() }
+    standing(best)
+}
+
+fn standing(best: f64) -> str { "Your best of ${plain(best)} still stands." }
+
+fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answer
+        needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    match job {
+        .Replay { id, entry } => {
+            let saved = o.load(entry.run)?
+            if saved.meta.rules.scene().id() != id || saved.meta.row().score() != entry.score {
+                fail Problem { message: "Replay does not match this entry." }
+            }
+            .Replay { saved: saved }
+        }
+        .Run { run } => .Replay { saved: o.load(run)? }
+        .SignIn { login } => {
+            open_page(login.page)?
+            for _ in 0..LOGIN_WAIT_MS / LOGIN_ASK_MS {
+                for _ in 0..LOGIN_ASK_MS / 100 {
+                    if stop.load(.Acquire) { return .Message { text: "Login cancelled" } }
+                    std.sys.Clock.sleep(std.time.millis(100))
+                }
+                if o.collect(login)? is .Some(name) { return .Message { text: "Logged in as $name" } }
+            }
+            fail Problem { message: "Login timed out. Try again." }
+        }
+        .SignOut => { let _ = o.logout()?; .Message { text: "Logged out" } }
+    }
+}
+
+fn Game.online_page(mut g: Game, title: str, info: str, buttons: Vec<Button>, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.message_page("Online leaderboards", title, info, buttons, hot)?
+}
+
+fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: Vec<Button>, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_page()
+    g.canvas.heading(24.0, 24.0, heading, 1.6, g.canvas.t.main)
+    g.canvas.label_in(288.0, 125.0, cut(ascii(title), 66), WHITE)
+    let y: f64 = 146.0
+    for line in info.lines() { g.canvas.note_in(288.0, y, ascii(line), g.canvas.t.second); y += 12.0 }
+    g.canvas.buttons(buttons, hot, .None)
+    g.show()?
+}
+
+/// Keep pumping the window during curl requests. Only the browser login waits for user interaction.
+fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let info = if job is .SignIn { login } { "Confirm code ${login.code} in your browser. Press Esc to cancel." } else { "Contacting the leaderboard server..." }
+    if g.shelf.board.loading == .None { g.online_page(title, info, [], .None)? }
+    let done = std.sync.Atomic.new(false)
+    let stop = std.sync.Atomic.new(false)
+    scope {
+        let work = fork {
+            let result: Result<Answer, Problem> = try { .Ok(o.request(job, stop)?) } catch {
+                Problem { message } => .Err(Problem { message: message.clone() })
+                std.sys.IoError { kind, .. } => .Err(Problem { message: kind.message().clone() })
+            }
+            done.store(true, .Release)
+            result
+        }
+        let pumped = try g.pump_request(done, stop, title, info)
+        let result = std.tasks.Task.join_ok(move work)
+        if pumped is .Err(e) { fail Problem { message: e.message.clone() } }
+        match result { .Ok(answer) => answer.clone(), .Err(e) => { fail Problem { message: e.message.clone() } } }
+    }
+}
+
+fn Game.pump_request(mut g: Game, done: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>, title: str, info: str)
+        needs { Stage, std.sys.Clock } fails { Problem } {
+    errdefer { stop.store(true, .Release) }
+    while !done.load(.Acquire) && !g.desk.is_empty() {
+        g.desk[0].pump(40)?
+        while g.poll() is .Some(e) {
+            if e is .Close { g.closed = true; stop.store(true, .Release); return }
+            if e is .Key { sym: ESCAPE, .. } { stop.store(true, .Release) }
+            if e is .Redraw {
+                if g.shelf.board.loading != .None { g.show()? }
+                else { g.online_page(title, info, [], .None)? }
+            }
+        }
+        if !g.shown { g.show()? }
+    }
+}
+
+/// Paint the browser before waiting for the server. Keep the current rows on refresh.
+fn Game.online_action(mut g: Game, entries: Vec<Entry>, at: u64, act: Act)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    let id = entries[at].variant.clone()
+    g.shelf.board.open = true
+    g.shelf.board.prepare(act)
+    defer { g.shelf.board.loading = .None }
+    if g.shelf.board.loading != .None {
+        let visible = g.shelf.visible(entries)
+        let buttons = g.shelf.buttons(entries, at, visible)
+        g.paint_browser(entries, at, .None, Editor {}, "", visible, buttons)?
+    }
+    g.finish_online_action(id, act)
+}
+
+fn Rankings.prepare(mut r: Rankings, act: Act) {
+    r.notice = ""
+    if act is .WatchOnline { r.loading = act }
+}
+
+fn Game.finish_online_action(mut g: Game, id: str, act: Act)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let error = try { g.run_online_action(id, act)?; "" } catch {
+        Problem { message } => message.clone()
+        std.sys.IoError { kind, .. } => kind.message().clone()
+    }
+    if !error.is_empty() {
+        g.shelf.board.notice = error
+    }
+}
+
+fn Game.run_online_action(mut g: Game, id: str, act: Act)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let o = Online.open(g.shelf.home)?
+    g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())?
+    let answer = if act is .Discord {
+        if !g.shelf.board.logged_in { g.sign_in(o, "Log in with Discord?")?; return }
+        g.request(o, .SignOut, "Logging out")?
+    } else if act is .WatchOnline { n } {
+        let .Some(b) = g.shelf.board.board else { return }
+        let job = Request.Replay { id: id.clone(), entry: b.entries[n].clone() }
+        g.request(o, job, "Checking replay")?
+    } else {
+        return
+    }
+    if g.closed { return }
+    match answer {
+        .Message { text } => { g.shelf.board.notice = text.clone(); g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())? }
+        .Replay { saved } => { g.watch_online(saved)? }
+    }
+}
+
+/// Someone else's run, with the player's own settings.
+fn Game.watch_online(mut g: Game, saved: Saved) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let mine = g.look.clone()
+    defer { g.look = move mine }
+    let _ = play_back(mut g, saved)?
+}
+
+fn prompt_buttons(action: str) -> Vec<Button> {
+    [Button { act: .Back, x: 163.0, y: 181.0, w: 108.0, label: "Cancel" }, Button { act: .Apply, x: 279.0, y: 181.0, w: 134.0, label: action.clone() }]
+}
+
+fn Game.prompt_online(mut g: Game, title: str, info: str, action: str) -> bool needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let buttons = prompt_buttons(action)
+    let hot = Act.None
+    g.online_page(title, info, buttons, hot)?
+    loop {
+        let e = g.wait()?
+        match e {
+            .Close => { g.closed = true; return false }
+            .Key { sym: ESCAPE, .. } => { return false }
+            .Button { button: 1, down: true, x, y, .. } => {
+                let act = hit(buttons, page_place(g.canvas), x, y)
+                if act != .None { return act == .Apply }
+            }
+            .Point { x, y } => {
+                let over = hit(buttons, page_place(g.canvas), x, y)
+                if hot == over { continue }
+                hot = over
+            }
+            .Redraw => {}
+            _ => { continue }
+        }
+        g.online_page(title, info, buttons, hot)?
+    }
+}
+
+/// Say what logging in makes public before opening the browser.
+fn Game.sign_in(mut g: Game, o: Online, title: str)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !g.prompt_online(title, PUBLIC_NOTICE, "Log in with Discord")? { return }
+    let answer = g.request(o, .SignIn { login: o.begin_login()? }, "Log in with Discord")?
+    if answer is .Message { text } { g.shelf.board.notice = text.clone() }
+    g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())?
+}
+
+/// The player asked for this run. Without a login that starts there, and cancelling it sends nothing.
+fn Game.submit_run(mut g: Game, q: BoardQueue, run: str)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    try {
+        let o = Online.open(g.shelf.home)?
+        if !std.sys.Fs.exists(o.token_path())? {
+            g.sign_in(o, "Log in to submit this score?")?
+            if g.closed || !g.shelf.board.logged_in { return }
+        }
+        let home = g.shelf.home.clone()
+        g.shelf.board.send(q, home, run)
+    } catch {
+        Problem { message } => { g.shelf.board.posts.insert(run.clone(), Post { state: .Failed, text: message.clone() }) }
+        std.sys.IoError { kind, .. } => { g.shelf.board.posts.insert(run.clone(), Post { state: .Failed, text: kind.message().clone() }) }
+    }
+}

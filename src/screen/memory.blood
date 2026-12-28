@@ -1,0 +1,72 @@
+/// What both systems need: errors, a few C calls, and C memory for structs that C reads through pointers.
+namespace screen
+
+/// A call the system refused. `what` names the call or what is missing, `code` is its result.
+pub struct Broken { what: str, code: i32 }
+
+/// The same in words. A code of 0 means `what` says it all.
+pub fn explain(what: str, code: i32) -> str {
+    if code == 0 { return what.clone() }
+    let why = match code {
+        -1 | -2 => ": out of memory", -3 => ": the driver could not start", -4 => ": the graphics device was lost"
+        -7 => ": the driver lacks a needed extension", -8 => ": the driver lacks a needed feature"
+        -9 => ": no usable Vulkan driver", -1000000000 => ": the window surface was lost", _ => ""
+    }
+    "$what failed$why ($code)"
+}
+
+@repr(C) @derive(Copy) pub struct PollFd { fd: i32, events: i16 = 1, ready: i16 = 0 }
+
+pub extern service C {
+    fn calloc(n: u64, size: u64) -> Option<std.ffi.MutPtr<u8>> = "calloc"
+    fn free(p: std.ffi.MutPtr<u8>) = "free"
+    fn poll(mut fd: PollFd, n: u64, ms: i32) -> i32 = "poll"
+    fn close(fd: i32) -> i32 = "close"
+    fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
+    fn read(fd: i32, @ptr mut to: [u8], n: u64) -> i64 = "read"
+    fn write(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn mmap(at: u64, n: u64, access: i32, flags: i32, fd: i32, offset: i64) -> i64 = "mmap"
+    fn munmap(at: i64, n: u64) -> i32 = "munmap"
+    fn madvise(at: u64, n: u64, advice: i32) -> i32 = "madvise"
+    fn malloc_trim(keep: u64) -> i32 = "malloc_trim"
+    fn signal(n: i32, handler: u64) -> u64 = "signal"
+    fn setenv(@ptr name: [u8], @ptr value: [u8], replace: i32) -> i32 = "setenv"
+    fn unsetenv(@ptr name: [u8]) -> i32 = "unsetenv"
+    fn getrusage(who: i32, @ptr mut out: [i64]) -> i32 = "getrusage"
+    fn copy_vertices(to: std.ffi.MutPtr<u8>, @ptr from: [Vertex], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn copy_corners(to: std.ffi.MutPtr<u8>, @ptr from: [Corner], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn copy_words(to: std.ffi.MutPtr<u8>, @ptr from: [u32], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn copy_in(to: std.ffi.MutPtr<u8>, @ptr from: [u8], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn copy_out(@ptr mut to: [u8], from: std.ffi.MutPtr<u8>, n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+}
+
+/// Blood gives no address for its own values, so a struct that C reaches through another struct's pointer is
+/// copied into one of these. Pointers into a block are good until `clear` or `free`; the compiler cannot check that.
+pub struct Block { base: std.ffi.MutPtr<u8>, size: u64, used: u64 = 0 }
+
+pub fn Block.new(size: u64) -> Block needs { C } fails { Broken } {
+    let .Some(base) = C.calloc(1, size) else { fail Broken { what: "calloc", code: -1 } }
+    Block { base: base, size: size }
+}
+pub fn Block.free(move b: Block) needs { C } { C.free(b.base) }
+pub fn Block.clear(mut b: Block) { b.used = 0 }
+
+fn fits(b: Block) requires b.used <= b.size {}
+
+/// Room for `n` values of `T`, aligned to 16. Traps when the block is full.
+pub fn Block.room<T>(mut b: Block, n: u64) -> std.ffi.MutPtr<T> needs { std.Unsafe } {
+    let at = b.used
+    b.used = (at + n * std.mem.size_of<T>() + 15) / 16 * 16
+    fits(b)
+    std.ffi.MutPtr.from_raw<T>(b.base.raw() + at)
+}
+pub fn Block.put<T: std.Copy>(mut b: Block, move v: T) -> std.ffi.Ptr<T> needs { std.Unsafe } {
+    let p = b.room<T>(1)
+    p.write(move v)
+    std.ffi.Ptr.as_const(p)
+}
+pub fn Block.list<T: std.Copy>(mut b: Block, items: [T]) -> std.ffi.Ptr<T> needs { std.Unsafe } {
+    let p = b.room<T>(items.len())
+    for i in 0..items.len() { p.write_at(i, items[i].clone()) }
+    std.ffi.Ptr.as_const(p)
+}

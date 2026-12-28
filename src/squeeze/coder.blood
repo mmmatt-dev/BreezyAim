@@ -1,0 +1,80 @@
+/// An entropy coder for the few parts of a replay that `recording.blood` cannot foresee. It guesses each yes or no from how
+/// often that has been true, and spends little on the ones it guessed well.
+namespace squeeze
+
+/// An arithmetic coder. `bytes` is what it writes, or what it reads.
+struct Coder { bytes: Vec<u8>, reading: bool, at: u64 = 0, low: u32 = 0, high: u32 = 0xffffffff, code: u32 = 0 }
+
+fn Coder.writer() -> Coder { Coder { bytes: [], reading: false } }
+
+fn Coder.reader(bytes: [u8]) -> Coder {
+    let c = Coder { bytes: bytes.to_vec(), reading: true }
+    for _ in 0..4u64 { c.code = (c.code << 8) | c.next() }
+    c
+}
+
+/// Zeros follow the end, so a file cut short gives wrong numbers instead of trapping.
+fn Coder.next(mut c: Coder) -> u32 {
+    let b: u32 = if c.at < c.bytes.len() { c.bytes[c.at].to_u32() } else { 0 }
+    c.at += 1
+    b
+}
+
+/// One decision that is true `chance` times in 65536. Writes `bit`, or returns the one it reads.
+@overflow(wrap)
+fn Coder.bit(mut c: Coder, bit: bool, chance: u32) -> bool {
+    let middle = c.low + ((c.high - c.low).to_u64() * chance.to_u64() >> 16).to_u32()
+    let yes = if c.reading { c.code <= middle } else { bit }
+    if yes { c.high = middle } else { c.low = middle + 1 }
+    while (c.low ^ c.high) & 0xff000000 == 0 {
+        if c.reading { c.code = (c.code << 8) | c.next() } else { c.bytes.push((c.high >> 24).to_u8()) }
+        c.low = c.low << 8
+        c.high = (c.high << 8) | 255
+    }
+    yes
+}
+
+/// Bits that nothing predicts.
+fn Coder.raw(mut c: Coder, value: u64, bits: u64) -> u64 {
+    let out: u64 = 0
+    let i = bits
+    while i > 0 {
+        i -= 1
+        if c.bit(value >> i & 1 == 1, 32768) { out |= 1u64 << i }
+    }
+    out
+}
+
+fn Coder.finish(move c: Coder) -> Vec<u8> {
+    for i in 0..4u64 { c.bytes.push((c.low >> (24 - 8 * i).to_u32()).to_u8()) }
+    c.bytes
+}
+
+/// A rare number with its own few chances, without contexts.
+@overflow(wrap)
+fn Coder.rare(mut c: Coder, mut odds: [u16], node: u64, bit: bool) -> bool {
+    let chance = odds[node].to_u32()
+    let yes = c.bit(bit, chance)
+    odds[node] = (if yes { chance + (65504 - chance >> 5) } else { chance - (chance - 32 >> 5) }).to_u16()
+    yes
+}
+
+/// A whole number of any size as decisions: zero or not, its sign, up to nine one at a time, then the rest by length.
+fn tail(mut c: Coder, rest: u64) -> u64 {
+    let bits = 64 - (rest + 1).leading_zeros()
+    let n: u64 = 1
+    while n < 40 && c.bit(bits > n, 32768) { n += 1 }
+    (1u64 << (n - 1) | c.raw(rest + 1, n - 1)) - 1
+}
+
+fn Coder.number(mut c: Coder, mut odds: [u16], value: i64) -> i64 {
+    if !c.rare(mut odds, 0, value != 0) { return 0 }
+    let up = c.rare(mut odds, 1, value > 0)
+    let size = if value < 0 { (-value).to_u64() } else { value.to_u64() }
+    let n: u64 = 1
+    while n < 9 && c.rare(mut odds, n + 1, size > n) { n += 1 }
+    if n == 9 { n += tail(mut c, size.saturating_sub(9)) }
+    if up { n.to_i64() } else { -n.to_i64() }
+}
+
+fn fair(n: u64) -> Vec<u16> { Vec.filled<u16>(n, 32768) }

@@ -1,0 +1,120 @@
+/// Short synthesised hits. `speaker` plays them.
+namespace aim
+
+const RATE: u64 = speaker.RATE
+const PULSE: u64 = 3840
+
+bundle Speakers = { speaker.System, std.Unsafe }
+
+@derive(Copy) enum Hit { Single, Tracking, Kill }
+
+struct Sound {
+    device: Option<speaker.Speaker> = .None
+    /// The last hit made, and the sound, length and volume it was made for.
+    pulse: Vec<f32> = [], sound: u32 = 9, length: u64 = 0, volume: u32 = 0
+    previous_hit: u64 = 0, landed: u64 = 0, kills: u64 = 0, last_play: u64 = 0, next_tend: u64 = 0
+}
+
+/// The wave for one of the four sounds, `t` seconds in.
+fn wave(sound: u32, t: f64) -> f64 {
+    let a = std.f64.TAU * t
+    match sound {
+        0 => std.f64.exp(-190.0 * t) * (std.f64.sin(1230.0 * a) + 0.32 * std.f64.sin(2460.0 * a)),
+        1 => std.f64.exp(-42.0 * t) * (std.f64.sin(1046.0 * a) + 0.36 * std.f64.sin(2637.0 * a)),
+        2 => std.f64.exp(-94.0 * t) * (std.f64.sin(460.0 * a) + 0.45 * std.f64.sin(770.0 * a)),
+        _ => std.f64.exp(-64.0 * t) * std.f64.sin(a * (580.0 + 7400.0 * t))
+    }
+}
+
+/// Open the device and make the hit, ahead of playing it. False when it would be silent.
+fn Sound.ready(mut s: Sound, look: Look, hit: Hit) -> bool needs { Speakers, std.sys.Env } {
+    let sound = look.choices[match hit { .Single => SINGLE_SOUND, .Tracking => TRACKING_SOUND, .Kill => KILL_SOUND }]
+    if sound >= 4 || look.numbers[VOLUME] == 0 { return false }
+    if s.device.is_none() {
+        s.device = speaker.Speaker.open()
+        if s.device.is_none() { return false }
+        s.pulse.reserve(RATE)
+    }
+    if s.device is .Some(p) { p.wake() }
+    let length = if hit is .Tracking { std.num.min(PULSE, RATE / look.numbers[TRACKING_HZ].to_u64()) } else { PULSE }
+    if s.sound == sound && s.length == length && s.volume == look.numbers[VOLUME] { return true }
+    s.sound = sound
+    s.length = length
+    s.volume = look.numbers[VOLUME]
+    s.pulse.clear()
+    for i in 0..length {
+        let ends = std.f64.min(1.0, i.to_f64() / 24.0) * std.f64.min(1.0, (length - i).to_f64() / 240.0)
+        s.pulse.push((0.0055 * look.numbers[VOLUME].to_f64() * wave(sound, i.to_f64() / RATE.to_f64()) * ends).to_f32())
+    }
+    // A slow rate leaves silence between hits.
+    while hit is .Tracking && s.pulse.len() < RATE / look.numbers[TRACKING_HZ].to_u64() { s.pulse.push(0.0) }
+    true
+}
+
+/// Queue the first `n` samples of the made hit.
+fn Sound.play(s: Sound, n: u64) -> bool needs { Speakers } { if s.device is .Some(p) { p.play(s.pulse.view_of()[0..n]) } else { false } }
+
+fn Sound.stop(mut s: Sound) needs { Speakers } {
+    if s.device is .Some(p) { p.stop() }
+    s.last_play = 0
+}
+
+/// Let menus hear a sound. Tracking plays for a second.
+fn Sound.preview(mut s: Sound, look: Look, hit: Hit) -> bool needs { Speakers, std.sys.Env } {
+    s.stop()
+    if !s.ready(look, hit) { return false }
+    let times = if hit is .Tracking { look.numbers[TRACKING_HZ] } else { 1 }
+    for _ in 0..times { if !s.play(s.pulse.len()) { return false } }
+    true
+}
+
+/// Open the device before timed play. Resuming keeps the damage so far, so it cannot make a sound by itself.
+fn Sound.begin(mut s: Sound, look: Look, resumed: bool) needs { Speakers, std.sys.Env } {
+    if !resumed { s.previous_hit = 0; s.landed = 0; s.kills = 0 }
+    let _ = s.ready(look, .Tracking)
+}
+
+/// Once a frame, whatever the gun: a kill, a shot that hit, or the steady sound of a beam.
+fn Sound.score(mut s: Sound, look: Look, score: Score, now: u64) -> bool needs { Speakers, std.sys.Env } {
+    let killed = score.kills > s.kills
+    let struck = score.landed > s.landed
+    s.kills = score.kills
+    s.landed = score.landed
+    // Tracking sounds only suit a beam.
+    let played = s.frame(look, if score.shots > 0 { 0 } else { score.hit }, now)
+    if s.device.is_none() || !(killed || struck) { return played }
+    s.ready(look, if killed { .Kill } else { .Single }) && s.play(s.length)
+}
+
+/// Once a frame: play a hit when damage was done, at most `tracking_hz` times a second.
+fn Sound.frame(mut s: Sound, look: Look, hit: u64, now: u64) -> bool needs { Speakers, std.sys.Env } {
+    let gained = hit > s.previous_hit
+    s.previous_hit = hit
+    if s.device.is_none() { return false }
+    let period = 1000 * MS / look.numbers[TRACKING_HZ].to_u64()
+    let played = false
+    if gained && now >= s.last_play {
+        s.last_play = (if now - s.last_play < period { s.last_play } else { now }) + period
+        played = s.ready(look, .Tracking) && s.play(s.length)
+    }
+    // At least 10 ms are always queued, so a look every millisecond is plenty. Asking the device takes a while.
+    if now >= s.next_tend {
+        s.next_tend = now + MS
+        if s.device is .Some(p) { p.tend() }
+    }
+    played
+}
+
+/// Go quiet while a menu waits. On macOS the device is opened here, ahead of play, because that is slow.
+fn Sound.rest(mut s: Sound, look: Look) needs { Speakers, std.sys.Env } {
+    if std.os.target() is .MacOs && s.device.is_none() && look.numbers[VOLUME] > 0 { s.device = speaker.Speaker.open(); s.pulse.reserve(RATE) }
+    let kept = if s.device is .Some(p) { p.rest() } else { true }
+    if !kept { s.close() }
+    s.last_play = 0
+}
+
+fn Sound.close(mut s: Sound) needs { Speakers } {
+    if s.device is .Some(p) { p.close() }
+    s.device = .None
+    s.last_play = 0
+}

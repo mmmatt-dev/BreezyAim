@@ -1,0 +1,412 @@
+/// The shortcuts that make the game fast must never change what it does.
+namespace aim
+
+fn same_picture(one: Canvas, two: Canvas) -> bool {
+    let a = one.out
+    let b = two.out
+    if a.len() != b.len() || one.back != two.back { return false }
+    for i in 0..a.len() {
+        if a[i].x != b[i].x || a[i].y != b[i].y || a[i].u != b[i].u || a[i].v != b[i].v || a[i].ink != b[i].ink { return false }
+    }
+    true
+}
+
+fn same_room(a: Canvas, b: Canvas) -> bool {
+    if a.eye != b.eye { return false }
+    if a.eye.is_none() { return true }
+    if a.ends != b.ends || a.corners.len() != b.corners.len() { return false }
+    for i in 0..a.corners.len() { if a.corners[i] != b.corners[i] { return false } }
+    true
+}
+
+/// Draw with a canvas that has drawn before, and with a new one.
+fn redraws(mut g: Game, run: Run) -> bool {
+    g.canvas.start(1280, 720)
+    g.draw_run(run)
+    let new = Canvas.new()
+    new.t = g.canvas.t
+    let used = std.mem.replace(mut g.canvas, move new)
+    g.canvas.start(1280, 720)
+    g.draw_run(run)
+    let same = same_picture(used, g.canvas) && same_room(used, g.canvas)
+    // The next picture starts from the old one.
+    g.canvas = move used
+    same
+}
+
+test "a room kept from the last picture looks like a new one" {
+    let g = bench_game(1, 0)
+    let run = Run.new(bench_config())
+    assert redraws(mut g, run)
+    // Nothing moved.
+    assert redraws(mut g, run)
+    run.aim.yaw = 0.4
+    assert redraws(mut g, run)
+    run.aim.pitch = -1.2
+    assert redraws(mut g, run)
+    for at in [THEME, SCALE, WALLS, FLOOR, CEILING] {
+        g.look.choices[at] = 2
+        assert redraws(mut g, run)
+    }
+    g.look.fov = 90.0
+    assert redraws(mut g, run)
+    // Another page in between leaves nothing behind.
+    g.canvas.clear()
+    g.canvas.backdrop()
+    assert redraws(mut g, run)
+}
+
+test "a HUD kept from the last picture looks like a new one" {
+    let g = bench_game(1, 0)
+    let run = Run.new(bench_config())
+    let steps: [u64; 6] = [0, 1, 40, 99, 100, 12345]
+    for elapsed in steps {
+        run.score.elapsed = elapsed
+        // On and off target for the whole time so far, and in between.
+        for part in 0..3u64 {
+            run.score.hit = elapsed * MS * part / 2
+            assert redraws(mut g, run)
+            assert redraws(mut g, run)
+        }
+    }
+    g.pace.text = "1234 FPS\nFRAME TIME 0.51 MS (P99)"
+    assert redraws(mut g, run)
+    g.pace.text = "240 FPS  INPUT LAG 2.6 MS\nFRAME TIME 0.31 MS (P99)  WAIT 3.95 MS"
+    assert redraws(mut g, run)
+    for at in [SHOW_TIME, SHOW_SCORE, SHOW_PROGRESS, FPS_METER, ACCENT] {
+        g.look.choices[at] = 1
+        g.canvas.t = Skin.new(g.look.choices[ACCENT])
+        assert redraws(mut g, run)
+        g.look.choices[at] = 0
+        assert redraws(mut g, run)
+    }
+    for at in [HUD_SIZE, HUD_OPACITY] {
+        g.look.numbers[at] = if at == HUD_SIZE { 5 } else { 60 }
+        assert redraws(mut g, run)
+    }
+    run.assisted = true
+    assert redraws(mut g, run)
+    g.mode = MODE_WATCH
+    assert redraws(mut g, run)
+    g.duration = 90000
+    assert redraws(mut g, run)
+    g.pace.text = ""
+    assert redraws(mut g, run)
+}
+
+/// Draw as in play, and then with a new canvas.
+fn shows(mut g: Game, run: Run) -> bool {
+    g.picture(run)
+    let sight = g.sight
+    let used = std.mem.replace(mut g.canvas, Canvas.new())
+    g.start_canvas()
+    g.draw_run(run)
+    let same = same_picture(used, g.canvas) && same_room(used, g.canvas) && used.back == g.look.palette().wall
+    g.canvas = move used
+    g.sight = sight
+    same
+}
+
+test "a run is drawn again whenever something in its picture changes, and only then" {
+    let g = bench_game(1, 0)
+    let run = Run.new(bench_config())
+    run.advance(bench_config(), [], 700)
+    for change in 0..18u64 {
+        match change {
+            0 => { run.aim.yaw += 0.01 }
+            1 => { run.aim.pitch -= 0.01 }
+            2 => { run.target.yaw += 0.01 }
+            3 => { run.target.pitch += 0.01 }
+            4 => { run.target.radius *= 1.5 }
+            5 => { run.score.elapsed += 100 }
+            6 => { run.score.hit += 60 * MS }
+            7 => { run.assisted = true }
+            8 => { g.look.fov = 90.0 }
+            // The FPS meter counts half a second of frames.
+            9 => { for i in 1..60u64 { if g.pace.count(i * 10 * MS, 0) { g.pace.write(.None) } } }
+            10 => { run.aim.yaw = run.target.yaw; run.aim.pitch = run.target.pitch }
+            11 => { g.look.choices[THEME] = 2 }
+            12 => { g.look.numbers[CROSSHAIR_SIZE] += 3 }
+            13 => { g.shape = 3 }
+            14 => { g.mode = MODE_WATCH }
+            15 => { g.duration = 90000 }
+            16 => { g.usable[1] = true }
+            // A menu draws over it.
+            _ => { g.start_canvas(); g.canvas.clear(); g.canvas.backdrop() }
+        }
+        assert shows(mut g, run) && g.drawn == change + 1
+        g.picture(run)
+        assert g.drawn == change + 1
+    }
+}
+
+/// Stops the test at the first allocation.
+@budget(max_heap_allocs: 0)
+fn thrifty_frame(mut g: Game, mut run: Run, mut shown: Run, c: Config, until: u64) {
+    run.advance(c, [], until)
+    shown.look_ahead(run, c, [], (until + SETTLE) * MS)
+    g.canvas.start(1920, 1080)
+    g.draw_run(shown)
+}
+
+test "a frame allocates nothing" {
+    let c = bench_config()
+    for texture in 0..6u32 {
+        let g = bench_game(texture, 0)
+        let run = Run.new(c)
+        let shown = Run.new(c)
+        // Up to the first whole second, when the scorecard's list of seconds grows.
+        for i in 1..61u64 {
+            run.aim.yaw = wrap(i.to_f64() * 0.1)
+            thrifty_frame(mut g, mut run, mut shown, c, i * 16)
+        }
+        assert !g.canvas.out.is_empty() && shown.score.elapsed == 970
+    }
+}
+
+/// Uneven frames, such as from a stutter, must leave the same result as one long step.
+test "frame times never change a run" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = make_rules(speed_fixture(mut t), Setup {}, t.uint_span(0, 1000000), Look.defaults())?.engine()
+    c.duration = 1500
+    let events: Vec<Input> = []
+    let at: u64 = 0
+    for _ in 0..t.pick(200) {
+        at += t.uint_span(0, 15000000)
+        let button = [0u32, 0, 1, AIM_BOT][t.pick(4)]
+        events.push(Input { timestamp: at, apply: at, dx: t.int_span(-300, 300).to_f64().to_f32(), dy: t.int_span(-300, 300).to_f64().to_f32(),
+            button: button, down: t.pick(2).to_u32() })
+    }
+    let whole = Run.new(c)
+    whole.advance(c, events, c.duration)
+    let parts = Run.new(c)
+    let until: u64 = 0
+    while until < c.duration {
+        until = std.num.min(c.duration, until + t.uint_span(1, 40))
+        parts.advance(c, events, until)
+    }
+    assert whole.score.digest == parts.score.digest
+    assert whole.score.hit == parts.score.hit && whole.score.tracked == parts.score.tracked
+    assert whole.score.error_sum == parts.score.error_sum
+}
+
+/// Where a hand moving at `hz` reports of its mouse has got to after `ms`, and a click now and then.
+fn hand(hz: u64, ms: u64) -> Vec<Input> {
+    let out: Vec<Input> = []
+    for i in 1..ms * hz / 1000 {
+        let at = i * 1000000000 / hz
+        out.push(Input { timestamp: at, apply: at, dx: (8.0 * std.f64.sin(i.to_f64() * 0.01)).to_f32(), dy: 0.25, button: 0, down: 0 })
+        if i % (hz / 8) == 0 { out.push(Input { timestamp: at, apply: at, dx: 0.0, dy: 0.0, button: 1, down: (i / (hz / 8) % 2).to_u32() }) }
+    }
+    out
+}
+
+fn event_of(e: Input, origin: u64) -> screen.Event {
+    if e.button == 0 { .Motion { dx: e.dx, dy: e.dy, at: origin + e.timestamp } }
+    else { .Button { button: 1, down: e.down == 1, x: 0.0, y: 0.0, at: origin + e.timestamp } }
+}
+
+test "frame rate and late delivery never change a score" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = make_rules(speed_fixture(mut t), Setup {}, 42, Look.defaults())?.engine()
+    c.duration = 600
+    let moves = hand([125u64, 1000, 8000][t.pick(3)], c.duration)
+    let want = Run.new(c)
+    want.advance(c, moves, c.duration)
+    // Microseconds between frames, from 20,000 FPS to 30.
+    let slowest = [50u64, 2000, 33000][t.pick(3)]
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()), std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.millis(1000))
+            let g = Game.open(plain_look())?
+            g.prepare(c, MODE_PLAY)
+            g.origin = std.sys.Clock.now()
+            let events: Vec<Input> = []
+            let run = Run.new(c)
+            let shown = Run.new(c)
+            let sent: u64 = 0
+            let arrives = moves[0].timestamp
+            while run.score.elapsed < c.duration {
+                std.sys.Clock.Test.advance(std.time.nanos(t.uint_span(slowest / 2, slowest) * 1000))
+                while sent < moves.len() && g.origin + arrives <= std.sys.Clock.now() {
+                    g.live.push(event_of(moves[sent], g.origin))
+                    sent += 1
+                    // Up to 9 ms late, but in order.
+                    if sent < moves.len() { arrives = std.num.max(arrives, moves[sent].timestamp + t.uint_span(0, 9000000)) }
+                }
+                assert g.play(mut run, mut shown, c, mut events)?.is_some()
+            }
+            assert event_bytes(events).view_of() == event_bytes(moves).view_of()
+            assert run.score.digest == want.score.digest && run.score.hit == want.score.hit
+            assert run.score.fired == want.score.fired && run.score.error_sum == want.score.error_sum
+            assert shown.score.digest == want.score.digest
+        }
+    } }
+}
+
+test "the target takes the same path at any mouse rate" {
+    let c = make_rules(Scenario { name: "Air Switch", speed: whole(530), gravity: whole(800), jump: whole(430), chance: real(0.8), switch_ms: .Some(whole(1900)) }, Setup {}, 7, Look.defaults())?.engine()
+    c.duration = 5000
+    let paths: Vec<Vec<Sample>> = []
+    for hz in [125u64, 1000, 8000] {
+        let run = Run.new(c)
+        run.until = c.duration
+        run.advance(c, hand(hz, c.duration), c.duration)
+        paths.push(run.samples.clone())
+    }
+    for i in 0..c.duration {
+        for other in [paths[1][i], paths[2][i]] { assert other.target_yaw == paths[0][i].target_yaw && other.target_pitch == paths[0][i].target_pitch }
+    }
+}
+
+test "a movement is drawn before its step is over" {
+    let c = bench_config()
+    let events = [move_at(5300000, 10.0, 0.0), move_at(5600000, 10.0, 0.0)]
+    let run = Run.new(c)
+    let shown = Run.new(c)
+    shown.look_ahead(run, c, events, 5500000)
+    assert run.aim.yaw == 0.0 && std.f64.abs(shown.aim.yaw - 10.0 * c.sensitivity * RAD) < 0.000001 && shown.next == 1
+    // The next look ahead starts from the scored run again.
+    shown.look_ahead(run, c, events, 5700000)
+    assert std.f64.abs(shown.aim.yaw - 20.0 * c.sensitivity * RAD) < 0.000001 && shown.next == 2
+}
+
+test "replay seeks match linear playback down to inputs within a tick" {
+    let c = bench_config()
+    c.duration = 2345
+    let events = hand(8000, 2000)
+    events.push(setting_at(2000 * MS, AIM_FOV, 90.0))
+    events.push(setting_at(2000 * MS + 1, AIM_SENS, 0.02))
+    events.push(move_at(2001 * MS, 10.0, 0.0))
+    events.push(setting_at(2123 * MS, AIM_FOV, 105.0))
+    let index = ReplayIndex.new(c, events)
+    let shown = Run.new(c)
+    for ns in [2345 * MS, 20800000, 20125000, 20124999, 0, 100 * MS, 99 * MS, 2000 * MS, 2000 * MS - 1, 2111 * MS, 2123 * MS, 2002 * MS, 0] {
+        let fov = index.seek(mut shown, c, events, ns)
+        assert bits(shown) == bits(long_way(Run.new(c), c, events, ns))
+        assert fov == (if ns >= 2123 * MS { 105.0 } else if ns >= 2000 * MS { 90.0 } else { c.fov })
+    }
+}
+
+/// The present worked out from the scored run every time, which `look_ahead` has to match to the bit.
+fn long_way(run: Run, c: Config, inputs: [Input], now: u64) -> Run {
+    let r = run.clone()
+    r.advance(c, inputs, now / MS)
+    while r.next < inputs.len() && inputs[r.next].apply <= now { r.take(inputs[r.next]) }
+    r
+}
+
+fn bits(r: Run) -> [u64; 19] {
+    let s = r.score
+    let b = r.bot
+    [r.aim.yaw.to_bits(), r.aim.pitch.to_bits(), if r.aim.firing { 1 } else { 0 }, if r.aim.locked { 1 } else { 0 }, if r.assisted { 1 } else { 0 }
+        r.target.yaw.to_bits(), r.target.pitch.to_bits(), r.target.radius.to_bits(), b.yaw.to_bits(), b.tick, r.sensitivity.to_bits(), r.next
+        s.elapsed, s.tracked, s.fired, s.hit, s.events, s.digest, s.error_sum.to_bits()]
+}
+
+/// Play `inputs` with frames `fastest` to `slowest` ns apart and each input up to `late` ns late, and compare every frame
+/// `from` one time `until` another.
+fn looks_right(mut t: std.Tape, c: Config, inputs: [Input], fastest: u64, slowest: u64, late: u64, from: u64, until: u64) {
+    let run = Run.new(c)
+    let shown = Run.new(c)
+    let now = from
+    let known: u64 = 0
+    let arrives: u64 = 0
+    while now < until {
+        now = std.num.min(now + t.uint_span(fastest, slowest), until)
+        while known < inputs.len() && std.num.max(arrives, inputs[known].apply) <= now {
+            known += 1
+            if known < inputs.len() { arrives = std.num.max(arrives, inputs[known].apply + t.uint_span(0, late)) }
+        }
+        let so_far: [Input] = inputs[0..known]
+        run.advance(c, so_far, now.saturating_sub(SETTLE * MS) / MS)
+        shown.look_ahead(run, c, so_far, now)
+        assert bits(shown) == bits(long_way(run, c, so_far, now))
+        // Resuming goes back to the start of a step. Anywhere that is not scored yet has to work.
+        if t.pick(200) == 0 { now = if t.pick(2) == 0 { now / MS * MS } else { t.uint_span(run.score.elapsed * MS, now) } }
+    }
+}
+
+test "going back to the start of a step takes back everything an input in it did" {
+    let c = bench_config()
+    let inputs = [setting_at(5200000, AIM_SENS, 0.5), press_at(5300000, 1), button_input(5400000, AIM_BOT, true)]
+    for i in 0..3u64 { inputs[i].apply = inputs[i].timestamp }
+    let run = Run.new(c)
+    let shown = Run.new(c)
+    for now in [5500000u64, 5000000, 5350000, 5000000] {
+        shown.look_ahead(run, c, inputs, now)
+        assert bits(shown) == bits(long_way(run, c, inputs, now))
+    }
+    assert !shown.assisted && !shown.aim.firing && shown.sensitivity == c.sensitivity
+}
+
+// Blood runs the seeds of one test in turn, but separate tests at the same time. These take a second or two each.
+test "looking ahead in short steps matches the long way on real runs, seed 0" { provide { std.sys.Host } { real_runs_match(0)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 1" { provide { std.sys.Host } { real_runs_match(1)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 2" { provide { std.sys.Host } { real_runs_match(2)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 3" { provide { std.sys.Host } { real_runs_match(3)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 4" { provide { std.sys.Host } { real_runs_match(4)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 5" { provide { std.sys.Host } { real_runs_match(5)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 6" { provide { std.sys.Host } { real_runs_match(6)? } }
+test "looking ahead in short steps matches the long way on real runs, seed 7" { provide { std.sys.Host } { real_runs_match(7)? } }
+
+fn real_runs_match(seed: u64) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let t = std.tape.fresh(seed)
+    let runs = Runs { folder: "tests/runs" }
+    for file in std.sys.Fs.list(runs.folder)? {
+        if !file.name.ends_with(".aat") { continue }
+        let s = runs.load(file.name.replace(".aat", ""))?
+        let c = s.rules.engine()
+        let slowest = [60000u64, 400000, 20000000][t.pick(3)]
+        // Short frames make up to millions of them in a whole run, so those get 12 seconds from anywhere in it.
+        let (from, until) = if slowest < MS { let at = t.uint_span(0, c.duration - 12000); (at, at + 12000) } else { (0u64, c.duration) }
+        looks_right(mut t, c, s.events, 1000, slowest, [0u64, 300000, 9000000][t.pick(3)], from * MS, until * MS)
+    }
+}
+
+test "looking ahead in short steps matches the long way with aim changes and the aimbot" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = make_rules(speed_fixture(mut t), Setup {}, t.uint_span(0, 1000000), Look.defaults())?.engine()
+    c.duration = 1500
+    let events: Vec<Input> = []
+    let at: u64 = 0
+    for _ in 0..t.pick(2000) {
+        at += t.uint_span(0, 1500000)
+        let e = move_at(at, t.int_span(-300, 300).to_f64().to_f32(), t.int_span(-300, 300).to_f64().to_f32())
+        let kind = t.pick(8)
+        if kind == 0 { e = setting_at(at, AIM_SENS, t.uint_span(1, 90).to_f64() * 0.01) }
+        if kind == 1 || kind == 2 { e.button = if kind == 1 { 1 } else { AIM_BOT }; e.down = t.pick(2).to_u32() }
+        events.push(e)
+    }
+    looks_right(mut t, c, events, 1000, [60000u64, 400000, 20000000][t.pick(3)], [0u64, 300000, 9000000][t.pick(3)], 0, c.duration * MS)
+}
+
+test "the meter tells making a frame apart from waiting for its time" {
+    let p = Pace {}
+    // 250 frames a second that each take 0.2 ms to make, but for one in 50 that takes 1 ms.
+    let at = 1000 * MS
+    let waited: u64 = 7 * MS
+    let more = p.count(at, waited)
+    for i in 1..126u64 {
+        assert !more
+        at += 4 * MS
+        waited += 4 * MS - (if i % 50 == 0 { MS } else { MS / 5 })
+        more = p.count(at, waited)
+    }
+    assert more
+    p.write(.Some(2640000))
+    assert p.text == "250 FPS  INPUT LAG 2.6 MS\nFRAME TIME 1.01 MS (P99)  WAIT 3.79 MS"
+    // Uncapped, there is nothing to wait for.
+    more = false
+    while !more { at += MS / 20; more = p.count(at, waited) }
+    p.write(.None)
+    assert p.text == "20000 FPS\nFRAME TIME 0.06 MS (P99)"
+}
+
+fn speed_fixture(mut t: std.Tape) -> Scenario {
+    match t.pick(3) {
+        0 => wall_fixture()
+        1 => Scenario { name: "Tracking" }
+        _ => drafts()[1].clone()
+    }
+}

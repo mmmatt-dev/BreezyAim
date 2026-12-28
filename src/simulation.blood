@@ -1,0 +1,542 @@
+/// Simulation v1. Angles in radians, scenario distances in Unreal units.
+/// Nothing here touches the window, the clock or the disk.
+namespace aim
+
+const RAD: f64 = 0.017453292519943295
+const MS: u64 = 1000000
+
+@repr(C) struct Config {
+    seed: u64, duration: u64, rate: u64,
+    radius: f64, speed: f64, accel: f64, near: f64, far: f64,
+    lr_min: f64, lr_max: f64, fb_min: f64, fb_max: f64,
+    gravity: f64, jump: f64, chance: f64, interval: f64, height: f64,
+    sensitivity: f64, fov: f64, shape: u64, switch_ms: u64
+    /// Used instead of the strafes, jumps and switches above when there are any.
+    tracks: u64 = 0, lanes: [Lane; 3] = [Lane {}, Lane {}, Lane {}], arms: Arms = Arms {}
+    centre_start: bool = false
+    /// How long the whole run is, when `duration` stops it early. 0 if it doesn't. Moves with a `during` go by this.
+    whole: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+struct Input {
+    timestamp: u64, apply: u64, dx: f32, dy: f32, button: u32, down: u32
+}
+
+const AIM_SENS: u32 = 257
+const AIM_FOV: u32 = 258
+const AIM_DPI: u32 = 259
+const AIM_UNIT: u32 = 260
+/// The aimbot key going down or up.
+const AIM_BOT: u32 = 261
+
+/// Aim changes keep one f64 where motion keeps dx and dy.
+fn Input.setting(e: Input) -> f64 {
+    std.f64.from_bits((e.dy.to_bits().to_u64() << 32) | e.dx.to_bits().to_u64())
+}
+
+struct Bot {
+    rng: std.rand.Rng, tick: u64,
+    yaw: f64, distance: f64, height: f64, offset: f64,
+    side: f64, radial: f64, vertical: f64,
+    lr: f64, fb: f64, turn: u64, reverse: u64, jump_at: u64
+    /// How many ticks the crosshair has been on the target. Only counted for scenarios that react to it.
+    held: u64 = 0
+    drifts: [Drift; 3] = [Drift {}; 3], rngs: [std.rand.Rng; 3]
+}
+
+fn delay(mut rng: std.rand.Rng, lo: f64, hi: f64) -> u64 {
+    std.num.max(1u64, (rng.range_f64(lo, hi) * 1000.0).to_u64())
+}
+
+fn spawn(c: Config) -> Bot { spawn_from(c, c.seed) }
+
+fn spawn_from(c: Config, seed: u64) -> Bot {
+    let rng = std.rand.seeded(seed)
+    let lr = if rng.unit() < 0.5 { -1.0 } else { 1.0 }
+    let fb = if rng.unit() < 0.5 { -1.0 } else { 1.0 }
+    let turn = delay(mut rng, c.lr_min, c.lr_max)
+    let reverse = delay(mut rng, c.fb_min, c.fb_max)
+    Bot { rng: rng, tick: 0, yaw: 0.0, distance: (c.near + c.far) * 0.5, height: 0.0, offset: 0.0,
+        side: 0.0, radial: 0.0, vertical: 0.0, lr: lr, fb: fb,
+        turn: turn, reverse: reverse, jump_at: 0, rngs: [stream(seed, 0), stream(seed, 1), stream(seed, 2)] }
+}
+
+fn wrap(a: f64) -> f64 {
+    if std.f64.abs(a) < 3.14 { return a }
+    let circle = 360.0 * RAD
+    a - circle * std.f64.floor(a / circle + 0.5)
+}
+
+/// Whether a tick changes nothing about a target that stands still.
+fn Bot.rests(b: Bot, c: Config) -> bool {
+    c.speed == 0.0 && b.tick != b.turn && b.tick != b.reverse && b.tick < b.jump_at && c.switch_ms == 0 && c.gravity >= 0.0
+        && b.side == 0.0 && b.radial == 0.0 && b.height == 0.0 && b.vertical == 0.0 && std.f64.abs(b.yaw) < 3.14
+}
+
+/// Accelerate in the tangent and radial directions of the orbit, independently
+/// reversing each axis on its seeded schedule. Only the tick count is scaled.
+fn step(mut b: Bot, c: Config) {
+    if c.tracks != 0 { glide(mut b, c); return }
+    if b.rests(c) { b.tick += 1; return }
+    if b.tick == b.turn {
+        b.lr = -b.lr
+        b.turn += delay(mut b.rng, c.lr_min, c.lr_max)
+    }
+    if b.tick == b.reverse {
+        b.fb = -b.fb
+        b.reverse += delay(mut b.rng, c.fb_min, c.fb_max)
+    }
+    if b.tick >= b.jump_at {
+        if b.height == 0.0 && b.rng.unit() < c.chance { b.vertical = c.jump }
+        b.jump_at += std.num.max(1u64, (c.interval * 1000.0).to_u64())
+    }
+    let axis = c.speed * 0.7071067811865476
+    let delta = c.accel * 0.001
+    b.side += std.num.clamp(b.lr * axis - b.side, -delta, delta)
+    b.radial += std.num.clamp(b.fb * axis - b.radial, -delta, delta)
+    b.distance += b.radial * 0.001
+    if b.distance <= c.near || b.distance >= c.far {
+        b.distance = std.num.clamp(b.distance, c.near, c.far)
+        b.fb = if b.distance <= c.near { 1.0 } else { -1.0 }
+        b.radial = 0.0
+    }
+    b.yaw = wrap(b.yaw + b.side * 0.001 / b.distance)
+    b.vertical -= c.gravity * 0.001
+    b.height = std.num.max(0.0, b.height + b.vertical * 0.001)
+    if b.height == 0.0 { b.vertical = 0.0 }
+    b.tick += 1
+    if c.switch_ms != 0 && b.tick % c.switch_ms == 0 {
+        let sign = if b.yaw >= 0.0 { -1.0 } else { 1.0 }
+        b.yaw = sign * b.rng.range_f64(9.0, 28.0) * RAD
+        b.offset = b.rng.range_f64(-175.0, 175.0)
+    }
+}
+
+@derive(Copy, Eq)
+struct Target { yaw: f64, pitch: f64, radius: f64, shape: u64 }
+
+/// Preserve Blood 0.0.23's atan2 rounding. Saved runs include the exact target angles in their digest.
+fn simulation_angle(y: f64, x: f64) -> f64 {
+    if x == 0.0 { return std.f64.atan2(y, x) }
+    let angle = std.f64.atan(y / x)
+    if x > 0.0 { return angle }
+    if y.to_bits() >> 63 == 0 { angle + std.f64.PI } else { angle - std.f64.PI }
+}
+
+fn target(b: Bot, c: Config) -> Target {
+    let z = b.height + c.height + b.offset
+    let distance = length(b.distance, z)
+    Target { shape: c.shape, yaw: b.yaw, pitch: simulation_angle(z, b.distance),
+        radius: std.f64.asin(std.num.min(1.0, c.radius / distance)) }
+}
+
+/// How high and how wide the last place looked. Many targets only go sideways, or nowhere at all.
+@derive(Copy) struct Seen { away: f64 = -1.0, rise: f64 = 0.0, pitch: f64 = 0.0, radius: f64 = 0.0 }
+
+/// Whether every tick brings targets nearer or takes them further away, so that `Seen` would never help.
+fn Config.orbits(c: Config) -> bool { c.tracks == 0 && c.speed > 0.0 }
+
+/// `target`, working out only what isn't still the same.
+fn Seen.look(mut s: Seen, b: Bot, c: Config) -> Target {
+    let rise = b.height + c.height + b.offset
+    if s.away.to_bits() != b.distance.to_bits() || s.rise.to_bits() != rise.to_bits() {
+        let t = target(b, c)
+        s = Seen { away: b.distance, rise: rise, pitch: t.pitch, radius: t.radius }
+    }
+    Target { yaw: b.yaw, pitch: s.pitch, radius: s.radius, shape: c.shape }
+}
+
+@derive(Copy, Eq)
+struct Aim { yaw: f64, pitch: f64, firing: bool, locked: bool }
+
+fn apply_input(mut a: Aim, e: Input, sensitivity: f64) {
+    if e.button == AIM_BOT { a.locked = e.down != 0 }
+    if e.button == 0 && !a.locked {
+        a.yaw = wrap(a.yaw + e.dx.to_f64() * sensitivity * RAD)
+        a.pitch = std.num.clamp(a.pitch - e.dy.to_f64() * sensitivity * RAD, -89.9 * RAD, 89.9 * RAD)
+    } else if e.button == 1 { a.firing = e.down != 0 }
+}
+
+/// Aimbot. Hold the crosshair on the centre of the target until released.
+fn follow(mut a: Aim, t: Target) {
+    if a.locked {
+        a.yaw = t.yaw
+        a.pitch = t.pitch
+    }
+}
+
+/// Haversine stays accurate near the centre of a small target and at the yaw seam.
+fn angular_error(a: Aim, t: Target) -> f64 { error_between(a, t, std.f64.cos(a.pitch), std.f64.cos(t.pitch)) }
+
+fn error_between(a: Aim, t: Target, aim_cos: f64, target_cos: f64) -> f64 {
+    let x = std.f64.sin((a.yaw - t.yaw) * 0.5)
+    let y = std.f64.sin((a.pitch - t.pitch) * 0.5)
+    let h = y*y + aim_cos * target_cos * x*x
+    2.0 * std.f64.asin(std.f64.sqrt(std.num.clamp(h, 0.0, 1.0)))
+}
+
+/// `x` without its last 27 bits, so that its square is exact.
+@inline(always) fn upper(x: f64) -> f64 { std.f64.from_bits(x.to_bits() & 0xfffffffff8000000) }
+
+/// `std.f64.hypot`, to the bit, with the usual case in line.
+@inline fn length(x: f64, y: f64) -> f64 {
+    let p = std.f64.abs(x)
+    let q = std.f64.abs(y)
+    let a = if p >= q { p } else { q }
+    let b = if p >= q { q } else { p }
+    if !(b > a * 0.000000000001 && b > 0.000000000001 && a < 1000000000000.0) {
+        return if b == 0.0 && a < 1000000000000.0 { a } else { std.f64.hypot(x, y) }
+    }
+    let ah = upper(a)
+    let bh = upper(b)
+    let first = ah * ah
+    let second = bh * bh
+    let high = first + second
+    let low = (second - (high - first)) + ((a - ah) * (a + ah) + (b - bh) * (b + bh))
+    let root = std.f64.sqrt(high + low)
+    let rh = upper(root)
+    let rest = ((high - rh * rh) + low) - (root - rh) * (root + rh)
+    root + rest / (2.0 * root)
+}
+
+/// `angular_error` is at least the first and at most the second. Nearly always that is enough to tell which target is nearest
+/// or whether one is hit, for a tenth of the work.
+/// The square of the sine of half of x is between x*x/4 - x*x*x*x/48 and x*x/4, and the product of two cosines is 1 less those
+/// of half the difference and half the sum.
+@inline fn error_bounds(a: Aim, t: Target) -> (f64, f64) {
+    let across = std.f64.abs(a.yaw - t.yaw)
+    if across > std.f64.PI { across = 2.0 * std.f64.PI - across }
+    let y = across * across
+    let p = (a.pitch - t.pitch) * (a.pitch - t.pitch)
+    let s = (a.pitch + t.pitch) * (a.pitch + t.pitch)
+    let low = 1.0 - (p + s) * 0.25
+    let high = low + (p * p + s * s) * 0.0209
+    let least = (p + (if low > 0.0 { low } else { 0.0 }) * y) * (1.0 - (if p > y { p } else { y }) * 0.0834)
+    let most = p + high * y
+    // The arcsine of x is at most x + 0.19 * x*x*x up to a half, and then below the line from there to a quarter turn.
+    // The rest is for rounding.
+    let root = std.f64.sqrt(most)
+    (std.f64.sqrt(least) * 0.999999999 - 0.000000000001, if most < 1.0 { root * (1.000000001 + 0.0475 * most) + 0.000000000001 } else { 2.0944 * root - 1.04719 })
+}
+
+/// The furthest that `edge` can be, in any direction.
+@inline fn Target.reach(t: Target) -> f64 { if t.shape == 0 { t.radius } else if t.radius < 0.3 { 2.2 * t.radius } else { 1.6 } }
+
+/// Whether the crosshair is on the target.
+fn touches(a: Aim, t: Target) -> bool {
+    let (least, most) = error_bounds(a, t)
+    if least > t.reach() { return false }
+    most < 0.999999 * t.radius || angular_error(a, t) <= edge(a, t)
+}
+
+/// Distance to the silhouette along the direction from centre to crosshair.
+/// For a pill, the ray meets either the straight side or a circular cap.
+/// The renderer uses the same camera axes and sin(radius) projection.
+fn edge(a: Aim, t: Target) -> f64 {
+    if t.shape == 0 { return t.radius }
+    let d = t.yaw - a.yaw
+    let x = std.f64.abs(std.f64.sin(d) * std.f64.cos(t.pitch))
+    let y = std.f64.abs(std.f64.sin(a.pitch) * std.f64.cos(d) * std.f64.cos(t.pitch)
+        - std.f64.cos(a.pitch) * std.f64.sin(t.pitch))
+    let len = length(x, y)
+    if len == 0.0 { return t.radius }
+    let factor = len / std.num.max(x, y)
+    if t.shape == 1 && y > x { factor = 2.0 * y / len }
+    if t.shape == 2 && x > y { factor = 2.0 * x / len }
+    std.f64.asin(std.num.min(1.0, factor * std.f64.sin(t.radius)))
+}
+
+@repr(C) struct Score {
+    reaction: Reaction = Reaction {}
+    elapsed: u64, tracked: u64, fired: u64, hit: u64, events: u64, digest: u64, error_sum: f64
+    bonus: f64 = 0.0, turns: u64 = 0, custom_walk: bool = false
+    movement: bool = false, travel: f64 = 0.0, hit_travel: f64 = 0.0
+    /// Only for scenarios scored in points, which are `counted`.
+    counted: bool = false, strict: bool = false, points: f64 = 0.0, shots: u64 = 0, landed: u64 = 0, kills: u64 = 0
+}
+
+/// The cosine of the last angle asked for. Between two measurements usually only the aim or the target moves.
+@derive(Copy) struct Cosine { of: f64 = 0.0, is: f64 = 1.0 }
+
+fn Cosine.at(mut c: Cosine, angle: f64) -> f64 {
+    if angle != c.of { c.of = angle; c.is = std.f64.cos(angle) }
+    c.is
+}
+
+/// Accumulate time between individual input events, including sub-millisecond clicks.
+fn measure(mut s: Score, a: Aim, t: Target, error: f64, ns: u64) {
+    if ns == 0 { return }
+    s.error_sum += ns.to_f64() * error / RAD
+    if a.firing { s.fired += ns }
+    // The edge is never nearer than the radius, and takes a while to work out for a pill or a box.
+    let on = if t.shape == 0 { error <= t.radius } else { error < 0.999999 * t.radius || (error <= 1.000001 * t.reach() && error <= edge(a, t)) }
+    if on {
+        s.tracked += ns
+        if a.firing { s.hit += ns }
+    }
+}
+
+@overflow(wrap)
+fn fingerprint(h: u64, v: u64) -> u64 {
+    std.rand.splitmix_mix(h + v + std.rand.SPLITMIX_GAMMA)
+}
+
+/// Angles in degrees at the end of one tick.
+@derive(std.Json)
+struct Sample {
+    ms: u64, yaw: f64, pitch: f64, target_yaw: f64, target_pitch: f64,
+    radius: f64, horizontal_radius: f64, error: f64, firing: u64
+    @std.Json(omit_empty: true) player_x_cm: Option<f64> = .None
+    @std.Json(omit_empty: true) player_z_cm: Option<f64> = .None
+}
+
+/// Cumulative time on target while firing.
+@derive(Copy)
+struct Progress { ms: u64, hit: u64, fired: u64, points: f64 }
+
+const SCORE_SAMPLE_MS: u64 = 20
+
+struct Run {
+    seed: u64
+    player: Player = Player {}
+    walk: WalkRule = WalkRule {}
+    limit: f64 = 0.0, room_unit: f64 = 100.0
+    bot: Bot, target: Target, aim: Aim, score: Score, sensitivity: f64,
+    /// The next input to apply.
+    next: u64 = 0,
+    /// Keep a sample for each tick in [from, until).
+    from: u64 = 0, until: u64 = 0, samples: Vec<Sample> = [],
+    /// The aimbot was used, so the run has no score.
+    assisted: bool = false,
+    progress: Vec<Progress> = []
+    /// Cumulative hit time for the scorecard. Omitted from render and replay checkpoints. Points are scaled, so that hits
+    /// over time come out as the points of a whole run instead of a percentage.
+    score_samples: Vec<f64> = []
+    /// Every target of a scenario scored in points. `bot` is not used then. `empty` when none is up.
+    foes: Vec<Foe> = [], empty: bool = false, gun: Clip = Clip {}
+    /// The size of a full magazine, for the screen. 0 for no limit.
+    magazine: f64 = 0.0, reload: u64 = 0
+    /// Leave the error out of the score and write down what it takes, to be measured many at a time. See `Tally`.
+    taped: bool = false, tape: Vec<Pose> = []
+    seen: Seen = Seen {}, aim_cos: Cosine = Cosine {}, target_cos: Cosine = Cosine {}
+    /// Only for `look_ahead`: how things stood after the last whole step.
+    whole: Hand = Hand {}
+}
+
+/// Aim and target while neither moves.
+@derive(Copy) struct Pose { ns: u64, aim: f64, height: f64, yaw: f64, pitch: f64 }
+
+/// Everything that an input can change by itself.
+struct Hand { player: Player = Player {}, aim: Aim = Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }, sensitivity: f64 = 0.0, next: u64 = 0, events: u64 = 0, assisted: bool = false }
+
+fn Run.new(c: Config) -> Run {
+    let bot = spawn(c)
+    let foes: Vec<Foe> = if c.arms.count > 0 { raise(c) } else { [] }
+    let t = if foes.is_empty() { target(bot, c) } else { foes[0].target }
+    let r = Run { seed: c.seed, walk: c.arms.walk, limit: walk_limit(c.near), room_unit: if c.arms.walking() { std.f64.max(200.0, (c.far + c.radius) / 5.0) } else { 100.0 }, foes: foes, gun: Clip { rounds: c.arms.ammo }, magazine: c.arms.ammo, reload: c.arms.reload, bot: bot, target: t, aim: Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }, sensitivity: c.sensitivity, whole: Hand { sensitivity: c.sensitivity },
+        score: Score { elapsed: 0, tracked: 0, fired: 0, hit: 0, events: 0, digest: 0, error_sum: 0.0, custom_walk: c.arms.walk.enabled, movement: c.arms.walking(), counted: c.arms.count > 0, strict: c.arms.strict } }
+    if c.arms.count > 0 { r.refocus() }
+    // Start on the nearest live target. The first predicted frame restores whole
+    // even before the first tick. Never move aim again on a spawn or respawn.
+    if c.centre_start && !r.empty {
+        r.aim.yaw = r.target.yaw
+        r.aim.pitch = r.target.pitch
+        r.whole.aim = r.aim
+    }
+    r
+}
+
+fn Run.record_score(mut r: Run, duration: u64) {
+    r.score_samples = Vec.with_capacity<f64>(duration / SCORE_SAMPLE_MS + 2)
+    r.score_samples.push(0.0)
+}
+
+/// `angular_error` to the target.
+fn Run.error(mut r: Run) -> f64 { error_between(r.aim, r.target, r.aim_cos.at(r.aim.pitch), r.target_cos.at(r.target.pitch)) }
+
+/// Count how far off the crosshair is for this long, now or by way of the tape.
+fn Run.stray(mut r: Run, ns: u64) {
+    if r.taped { r.tape.push(Pose { ns: ns, aim: r.aim.yaw, height: r.aim.pitch, yaw: r.target.yaw, pitch: r.target.pitch }) }
+    else { r.score.error_sum += ns.to_f64() * r.error() / RAD }
+}
+
+fn Run.pass(mut r: Run, ns: u64) {
+    if ns == 0 { return }
+    if r.taped { r.pass_taped(ns); return }
+    measure(mut r.score, r.aim, r.target, r.error(), ns)
+}
+
+@inline(never) fn Run.pass_taped(mut r: Run, ns: u64) {
+    r.stray(ns)
+    if r.aim.firing { r.score.fired += ns }
+    if touches(r.aim, r.target) {
+        r.score.tracked += ns
+        if r.aim.firing { r.score.hit += ns }
+    }
+}
+
+/// Apply the next input.
+fn Run.take(mut r: Run, e: Input) {
+    if r.score.movement && e.button >= WALK && e.button < WALK + 4 {
+        r.player.keys[(e.button - WALK).to_u64()] = e.down != 0
+    } else if e.button == AIM_SENS {
+        r.sensitivity = e.setting()
+    } else {
+        apply_input(mut r.aim, e, r.sensitivity)
+        if !r.empty { follow(mut r.aim, r.target) }
+        if e.button == AIM_BOT { r.assisted = true }
+    }
+    r.score.events += 1
+    r.next += 1
+}
+
+/// Become what `run` will be at `now` nanoseconds, going by the inputs so far. The aim includes those since the
+/// last whole step. Most frames come within the same step, so it goes on from its last answer where that still
+/// holds. Keeps its own lists, so that doing this every frame allocates nothing.
+fn Run.look_ahead(mut r: Run, run: Run, c: Config, inputs: [Input], now: u64) {
+    let until = now / MS
+    let at = r.score.elapsed
+    let w = r.whole
+    // Inputs are only ever added at the end, so an answer holds until one arrives that belongs before it.
+    if at < run.score.elapsed || at > until || (w.next < inputs.len() && inputs[w.next].apply < at * MS) {
+        r.start_from(run)
+    } else {
+        r.player = w.player
+        r.aim = w.aim
+        r.sensitivity = w.sensitivity
+        r.next = w.next
+        r.score.events = w.events
+        r.assisted = w.assisted
+    }
+    if r.score.elapsed < until {
+        r.progress.clear()
+        r.advance(c, inputs, until)
+    }
+    r.whole = Hand { player: r.player.clone(), aim: r.aim, sensitivity: r.sensitivity, next: r.next, events: r.score.events, assisted: r.assisted }
+    while r.next < inputs.len() && inputs[r.next].apply <= now { r.take(inputs[r.next]) }
+}
+
+fn Run.start_from(mut r: Run, run: Run) {
+    if run.foes.is_empty() { r.bot = run.bot.clone() } else {
+        for i in 0..run.foes.len() { r.foes[i] = run.foes[i].clone() }
+        r.empty = run.empty
+        r.gun = run.gun
+    }
+    r.player = run.player.clone()
+    r.target = run.target
+    r.aim = run.aim
+    r.score = run.score.clone()
+    r.sensitivity = run.sensitivity
+    r.next = run.next
+    r.assisted = run.assisted
+    r.aim_cos = run.aim_cos
+    r.target_cos = run.target_cos
+}
+
+/// Simulate up to `until` milliseconds. Neither frame rate nor batch boundaries
+/// affect the order in which the simulation sees the inputs.
+fn Run.advance(mut r: Run, c: Config, inputs: [Input], until: u64) {
+    let reacts = c.reacts()
+    let armed = c.arms.count > 0
+    let orbits = c.orbits()
+    while r.score.elapsed < until {
+        let tick = r.score.elapsed * c.rate / MS
+        if armed {
+            r.move_foes(c, tick, reacts)
+            if c.arms.timed && c.arms.count == 1 && !r.empty { r.score.reaction.see(r.foes[0].lives, r.score.elapsed * MS) }
+        } else {
+            let aimed = reacts && r.on_target()
+            while r.bot.tick < tick {
+                if reacts { r.bot.held = if aimed { r.bot.held + 1 } else { 0 } }
+                step(mut r.bot, c)
+            }
+            // One `r.target = if ...` takes a fifth longer over the whole run, as the parts then go by way of memory.
+            if orbits { r.target = target(r.bot, c) } else { r.target = r.seen.look(r.bot, c) }
+        }
+        if !r.empty { follow(mut r.aim, r.target) }
+        let cursor = r.score.elapsed * MS
+        let distance_before = r.score.travel
+        let end = cursor + MS
+        while r.next < inputs.len() && inputs[r.next].apply < end {
+            let e = inputs[r.next]
+            if armed { r.spend(c, cursor, e.apply) } else { r.pass(e.apply - cursor) }
+            cursor = e.apply
+            if armed && !r.empty && e.button == 0 && (e.dx != 0.0 || e.dy != 0.0) { r.score.reaction.motion(cursor) }
+            r.take(e)
+            if armed && e.down != 0 {
+                if e.button == 1 && c.arms.fires > AUTO { r.shoot(c, cursor) }
+                if e.button == AIM_RELOAD { r.reload(c, cursor) }
+            }
+        }
+        if armed { r.spend(c, cursor, end) } else { r.pass(end - cursor) }
+        if c.arms.walk.enabled { r.player.speed = (r.score.travel - distance_before) * 1000.0 / PACE_CM }
+        let t = r.target
+        let digest = fingerprint(r.score.digest, t.yaw.to_bits() ^ t.pitch.to_bits() ^ t.radius.to_bits())
+        r.score.digest = fingerprint(digest, r.aim.yaw.to_bits() ^ r.aim.pitch.to_bits() ^ r.score.hit ^ r.score.fired)
+        if armed { r.score.digest = r.mark(r.score.digest) }
+        if r.score.elapsed >= r.from && r.score.elapsed < r.until { r.sample() }
+        r.score.elapsed += 1
+        if !r.score_samples.is_empty() && (r.score.elapsed % SCORE_SAMPLE_MS == 0 || r.score.elapsed == c.duration) {
+            r.score_samples.push(if armed { r.score.value() * (10000 * c.duration).to_f64() } else { r.score.hit.to_f64() })
+        }
+        if r.score.elapsed % 1000 == 0 || r.score.elapsed == c.duration {
+            r.progress.push(Progress { ms: r.score.elapsed, hit: r.score.hit, fired: r.score.fired, points: r.score.value() })
+        }
+    }
+}
+
+fn Run.sample(mut r: Run) {
+    let a = r.aim
+    let t = r.target
+    let horizontal = if t.shape == 2 {
+        std.f64.asin(std.num.min(1.0, 2.0 * std.f64.sin(t.radius)))
+    } else { t.radius }
+    r.samples.push(Sample { player_x_cm: if r.score.movement { .Some(r.player.x) } else { .None },
+        player_z_cm: if r.score.movement { .Some(r.player.z) } else { .None }, ms: r.score.elapsed, yaw: a.yaw/RAD, pitch: a.pitch/RAD,
+        target_yaw: t.yaw/RAD, target_pitch: t.pitch/RAD, radius: edge(a, t)/RAD,
+        horizontal_radius: horizontal/RAD, error: angular_error(a, t)/RAD, firing: if a.firing { 1 } else { 0 } })
+}
+
+fn Run.on_target(r: Run) -> bool { if r.score.counted { r.under().is_some() } else { touches(r.aim, r.target) } }
+
+test "yaw wraps at both sides of the seam" {
+    assert std.f64.abs(wrap(181.0 * RAD) + 179.0 * RAD) < 0.000001
+    assert std.f64.abs(wrap(-181.0 * RAD) - 179.0 * RAD) < 0.000001
+}
+
+test "a click shorter than a tick counts" {
+    let a = Aim { yaw: 0.0, pitch: 0.0, firing: true, locked: false }
+    let t = Target { yaw: 0.0, pitch: 0.0, radius: 0.01, shape: 0 }
+    let s = Score { elapsed: 0, tracked: 0, fired: 0, hit: 0, events: 0, digest: 0, error_sum: 0.0 }
+    measure(mut s, a, t, angular_error(a, t), 125000)
+    assert s.hit == 125000
+}
+
+test "aimbot ignores the mouse until released" {
+    let a = Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }
+    let t = Target { yaw: 1.0, pitch: 0.2, radius: 0.01, shape: 0 }
+    apply_input(mut a, Input { timestamp: 0, apply: 0, dx: 0.0, dy: 0.0, button: AIM_BOT, down: 1 }, 1.0)
+    follow(mut a, t)
+    apply_input(mut a, Input { timestamp: 0, apply: 0, dx: 9.0, dy: 0.0, button: 0, down: 0 }, 1.0)
+    follow(mut a, t)
+    assert a.yaw == 1.0 && a.pitch == 0.2
+    apply_input(mut a, Input { timestamp: 0, apply: 0, dx: 0.0, dy: 0.0, button: AIM_BOT, down: 0 }, 1.0)
+    apply_input(mut a, Input { timestamp: 0, apply: 0, dx: 9.0, dy: 0.0, button: 0, down: 0 }, 1.0)
+    follow(mut a, t)
+    assert a.yaw > 1.0
+}
+
+test "pill caps and box corners follow their silhouettes" {
+    let a = Aim { yaw: 0.0, pitch: 0.0, firing: true, locked: false }
+    let t = Target { yaw: 0.0, pitch: 0.015, radius: 0.01, shape: 1 }
+    assert angular_error(a,t) < edge(a,t)
+    t.shape = 2
+    assert angular_error(a,t) > edge(a,t)
+    t.yaw = 0.009
+    t.pitch = 0.009
+    t.shape = 3
+    assert angular_error(a,t) < edge(a,t)
+    t.shape = 0
+    assert angular_error(a,t) > edge(a,t)
+}

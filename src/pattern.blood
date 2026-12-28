@@ -1,0 +1,406 @@
+/// How a target moves: up to three tracks at once, each a list of moves and the rules for picking the next one.
+/// Distances are centimetres in the game's world, so 100 is one metre.
+namespace aim
+
+const WAYS: str = "sideways vertical depth air ground"
+const SIDEWAYS: u64 = 0
+const VERTICAL: u64 = 1
+const DEPTH: u64 = 2
+/// Sideways and vertical together, in any direction.
+const AIR: u64 = 3
+/// Sideways and nearer or further together, the way people walk.
+const GROUND: u64 = 4
+const MOST_TRACKS: u64 = 3
+const MOST_MOVES: u64 = 8
+/// Past this share of its area, a target only picks directions that lead back.
+const HOMEWARD: f64 = 0.7
+
+/// A number picked from a range each time. In JSON, `[4, 6]` or just `5`.
+@derive(Copy, Eq)
+struct Span { lo: f64, hi: f64 }
+
+fn just(x: f64) -> Span { Span { lo: x, hi: x } }
+fn span(lo: f64, hi: f64) -> Span { Span { lo: lo, hi: hi } }
+
+impl std.Json for Span {
+    fn to_json(x: Span, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, if x.lo == x.hi { plain(x.lo) } else { "[${plain(x.lo)},${plain(x.hi)}]" })
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Span fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Span fails { std.json.Bad } {
+        let start = at
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        let parts = raw.replace("[", "").replace("]", "").split(",")
+        let lo = std.num.parse_f64(parts[0].trim()) ?? { fail std.json.Bad { at: start, field: .None, expected: "a number or [least, most]", found: .Other } }
+        if parts.len() == 1 { return just(lo) }
+        let hi = std.num.parse_f64(parts[1].trim()) ?? { fail std.json.Bad { at: start, field: .None, expected: "a number or [least, most]", found: .Other } }
+        if parts.len() > 2 { fail std.json.Bad { at: start, field: .None, expected: "a number or [least, most]", found: .Other } }
+        span(lo, hi)
+    }
+    fn absent() -> Span fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a number or [least, most]", found: .Missing } }
+}
+
+@derive(std.Json, Eq)
+struct Move {
+    /// How quickly it gets to its speed, in cm/s each second. The default is instant.
+    accel: f64 = 100000.0
+    /// For `air` and `ground`: how many degrees to turn as it starts, to a random side. 180 is straight back.
+    angle: Span = Span { lo: 0.0, hi: 180.0 }
+    /// Jump this far at once as it starts.
+    blink: Span = Span { lo: 0.0, hi: 0.0 }
+    /// How likely this move is, against the others.
+    chance: f64 = 1.0
+    /// For `air` and `ground`: degrees a second to bend by, to a random side.
+    curve: f64 = 0.0
+    /// Start this move once the crosshair has stayed on the target for this many seconds, or 0 for never. The movement then
+    /// depends on the player as well as the seed.
+    dodge: f64 = 0.0
+    /// The part of the run this move is for, from 0 to 1.
+    during: Span = Span { lo: 0.0, hi: 1.0 }
+    /// For `air` and `ground`: the directions it may take, such as `left` or `right towards`. Takes the place of `angle`,
+    /// and `turn` is then the chance of picking a new one.
+    @std.Json(omit_empty: true) go: Vec<str> = []
+    /// The most times in a row, or 0 for any number.
+    most: u64 = 0
+    name: str
+    /// What may come after it. Empty means anything.
+    @std.Json(omit_empty: true) next: Vec<str> = []
+    seconds: Span
+    /// The chance of going right, up or away, whichever way it went before. Takes the place of `turn`.
+    @std.Json(omit_empty: true) side: Option<f64> = .None
+    speed: Span
+    /// The chance of turning around as it starts.
+    turn: f64 = 0.5
+}
+
+/// `limit` is how far the target may go from the middle, or 0 for any distance. In the air it is for sideways and `high`
+/// for up and down. Depth stays between the scenario's `near` and `far`.
+/// On the ground, `towards` and `away` are how fast it walks those ways compared with sideways. Diagonals fall in between.
+@derive(std.Json, Eq)
+struct Track {
+    @std.Json(omit_empty: true) away: Option<f64> = .None
+    high: f64 = 0.0, limit: f64 = 0.0, moves: Vec<Move>
+    @std.Json(omit_empty: true) towards: Option<f64> = .None
+    way: str
+}
+
+/// Which eighth of a turn some words mean, anticlockwise from right. Up and away are the same.
+fn bearing(way: u64, words: str) -> Option<u64> {
+    let x: i64 = 0
+    let y: i64 = 0
+    let parts = words.split(" ")
+    for part in parts {
+        if part == "right" { x += 1 } else if part == "left" { x -= 1 }
+        else if part == (if way == AIR { "up" } else { "away" }) { y += 1 }
+        else if part == (if way == AIR { "down" } else { "towards" }) { y -= 1 }
+        else { return .None }
+    }
+    // Two words the same, or opposite ones, are no direction.
+    if x * x > 1 || y * y > 1 || (x * x + y * y).to_u64() != parts.len() { return .None }
+    .Some(if y == 0 { if x > 0 { 0 } else { 4 } } else if y > 0 { (2 - x).to_u64() } else { (6 + x).to_u64() })
+}
+
+fn refuse(why: str) fails { Problem } { fail Problem { message: why.clone() } }
+
+fn check_span(what: str, s: Span, lo: f64, hi: f64) fails { Problem } {
+    if !std.f64.is_finite(s.lo) || !std.f64.is_finite(s.hi) || s.lo < lo || s.hi > hi || s.lo > s.hi {
+        refuse("$what must be from ${plain(lo)} to ${plain(hi)}, smallest first")?
+    }
+}
+
+/// Refuse a pattern that could not run, and say what to change.
+fn check_pattern(pattern: [Track]) fails { Problem } {
+    if pattern.len() > MOST_TRACKS { refuse("Use at most $MOST_TRACKS tracks")? }
+    let seen: Vec<u64> = []
+    for t in pattern {
+        let way = option_index(WAYS, t.way) ?? { fail Problem { message: "Unknown way '${t.way}'. Use sideways, vertical, depth, air or ground" } }
+        if seen.contains(way) { refuse("Only one ${t.way} track fits")? }
+        seen.push(way)
+        check_span("The ${t.way} limit", just(t.limit), 0.0, HUGE)?
+        check_span("The ${t.way} high", just(t.high), 0.0, HUGE)?
+        if way != GROUND && (t.towards.is_some() || t.away.is_some()) { refuse("Only a ground track has towards and away speeds")? }
+        check_span("The ground towards", just(t.towards ?? 1.0), 0.1, 10.0)?
+        check_span("The ground away", just(t.away ?? 1.0), 0.1, 10.0)?
+        if t.moves.is_empty() || t.moves.len() > MOST_MOVES { refuse("Give ${t.way} between 1 and $MOST_MOVES moves")? }
+        let names: Vec<str> = []
+        let total: f64 = 0.0
+        for m in t.moves {
+            if m.name.is_empty() || names.contains(m.name) { refuse("Give every ${t.way} move its own name")? }
+            names.push(m.name.clone())
+            let at = "${t.way} ${m.name}:"
+            check_span("$at chance", just(m.chance), 0.0, HUGE)?
+            check_span("$at speed", m.speed, 0.0, HUGE)?
+            check_span("$at seconds", m.seconds, 0.001, 600.0)?
+            check_span("$at accel", just(m.accel), TINY, HUGE)?
+            check_span("$at blink", m.blink, 0.0, HUGE)?
+            check_span("$at angle", m.angle, 0.0, 180.0)?
+            check_span("$at curve", just(m.curve), 0.0, 3600.0)?
+            check_span("$at dodge", just(m.dodge), 0.0, 600.0)?
+            check_span("$at turn", just(m.turn), 0.0, 1.0)?
+            check_span("$at side", just(m.side ?? 0.0), 0.0, 1.0)?
+            check_span("$at during", m.during, 0.0, 1.0)?
+            if !m.go.is_empty() && way != AIR && way != GROUND { refuse("$at only air and ground moves have go. Use side here")? }
+            for g in m.go { if bearing(way, g).is_none() { refuse("$at '$g' is not a direction. Use ${if way == AIR { "left, right, up, down" } else { "left, right, towards, away" }}, or two like '${if way == AIR { "left up" } else { "left towards" }}'")? } }
+            total += m.chance
+        }
+        if total <= 0.0 { refuse("Give at least one ${t.way} move a chance above 0")? }
+        for m in t.moves { for next in m.next { if !names.contains(next) { refuse("${t.way} ${m.name}: there is no move called '$next'")? } } }
+    }
+    if seen.contains(GROUND) && (seen.contains(SIDEWAYS) || seen.contains(DEPTH) || seen.contains(AIR)) { refuse("The ground track already goes sideways, nearer and further. Only vertical can go with it")? }
+    if seen.contains(AIR) && (seen.contains(SIDEWAYS) || seen.contains(VERTICAL)) { refuse("The air track already goes sideways and up and down")? }
+}
+
+/// A move and a track as the simulation reads them, with no lists, so that a frame allocates nothing.
+struct Step {
+    accel: f64 = 0.0, angle: Span = Span { lo: 0.0, hi: 0.0 }, blink: Span = Span { lo: 0.0, hi: 0.0 }, chance: f64 = 0.0, curve: f64 = 0.0
+    during: Span = Span { lo: 0.0, hi: 1.0 }, seconds: Span = Span { lo: 1.0, hi: 1.0 }, speed: Span = Span { lo: 0.0, hi: 0.0 }
+    turn: f64 = 0.0, most: u64 = 0
+    /// In ticks, or 0 for never.
+    dodge: u64 = 0
+    /// Below 0 when unused.
+    side: f64 = -1.0
+    /// One bit for each eighth of a turn it may take, or 0 to use `angle`.
+    go: u64 = 0
+    /// One bit for each move that may follow.
+    next: u64 = 255
+}
+
+struct Lane { way: u64 = 0, limit: f64 = 0.0, high: f64 = 0.0, towards: f64 = 1.0, away: f64 = 1.0, count: u64 = 0, steps: [Step; 8] = [Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}, Step {}] }
+
+/// Expects a pattern that `check_pattern` accepts.
+fn lanes(pattern: [Track]) -> [Lane; 3] {
+    let out: [Lane; 3] = [Lane {}, Lane {}, Lane {}]
+    for i in 0..std.num.min(pattern.len(), MOST_TRACKS) {
+        let t = pattern[i]
+        let lane = Lane { way: option_index(WAYS, t.way) ?? 0, limit: t.limit, high: t.high, towards: t.towards ?? 1.0, away: t.away ?? 1.0, count: std.num.min(t.moves.len(), MOST_MOVES) }
+        for j in 0..lane.count {
+            let m = t.moves[j]
+            let next: u64 = if m.next.is_empty() { 255 } else { 0 }
+            for k in 0..lane.count { if m.next.contains(t.moves[k].name) { next |= 1 << k } }
+            let go: u64 = 0
+            for g in m.go { go |= 1 << (bearing(lane.way, g) ?? 0) }
+            lane.steps[j] = Step { go: go, accel: m.accel, angle: m.angle, blink: m.blink, chance: m.chance, curve: m.curve, during: m.during,
+                seconds: m.seconds, speed: m.speed, turn: m.turn, most: m.most, dodge: std.f64.ceil(m.dodge * 1000.0).to_u64(), side: m.side ?? -1.0, next: next }
+        }
+        out[i] = lane
+    }
+    out
+}
+
+/// Where one track has got to.
+@derive(Copy)
+struct Drift {
+    /// The move under way, how many times in a row it has run, and the tick it ends on.
+    at: u64 = 0, row: u64 = 0, until: u64 = 0
+    speed: f64 = 0.0
+    /// 1 or -1, or an angle in the air and on the ground.
+    heading: f64 = 1.0
+    curve: f64 = 0.0
+    /// Velocity. Only the air and the ground use `vy`.
+    vx: f64 = 0.0, vy: f64 = 0.0
+}
+
+/// Each track draws from its own stream, so changing one never reshuffles the others.
+fn stream(seed: u64, track: u64) -> std.rand.Rng { std.rand.seeded(std.rand.splitmix_word(seed, track + 1)) }
+
+fn drawn(mut rng: std.rand.Rng, s: Span) -> f64 { if s.lo == s.hi { s.lo } else { rng.range_f64(s.lo, s.hi) } }
+
+/// The next move: by chance, among those the rules allow. If they allow none, any that suits this part of the run.
+fn pick(mut rng: std.rand.Rng, lane: Lane, d: Drift, part: f64) -> u64 {
+    let roll = rng.unit()
+    for pass in 0..3u64 {
+        let weights: [f64; 8] = [0.0; 8]
+        let total: f64 = 0.0
+        for i in 0..lane.count {
+            let on = lane.steps[i].during.lo <= part && part <= lane.steps[i].during.hi
+            let last = lane.steps[d.at]
+            let follows = d.row == 0 || ((last.next >> i) & 1 == 1 && !(i == d.at && last.most != 0 && d.row >= last.most))
+            if (on || pass == 2) && (follows || pass > 0) { weights[i] = lane.steps[i].chance; total += weights[i] }
+        }
+        if total <= 0.0 { continue }
+        let left = roll * total
+        let chosen: u64 = 0
+        for i in 0..lane.count {
+            if weights[i] <= 0.0 { continue }
+            chosen = i
+            if left < weights[i] { break }
+            left -= weights[i]
+        }
+        return chosen
+    }
+    0
+}
+
+/// Where a track's target is and how far it may go, in cm from the middle.
+fn reach(b: Bot, c: Config, lane: Lane) -> (f64, f64) {
+    let middle = (c.near + c.far) * 0.5
+    if lane.way == VERTICAL { (b.height, lane.limit) } else if lane.way == DEPTH { (b.distance - middle, (c.far - c.near) * 0.5) }
+    else { (b.yaw * middle, lane.limit) }
+}
+
+/// The same for the other direction of the air or the ground.
+fn rise(b: Bot, c: Config, lane: Lane) -> (f64, f64) {
+    if lane.way == GROUND { (b.distance - (c.near + c.far) * 0.5, (c.far - c.near) * 0.5) } else { (b.height, lane.high) }
+}
+
+/// Whether going this way from here leads further out of an area it is already near the edge of.
+fn leaving(x: f64, y: f64, wide: f64, tall: f64, heading: f64) -> bool {
+    (outside(x, wide, HOMEWARD) && x * std.f64.cos(heading) > 0.000001) || (outside(y, tall, HOMEWARD) && y * std.f64.sin(heading) > 0.000001)
+}
+
+/// One of the directions a move may take: a new one if it can, and one that stays inside if it can.
+fn choose(mut rng: std.rand.Rng, place: (f64, f64), up: (f64, f64), s: Step, d: Drift, first: bool) -> f64 {
+    let blink = s.blink.hi
+    let fits: [bool; 8] = [false; 8]
+    let now: Option<u64> = .None
+    let inside: u64 = 0
+    for i in 0..8u64 {
+        if (s.go >> i) & 1 == 0 { continue }
+        let heading = i.to_f64() * 45.0 * RAD
+        if !first && std.f64.cos(heading - d.heading) > 0.999 { now = .Some(i) }
+        fits[i] = !leaving(place.0 + blink * std.f64.cos(heading), up.0 + blink * std.f64.sin(heading), place.1, up.1, heading)
+        if fits[i] { inside += 1 }
+    }
+    let change = rng.unit() < s.turn
+    if now is .Some(i) && fits[i] {
+        if !change { return d.heading }
+        if inside > 1 { fits[i] = false; inside -= 1 }
+    }
+    // Nowhere stays inside, so take any. The edge turns it around.
+    if inside == 0 { for i in 0..8u64 { fits[i] = (s.go >> i) & 1 == 1; if fits[i] { inside += 1 } } }
+    let left = rng.below(inside)
+    for i in 0..8u64 {
+        if !fits[i] { continue }
+        if left == 0 { return i.to_f64() * 45.0 * RAD }
+        left -= 1
+    }
+    d.heading
+}
+
+/// How fast a target walks this way, compared with sideways.
+fn Lane.pace(lane: Lane, x: f64, y: f64) -> f64 {
+    let most = if y < 0.0 { lane.towards } else { lane.away }
+    if most == 1.0 { 1.0 } else { 1.0 / length(x, y / most) }
+}
+
+/// Go `by` cm, sideways around the player.
+fn shift(mut b: Bot, c: Config, way: u64, by: f64) {
+    if way == VERTICAL { b.height += by }
+    else if way == DEPTH { b.distance = std.num.clamp(b.distance + by, c.near, c.far) }
+    else { b.yaw = wrap(b.yaw + by / b.distance) }
+}
+
+fn outside(at: f64, limit: f64, share: f64) -> bool { limit > 0.0 && std.f64.abs(at) > limit * share }
+
+/// The move that answers being aimed at for `b.held` ticks, unless it is already under way.
+fn dodge(b: Bot, lane: Lane, d: Drift) -> Option<u64> {
+    for i in 0..lane.count { if lane.steps[i].dodge != 0 && b.held == lane.steps[i].dodge && i != d.at { return .Some(i) } }
+    .None
+}
+
+/// Whether any move answers the player's aim.
+fn Config.reacts(c: Config) -> bool {
+    for i in 0..c.tracks { for j in 0..c.lanes[i].count { if c.lanes[i].steps[j].dodge != 0 { return true } } }
+    false
+}
+
+/// Start the next move of track `i`, or the one `forced` on it.
+fn begin(mut b: Bot, c: Config, i: u64, forced: Option<u64>) {
+    let lane = c.lanes[i]
+    let whole = if c.whole > 0 { c.whole } else { c.duration }
+    let part = b.tick.to_f64() * MS.to_f64() / (whole.to_f64() * c.rate.to_f64())
+    let d = b.drifts[i]
+    let first = d.row == 0
+    let at = forced ?? pick(mut b.rngs[i], lane, d, part)
+    let s = lane.steps[at]
+    d.row = if !first && at == d.at { d.row + 1 } else { 1 }
+    d.at = at
+    d.until = b.tick + delay(mut b.rngs[i], s.seconds.lo, s.seconds.hi)
+    d.speed = drawn(mut b.rngs[i], s.speed)
+    let blink = drawn(mut b.rngs[i], s.blink)
+    let roll = b.rngs[i].unit()
+    let place = reach(b, c, lane)
+    if lane.way == AIR || lane.way == GROUND {
+        let up = rise(b, c, lane)
+        let turn = drawn(mut b.rngs[i], s.angle) * RAD
+        d.curve = s.curve * RAD * (if b.rngs[i].unit() < 0.5 { 1.0 } else { -1.0 })
+        d.heading = if s.go != 0 { choose(mut b.rngs[i], place, up, s, d, first) } else if first { roll * 360.0 * RAD } else { d.heading + (if roll < 0.5 { turn } else { -turn }) }
+        let x = place.0 + blink * std.f64.cos(d.heading)
+        let y = up.0 + blink * std.f64.sin(d.heading)
+        let away = s.go == 0 && leaving(x, y, lane.limit, up.1, d.heading)
+        // Back towards the middle, give or take 30 degrees.
+        if away { d.heading = simulation_angle(-up.0, -place.0) + (2.0 * roll - 1.0) * 30.0 * RAD }
+        if blink > 0.0 {
+            shift(mut b, c, SIDEWAYS, blink * std.f64.cos(d.heading))
+            shift(mut b, c, if lane.way == AIR { VERTICAL } else { DEPTH }, blink * std.f64.sin(d.heading))
+        }
+    } else {
+        d.heading = if first && s.side < 0.0 { if roll < 0.5 { 1.0 } else { -1.0 } }
+            else if s.side >= 0.0 { if roll < s.side { 1.0 } else { -1.0 } }
+            else if roll < s.turn { -d.heading } else { d.heading }
+        let to = place.0 + blink * d.heading
+        if outside(to, place.1, HOMEWARD) && to * d.heading > 0.0 { d.heading = -d.heading }
+        if blink > 0.0 { shift(mut b, c, lane.way, blink * d.heading) }
+    }
+    b.drifts[i] = d
+}
+
+/// Whether a target this far out has to brake now to stay inside.
+fn must_turn(at: f64, limit: f64, v: f64, accel: f64) -> bool {
+    limit > 0.0 && at * v > 0.0 && limit - std.f64.abs(at) <= v * v / (2.0 * accel)
+}
+
+/// One tick of a target that moves by a pattern.
+fn glide(mut b: Bot, c: Config) {
+    for i in 0..c.tracks { glide_along(mut b, c, i, c.lanes[i]) }
+    b.tick += 1
+}
+
+/// The same along track `i`. `lane` is that track, passed along because it is too big to copy every tick.
+fn glide_along(mut b: Bot, c: Config, i: u64, lane: Lane) {
+    let answer = if b.held == 0 { Option<u64>.None } else { dodge(b, lane, b.drifts[i]) }
+    if answer.is_some() || b.tick >= b.drifts[i].until { begin(mut b, c, i, answer) }
+    let d = b.drifts[i]
+    let accel = lane.steps[d.at].accel
+    let change = accel * 0.001
+    let place = reach(b, c, lane)
+    if lane.way == AIR || lane.way == GROUND {
+        let up = rise(b, c, lane)
+        d.heading += d.curve * 0.001
+        let x = std.f64.cos(d.heading)
+        let y = std.f64.sin(d.heading)
+        let ahead = d.heading
+        if must_turn(place.0, lane.limit, d.vx, accel) && place.0 * x > 0.0 { d.heading = 180.0 * RAD - d.heading }
+        if must_turn(up.0, up.1, d.vy, accel) && up.0 * y > 0.0 { d.heading = -d.heading }
+        if d.heading != ahead {
+            x = std.f64.cos(d.heading)
+            y = std.f64.sin(d.heading)
+        }
+        let speed = d.speed * lane.pace(x, y)
+        let dx = speed * x - d.vx
+        let dy = speed * y - d.vy
+        let far = length(dx, dy)
+        let share = if far > change { change / far } else { 1.0 }
+        d.vx += dx * share
+        d.vy += dy * share
+        shift(mut b, c, SIDEWAYS, d.vx * 0.001)
+        shift(mut b, c, if lane.way == AIR { VERTICAL } else { DEPTH }, d.vy * 0.001)
+        if lane.way == GROUND && ((b.distance == c.near && d.vy < 0.0) || (b.distance == c.far && d.vy > 0.0)) { d.vy = 0.0 }
+    } else {
+        if must_turn(place.0, place.1, d.vx, accel) && place.0 * d.heading > 0.0 { d.heading = -d.heading }
+        d.vx += std.num.clamp(d.heading * d.speed - d.vx, -change, change)
+        shift(mut b, c, lane.way, d.vx * 0.001)
+    }
+    // A blink, or a slower move that brakes less, can still reach the edge.
+    let wide = if lane.way == SIDEWAYS || lane.way == AIR || lane.way == GROUND { lane.limit } else { 0.0 }
+    let tall = if lane.way == VERTICAL { lane.limit } else if lane.way == AIR { lane.high } else { 0.0 }
+    if wide > 0.0 {
+        let most = wide / ((c.near + c.far) * 0.5)
+        if std.f64.abs(b.yaw) > most { b.yaw = std.num.clamp(b.yaw, -most, most); if b.yaw * d.vx > 0.0 { d.vx = 0.0 } }
+    }
+    if tall > 0.0 && std.f64.abs(b.height) > tall {
+        b.height = std.num.clamp(b.height, -tall, tall)
+        if lane.way == AIR { if b.height * d.vy > 0.0 { d.vy = 0.0 } } else if b.height * d.vx > 0.0 { d.vx = 0.0 }
+    }
+    b.drifts[i] = d
+}

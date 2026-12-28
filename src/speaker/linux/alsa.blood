@@ -1,0 +1,76 @@
+/// Sound through ALSA, which PipeWire and PulseAudio desktops also provide.
+namespace speaker.linux
+
+@derive(Copy) @repr(transparent) pub struct Pcm { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct PcmSetup { priv raw: u64 = 0 }
+
+pub extern service Alsa {
+    fn open(mut out: Option<Pcm>, name: std.ffi.CStr, way: i32, mode: i32) -> i32 = "snd_pcm_open"
+    fn close(p: Pcm) -> i32 = "snd_pcm_close"
+    fn prepare(p: Pcm) -> i32 = "snd_pcm_prepare"
+    fn drop(p: Pcm) -> i32 = "snd_pcm_drop"
+    fn avail(p: Pcm) -> i64 = "snd_pcm_avail_update"
+    fn write(p: Pcm, @ptr samples: [f32], n: u64) -> i64 = "snd_pcm_writei"
+    fn setup(mut out: Option<PcmSetup>) -> i32 = "snd_pcm_hw_params_malloc"
+    fn free_setup(s: PcmSetup) = "snd_pcm_hw_params_free"
+    fn any(p: Pcm, s: PcmSetup) -> i32 = "snd_pcm_hw_params_any"
+    fn access(p: Pcm, s: PcmSetup, v: u32) -> i32 = "snd_pcm_hw_params_set_access"
+    fn format(p: Pcm, s: PcmSetup, v: i32) -> i32 = "snd_pcm_hw_params_set_format"
+    fn channels(p: Pcm, s: PcmSetup, n: u32) -> i32 = "snd_pcm_hw_params_set_channels"
+    fn rate(p: Pcm, s: PcmSetup, hz: u32, near: i32) -> i32 = "snd_pcm_hw_params_set_rate"
+    fn period(p: Pcm, s: PcmSetup, mut n: u64, mut near: i32) -> i32 = "snd_pcm_hw_params_set_period_size_near"
+    fn buffer(p: Pcm, s: PcmSetup, mut n: u64) -> i32 = "snd_pcm_hw_params_set_buffer_size_near"
+    fn apply(p: Pcm, s: PcmSetup) -> i32 = "snd_pcm_hw_params"
+}
+
+/// Silence kept queued while playing: starting a stopped device costs more time than feeding it.
+const LEAD: u64 = 960
+
+pub struct Output { device: Pcm, buffer: u64, quiet: [f32; 960] = [0.0; 960] }
+
+fn open_device(mut buffer: u64, silent: bool) -> Option<Pcm> needs { Alsa } {
+    let out: Option<Pcm> = .None
+    let code = Alsa.open(mut out, if silent { c"null" } else { c"default" }, 0, 1)
+    let .Some(p) = out else { return .None }
+    if code < 0 { return .None }
+    let made: Option<PcmSetup> = .None
+    let _ = Alsa.setup(mut made)
+    let good = false
+    if made is .Some(s) {
+        let period: u64 = LEAD / 2
+        let near: i32 = 0
+        // A second of tracking preview has to fit. Format 14 is 32-bit float, access 3 plain writes.
+        buffer = speaker.RATE + 4 * LEAD
+        good = Alsa.any(p, s) >= 0 && Alsa.access(p, s, 3) >= 0 && Alsa.format(p, s, 14) >= 0 && Alsa.channels(p, s, 1) >= 0
+            && Alsa.rate(p, s, speaker.RATE.to_u32(), 0) >= 0 && Alsa.period(p, s, mut period, mut near) >= 0
+            && Alsa.buffer(p, s, mut buffer) >= 0 && Alsa.apply(p, s) >= 0
+        Alsa.free_setup(s)
+    }
+    if good { return .Some(p) }
+    let _ = Alsa.close(p)
+    .None
+}
+
+pub fn Output.open(silent: bool) -> Option<Output> needs { Alsa } {
+    let buffer: u64 = 0
+    let .Some(p) = open_device(mut buffer, silent) else { return .None }
+    .Some(Output { device: p, buffer: buffer })
+}
+
+pub fn Output.play(o: Output, samples: [f32]) -> bool needs { Alsa } {
+    if Alsa.write(o.device, samples, samples.len()) >= 0 { return true }
+    // It ran dry or was stopped.
+    let _ = Alsa.prepare(o.device)
+    let _ = Alsa.write(o.device, o.quiet, LEAD)
+    Alsa.write(o.device, samples, samples.len()) >= 0
+}
+
+/// Keep the device from running dry.
+pub fn Output.tend(o: Output) needs { Alsa } {
+    let free = Alsa.avail(o.device)
+    if free < 0 { let _ = Alsa.prepare(o.device) }
+    if free < 0 || free.to_u64() + LEAD / 2 > o.buffer { let _ = Alsa.write(o.device, o.quiet, LEAD / 2) }
+}
+
+pub fn Output.stop(o: Output) needs { Alsa } { let _ = Alsa.drop(o.device) }
+pub fn Output.close(o: Output) needs { Alsa } { let _ = Alsa.close(o.device) }

@@ -1,0 +1,60 @@
+/// Asking the kernel. No permission is needed for our own processes.
+namespace meter.mac
+
+pub extern service Mach {
+    fn usage(pid: i32, version: i32, @ptr mut out: [u64]) -> i32 = "proc_pid_rusage"
+    fn clock_rate(@ptr mut ratio: [u32]) -> i32 = "mach_timebase_info"
+    fn host() -> u32 = "mach_host_self"
+    fn host_info(host: u32, kind: i32, @ptr mut out: [u32], mut words: u32) -> i32 = "host_statistics64"
+    fn number(@ptr name: [u8], mut out: u64, mut bytes: u64, new: u64, n: u64) -> i32 = "sysctlbyname"
+    fn words(@ptr name: [u8], @ptr mut out: [u8], mut bytes: u64, new: u64, n: u64) -> i32 = "sysctlbyname"
+}
+
+pub fn process(pid: u32) -> meter.Process needs { Mach } {
+    // `struct rusage_info_v4`: a 16-byte ID, then counters. Times are in the clock's own ticks.
+    let r: [u64; 37] = [0; 37]
+    let _ = Mach.usage(pid.to_i32(), 4, mut r)
+    let ratio: [u32; 2] = [1, 1]
+    let _ = Mach.clock_rate(mut ratio)
+    meter.Process { cpu_ns: (r[2] + r[3]) * ratio[0].to_u64() / ratio[1].to_u64(), wakes: r[4] + r[5], rss_mb: r[8].to_f64() / 1000000.0, pss_mb: r[9].to_f64() / 1000000.0 }
+}
+
+pub fn pc_ticks() -> (u64, u64) needs { Mach } {
+    // User, system, idle and nice.
+    let t: [u32; 4] = [0; 4]
+    let n: u32 = 4
+    let _ = Mach.host_info(Mach.host(), 3, mut t, mut n)
+    let busy = t[0].to_u64() + t[1].to_u64() + t[3].to_u64()
+    (busy, busy + t[2].to_u64())
+}
+
+pub fn memory_gb() -> (f64, f64) needs { Mach } {
+    // `struct vm_statistics64`, in pages. The same sum as Activity Monitor's Memory Used.
+    let v: [u32; 38] = [0; 38]
+    let n: u32 = 38
+    let _ = Mach.host_info(Mach.host(), 4, mut v, mut n)
+    let wired = v[3].to_u64()
+    let compressed = v[32].to_u64()
+    let programs = v[35].to_u64().saturating_sub(v[22].to_u64())
+    let gb: f64 = 1073741824.0
+    ((wired + compressed + programs).to_f64() * whole("hw.pagesize").to_f64() / gb, whole("hw.memsize").to_f64() / gb)
+}
+
+/// macOS answers in 4 or 8 bytes. The rest stay 0.
+fn whole(name: str) -> u64 needs { Mach } {
+    let out: u64 = 0
+    let n: u64 = 8
+    let _ = Mach.number(std.bytes.of_str("$name\0"), mut out, mut n, 0, 0)
+    out
+}
+
+fn said(name: str) -> str needs { Mach } {
+    let out: [u8; 128] = [0; 128]
+    let n: u64 = 128
+    if Mach.words(std.bytes.of_str("$name\0"), mut out, mut n, 0, 0) != 0 || n == 0 { return "unknown" }
+    std.text.from_utf8_lossy(out[0..n - 1])
+}
+
+pub fn about() -> meter.About needs { Mach } {
+    meter.About { cpu: said("machdep.cpu.brand_string"), threads: whole("hw.logicalcpu"), system: "macOS ${said("kern.osproductversion")}" }
+}

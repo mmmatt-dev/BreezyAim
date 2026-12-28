@@ -1,0 +1,957 @@
+/// Benchmarks around a recorded run, so the mouse movement is real. Each window runs in a
+/// process of its own, where its CPU, GPU and memory can be measured from outside.
+namespace aim
+
+/// Enhanced VSync takes a second to settle.
+const WARM_MS: u64 = 1200
+/// Drivers lower the GPU's clock a few seconds into light work, and then the same frame takes many times longer to draw.
+/// `--suite modes` waits for that, or light settings would look better than they are.
+const COOL_MS: u64 = 7000
+/// How long to play with the first settings when a play is to change them.
+const BEFORE_MS: u64 = 700
+
+@derive(std.Json)
+struct Shot {
+    renderer: str, width: u32, height: u32, frames: Vec<u64>, inputs: Vec<u64>,
+    /// From each mouse movement until the GPU had drawn a frame with it, and how many frames the desktop was given.
+    ready: Vec<u64>, handed: u64,
+    /// From each mouse movement to the first frame shown that has it. Only a timed run has them, and the refreshes
+    /// it covered with how many of those showed the last frame again.
+    screen: Vec<u64>, refreshes: u64, repeated: u64,
+    /// The time between two refreshes, or 0 where the desktop doesn't say.
+    refresh: u64 = 0,
+    /// How far the time between each two pictures in the game is from the time between showing them.
+    uneven: Vec<u64>,
+    /// The graphics card, how it shows frames, the monitor's refresh rate, and where the frames waited in all. Zeroes where
+    /// the game can't tell.
+    gpu: str = "", presents: str = "", hz: f64 = 0.0, gpu_wait: u64 = 0, image_wait: u64 = 0, present_wait: u64 = 0,
+    growth: i64, faults: u64, preemptions: u64
+}
+
+/// Match each movement to the first frame shown that has it. `landed` is when each frame shown looked for input and
+/// when it was shown, and `moves` the same look and when the mouse moved. Nothing repeats without a `refresh`.
+fn Shot.follow(mut shot: Shot, landed: Vec<(u64, u64)>, moves: Vec<(u64, u64)>, warm: u64, refresh: u64) {
+    let shown = landed.clone()
+    shown.sort_by_key { f => f.0 }
+    let i: u64 = 0
+    for move_ in moves {
+        while i < shown.len() && shown[i].0 < move_.0 { i += 1 }
+        if i == shown.len() { break }
+        shot.screen.push(shown[i].1.saturating_sub(move_.1))
+    }
+    let last: u64 = 0
+    for f in shown {
+        if refresh == 0 || f.0 < warm { continue }
+        if last != 0 {
+            let steps = (f.1.saturating_sub(last) + refresh / 2) / refresh
+            shot.refreshes += steps
+            shot.repeated += steps.saturating_sub(1)
+        }
+        last = f.1
+    }
+    for i in 1..shown.len() {
+        let game = shown[i].0 - shown[i - 1].0
+        let screen_ = shown[i].1.saturating_sub(shown[i - 1].1)
+        if shown[i - 1].0 >= warm { shot.uneven.push(if game > screen_ { game - screen_ } else { screen_ - game }) }
+    }
+}
+
+/// Movements that are on their way, with when the frame that took each in had looked for input.
+struct Underway { first: u64 = 0, list: Vec<(u64, u64)> = [] }
+
+/// All that a frame which looked at `read` had taken in have arrived at `at`.
+fn Underway.arrive(mut u: Underway, at: u64, read: u64, mut took: Vec<u64>) {
+    while u.first < u.list.len() && u.list[u.first].1 <= read {
+        took.push(at - u.list[u.first].0)
+        u.first += 1
+    }
+    if u.first == u.list.len() { u.list.clear(); u.first = 0 }
+    else if u.first >= u.list.len() - u.first {
+        let left = u.list.len() - u.first
+        for i in 0..left { u.list[i] = u.list[u.first + i] }
+        u.list.truncate(left)
+        u.first = 0
+    }
+}
+
+fn Game.waits(g: Game) -> screen.Waits { if g.desk.is_empty() { screen.Waits {} } else { g.desk[0].view.waits() ?? screen.Waits {} } }
+
+/// The run's rules, but over after `end` ms. `whole` stays, or the target would move differently from what the player followed.
+fn Saved.stopping_at(s: Saved, end: u64) -> Config { Config { duration: end, ..s.rules.engine() } }
+
+/// Play part of a saved run through the real window, at its original pace. With `change`, it goes over to those settings
+/// after `BEFORE_MS`, as someone would in the menu.
+fn play_segment(mut g: Game, s: Saved, begin: u64, end: u64, warm_ms: u64, timed: bool, move change: Option<Look>) -> (Shot, Run) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let c = s.stopping_at(end)
+    let run = Run.new(c)
+    run.advance(c, s.events, begin)
+    // Reserve everything first, so the measured frames never wait for a list to grow.
+    let events = Vec.with_capacity<Input>(s.events.len())
+    for i in 0..run.next { events.push(s.events[i]) }
+    let shot = Shot { renderer: "", width: 0, height: 0, frames: Vec.with_capacity((end - begin) * 32)
+        inputs: Vec.with_capacity(s.events.len()), ready: Vec.with_capacity(s.events.len()), handed: 0, screen: [], refreshes: 0, repeated: 0, uneven: [], growth: 0, faults: 0, preemptions: 0 }
+    let before: Option<Usage> = .None
+    let waits = screen.Waits {}
+    let last: u64 = 0
+    // When each movement was made, and when the frame that took it in looked for input.
+    let moves: Vec<(u64, u64)> = []
+    let warm: u64 = 0
+    // The movements in frames that the GPU has yet to finish, and in those that the desktop has yet to get.
+    let drawing = Underway {}
+    let waiting = Underway {}
+    let handed: u64 = 0
+    let first = events.len()
+    let shown = Run.new(c)
+    g.benchmark(c, s.events.view_of()[run.next..], begin)
+    while run.score.elapsed < end {
+        let .Some(drawn) = g.play(mut run, mut shown, c, mut events)? else { fail Problem { message: "The benchmark window was closed" } }
+        if change is .Some(_) && std.sys.Clock.now() >= g.origin + (begin + BEFORE_MS) * MS {
+            if std.mem.replace(mut change, .None) is .Some(look) { g.look = move look; g.arrange() }
+        }
+        if !drawn { continue }
+        let now = std.sys.Clock.now()
+        let read = if g.desk.is_empty() { now } else { g.desk[0].window.last_read() }
+        let progress: Option<(screen.linux.Given, screen.linux.Given)> = if g.desk.is_empty() { .None } else { g.desk[0].view.progress() }
+        if before.is_some() {
+            shot.frames.push(now - last)
+            // `now` is after the frame rate limit has slept, which is no part of the delay.
+            for i in first..shown.next {
+                let at = g.origin + events[i].timestamp
+                drawing.list.push((at, read))
+                waiting.list.push((at, read))
+                if timed && !g.desk.is_empty() { moves.push((read, at)) }
+            }
+            if progress is .Some(p) {
+                drawing.arrive(p.0.at, p.0.read, mut shot.ready)
+                waiting.arrive(p.1.at, p.1.read, mut shot.inputs)
+            } else {
+                drawing.arrive(g.pace.last, read, mut shot.ready)
+                waiting.arrive(g.pace.last, read, mut shot.inputs)
+            }
+            shot.handed = if progress is .Some(p) { p.1.frames - handed } else { shot.frames.len() }
+        } else if now >= g.origin + (begin + warm_ms) * MS {
+            before = .Some(Usage.now())
+            waits = g.waits()
+            if progress is .Some(p) { handed = p.1.frames }
+            warm = std.sys.Clock.now()
+            now = std.sys.Clock.now()
+        }
+        first = shown.next
+        last = now
+    }
+    let after = Usage.now()
+    let waits_after = g.waits()
+    shot.gpu_wait = waits_after.gpu - waits.gpu
+    shot.image_wait = waits_after.image - waits.image
+    shot.present_wait = waits_after.present - waits.present
+    if timed && !g.desk.is_empty() {
+        // The last few are still on their way.
+        for _ in 0..20 { if g.desk[0].window.waiting() > 0 { g.desk[0].pump(5)? } }
+        shot.follow(g.desk[0].window.landed(), moves, warm, if g.look.tears() { 0 } else { g.desk[0].window.refresh() })
+    }
+    let about = g.describe()
+    if !g.desk.is_empty() {
+        shot.refresh = g.desk[0].window.refresh()
+        let card = g.desk[0].view.about()
+        shot.gpu = card.0
+        shot.presents = card.1
+        shot.hz = round_to(1000000000.0 / std.num.max(1u64, g.desk[0].window.interval()).to_f64(), 2)
+    }
+    shot.renderer = about.0
+    shot.width = about.1
+    shot.height = about.2
+    g.stop()
+    let from = before ?? after
+    shot.growth = after.rss.to_i64() - from.rss.to_i64()
+    shot.faults = (after.faults - from.faults).to_u64()
+    shot.preemptions = (after.preemptions - from.preemptions).to_u64()
+    (move shot, move shown)
+}
+
+/// `aim bench-window KIND [RUN BEGIN END [SETTING=VALUE ...]]`, started by the benchmark. It reports
+/// one line, then stays idle until it is told to quit. The settings after a `then` are changed during the play.
+fn bench_window(home: str, words: [str]) needs { std.tasks.Tasks, Stage, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let kind = if words.is_empty() { "" } else { words[0].clone() }
+    let look = read_settings(home)?
+    if kind == "browser" {
+        let list = catalogue(home, .None)?
+        let g = Game.open(look)?
+        g.unattended = true
+        std.sys.Stdio.write_out("{}\n")?
+        g.browse(mut list.entries, 0, "")?
+        return
+    }
+    if kind == "ready" {
+        let rules = make_rules(Scenario { name: "Orbit" }, Setup {}, 0, look)?
+        let g = Game.open(look)?
+        g.unattended = true
+        std.sys.Stdio.write_out("{}\n")?
+        let none: Vec<Input> = []
+        g.ready(mut none, rules.engine(), MODE_SESSION, rules.base.name)?
+        return
+    }
+    if (kind != "play" && kind != "timed") || words.len() < 4 { fail Problem { message: "bench-window is only for aim bench" } }
+    let s = Runs.open(home)?.load_for_bench(words[1])?
+    let warm_ms = WARM_MS
+    let first: Option<Look> = .None
+    look.sensitivity = s.rules.sensitivity
+    look.fov = s.rules.fov
+    for word in words[4..] {
+        let parts = word.split("=")
+        if word == "cool" { warm_ms += COOL_MS - WARM_MS; continue }
+        if word == "then" { warm_ms += BEFORE_MS; first = .Some(look.clone()); continue }
+        if parts.len() != 2 { fail Problem { message: "Expected a setting and its value" } }
+        look.set(parts[0], std.json.Value.parse(parts[1]) ?? std.json.Value.Str(parts[1].clone()))?
+    }
+    let change: Option<Look> = .None
+    let tears = look.tears()
+    if first is .Some(l) { change = .Some(look.clone()); look = l.clone(); tears = tears || look.tears() }
+    let g = Game.open(look)?
+    g.unattended = true
+    if kind == "timed" && !g.desk.is_empty() { g.desk[0].window.time_frames() }
+    // A pointer over the window would stop it tearing.
+    if tears && !g.desk.is_empty() { g.desk[0].grab()? }
+    // Players get here by way of a menu, which does this.
+    screen.trim()
+    let (shot, shown) = play_segment(mut g, s, std.num.parse_u64(words[2]) ?? 0, std.num.parse_u64(words[3]) ?? 0, warm_ms, kind == "timed", move change)?
+    std.sys.Stdio.write_out("${std.json.encode(shot)}\n")?
+    g.linger(shown)?
+}
+
+/// A benchmark calls its `tick` with each step it starts, "window" for each window it opens, and "" ten times a second in between.
+/// It stops when that says true.
+fn go_on(stop: bool) fails { Problem } { if stop { fail Problem { message: "Benchmark stopped" } } }
+
+fn start_window(words: Vec<str>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, "bench-window")
+    for word in words { std.sys.arg(mut cmd, word) }
+    // Exercise the sound code without playing hits through the speakers.
+    let env: Vec<str> = ["AIM_SOUND=null"]
+    for v in std.sys.Env.vars() { if v.0 != "AIM_SOUND" { env.push("${v.0}=${v.1}") } }
+    cmd.env = .Some(env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+/// Why a window went before it was told to: what it said, if anything.
+fn gone_early(mut child: std.sys.IoChild) -> Problem {
+    let said = std.bytes.Bytes.new()
+    let _ = (try child.read_stderr_within(mut said, 100 * MS)).ok()
+    let why = std.text.from_utf8_lossy(said).trim().replace("aim: ", "")
+    Problem { message: if why.is_empty() { "The benchmark window closed before it could be measured. Run the benchmark again and leave the window open" } else { why } }
+}
+
+/// Leave the window alone for `settle_ms`, then watch it for about `seconds`.
+fn watch_window(mut child: std.sys.IoChild, settle_ms: u64, seconds: u64, tick: str -> bool) -> Use
+        needs { meter.System, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    for _ in 0..settle_ms / 100 {
+        go_on(tick(""))?
+        if child.wait_within(100 * MS)?.is_some() { fail gone_early(mut child) }
+    }
+    let seen = try watch_use(child.pid(), seconds)
+    // Its memory can't be read from just before it has exited, so a failed look waits a moment to find out why.
+    if child.wait_within(if seen.is_err() { 100 * MS } else { 0 })?.is_some() { fail gone_early(mut child) }
+    seen?
+}
+
+/// Wait for the window's one line of output.
+fn read_report(mut child: std.sys.IoChild, seconds: u64, tick: str -> bool) -> str needs { std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + seconds * 1000 * MS
+    // Without a screen there are a million frames a second, and the line is so long that it must only be searched once.
+    let searched: u64 = 0
+    while std.sys.Clock.now() < deadline {
+        go_on(tick(""))?
+        // Without a screen it leaves as soon as it has written the line, so the rest of that can still be on its way.
+        let gone = child.try_wait()?.is_some()
+        // Nothing yet counts as a failure here. A window that has gone is caught below.
+        let _ = (try child.read_stdout_within(mut got, 100 * MS)).ok()
+        let end = std.bytes.find_byte(got, searched, got.len(), '\n')
+        if end < got.len() { return std.text.from_utf8_lossy(got.view_of()[0..end]) }
+        if gone && got.len() == searched { fail gone_early(mut child) }
+        searched = got.len()
+    }
+    fail Problem { message: "The benchmark window stopped responding" }
+}
+
+fn close_window(move child: std.sys.IoChild) needs { std.sys.Process, std.sys.Stdio } {
+    // Once it has gone, its number may belong to another program.
+    if (try child.try_wait()).ok() is .Some(.Some(_)) { child.abort(); return }
+    let _ = (try std.sys.Process.kill(child.pid().to_u64(), 15)).ok()
+    let gone = (try child.wait_within(5000 * MS)).ok() is .Some(.Some(_))
+    if !gone { std.sys.Stdio.eprintln("aim: a benchmark window had to be stopped") }
+    child.abort()
+}
+
+/// Milliseconds by nearest rank. A percentile finer than the sample is null.
+@derive(std.Json)
+struct Spread {
+    p50: Option<f64> = .None, p99: Option<f64> = .None,
+    @std.Json(rename: "p99.9") p999: Option<f64> = .None,
+    @std.Json(rename: "p99.99") p9999: Option<f64> = .None,
+    max: Option<f64> = .None
+}
+
+fn in_ms(ns: u64, places: u64) -> f64 { round_to(ns.to_f64() / 1000000.0, places) }
+
+fn rank(sorted: [u64], per_10k: u64) -> Option<f64> {
+    let n = sorted.len()
+    if n * (10000 - per_10k) < 10000 { return .None }
+    .Some(in_ms(sorted[(n * per_10k + 9999) / 10000 - 1], 4))
+}
+
+fn spread(values: Vec<u64>) -> Spread {
+    let sorted = values.clone()
+    sorted.sort()
+    if sorted.is_empty() { return Spread {} }
+    Spread { p50: rank(sorted, 5000), p99: rank(sorted, 9900), p999: rank(sorted, 9990), p9999: rank(sorted, 9999),
+        max: .Some(in_ms(sorted[sorted.len() - 1], 4)) }
+}
+
+@derive(std.Json)
+struct Played {
+    /// Frames drawn and finished, each the newest at its time, and how many of them the desktop was given.
+    fps: u64, handed_fps: u64, frame_ms: Spread
+    /// From each mouse movement until a frame with it was finished, until the desktop was given one, and until one was shown.
+    input_to_frame_ms: Spread, input_to_present_ms: Spread, input_to_screen_ms: Spread
+    /// How far the time between two pictures in the game is from the time between showing them.
+    uneven_ms: Spread, refreshes: u64, repeated_refreshes: u64, within_1ms_pct: f64
+    fps_per_repeat: Vec<u64>, frames: u64, inputs: u64,
+    /// How frames are shown, and what each waited for on average. Only Windows has the second.
+    presents: str, wait_ms: Option<Waited>
+    memory_growth_kb: i64, page_faults: u64, preemptions: u64
+}
+
+/// `gpu` is an earlier frame still being drawn, `image` is the desktop giving one back, and `present` is it taking the new one.
+@derive(Copy, std.Json) struct Waited { gpu: f64, image: f64, present: f64 }
+
+/// Only Linux says when each frame was shown.
+const CAN_FOLLOW: bool = std.os.target() is .Linux
+
+fn Shot.none() -> Shot {
+    Shot { renderer: "", width: 0, height: 0, frames: [], inputs: [], ready: [], handed: 0, screen: [], refreshes: 0, repeated: 0, uneven: [], growth: 0, faults: 0, preemptions: 0 }
+}
+
+fn fps_of(frames: [u64]) -> u64 {
+    let total: u64 = 0
+    for ns in frames { total += ns }
+    if total == 0 { return 0 }
+    std.f64.round_ties_even(frames.len().to_f64() * 1000000000.0 / total.to_f64()).to_u64()
+}
+
+/// `timed` is a play of its own, because following every frame to the screen slows the others.
+fn played(shots: Vec<Shot>, timed: Shot) -> Played {
+    let frames: Vec<u64> = []
+    let inputs: Vec<u64> = []
+    let ready: Vec<u64> = []
+    let out = Played { fps: 0, handed_fps: 0, frame_ms: Spread {}, input_to_frame_ms: Spread {}, input_to_present_ms: Spread {}, input_to_screen_ms: Spread {}, uneven_ms: spread(timed.uneven), refreshes: 0, repeated_refreshes: 0, within_1ms_pct: 0.0, fps_per_repeat: [],
+        frames: 0, inputs: 0, presents: if shots.is_empty() { "" } else { shots[0].presents.clone() }, wait_ms: .None, memory_growth_kb: 0, page_faults: 0, preemptions: 0 }
+    let quick: u64 = 0
+    for shot in shots {
+        for ns in shot.frames {
+            frames.push(ns)
+            if ns <= MS { quick += 1 }
+        }
+        for ns in shot.inputs { inputs.push(ns) }
+        for ns in shot.ready { ready.push(ns) }
+        out.handed_fps += shot.handed
+        out.fps_per_repeat.push(fps_of(shot.frames))
+        out.memory_growth_kb = std.num.max(out.memory_growth_kb, shot.growth / 1000)
+        out.page_faults = std.num.max(out.page_faults, shot.faults)
+        out.preemptions = std.num.max(out.preemptions, shot.preemptions)
+    }
+    out.fps = fps_of(frames)
+    out.frames = frames.len()
+    out.handed_fps = std.f64.round_ties_even(out.fps.to_f64() * out.handed_fps.to_f64() / std.num.max(1u64, out.frames).to_f64()).to_u64()
+    out.inputs = inputs.len()
+    if std.os.target() is .Windows && out.frames > 0 {
+        let w = Waited { gpu: 0.0, image: 0.0, present: 0.0 }
+        for shot in shots {
+            w.gpu += shot.gpu_wait.to_f64()
+            w.image += shot.image_wait.to_f64()
+            w.present += shot.present_wait.to_f64()
+        }
+        let all = out.frames.to_f64() * MS.to_f64()
+        out.wait_ms = .Some(Waited { gpu: round_to(w.gpu / all, 4), image: round_to(w.image / all, 4), present: round_to(w.present / all, 4) })
+    }
+    out.within_1ms_pct = round_to(100.0 * quick.to_f64() / std.num.max(1u64, out.frames).to_f64(), 3)
+    out.frame_ms = spread(frames)
+    out.input_to_frame_ms = spread(ready)
+    out.input_to_present_ms = spread(inputs)
+    out.input_to_screen_ms = spread(timed.screen)
+    out.refreshes = timed.refreshes
+    out.repeated_refreshes = timed.repeated
+    out
+}
+
+/// What the page draws. Kept out of command output because it is long.
+@derive(std.Json)
+struct Charts { bucket_ms: u64, fps: Vec<u64>, p50_ms: Vec<f64>, p99_ms: Vec<f64>, worst_ms: Vec<f64>,
+    frame_tail: Vec<f64>, input_tail: Vec<f64>, screen_tail: Vec<f64> }
+
+/// Milliseconds at 0, 90, 99, 99.9% and so on, in ten steps between each.
+fn tail(values: Vec<u64>) -> Vec<f64> {
+    let sorted = values.clone()
+    sorted.sort()
+    let out: Vec<f64> = []
+    let n = sorted.len()
+    loop {
+        let beyond = n.to_f64() * std.f64.pow(10.0, -0.1 * out.len().to_f64())
+        if beyond < 1.0 { return out }
+        out.push(in_ms(sorted[std.num.min(n - 1, n - beyond.to_u64())], 4))
+    }
+}
+
+/// Repeats play the same mouse movement, so they share one timeline.
+fn charts(shots: Vec<Shot>, timed: Shot, seconds: f64) -> Charts {
+    let frames: Vec<u64> = []
+    let inputs: Vec<u64> = []
+    let buckets: Vec<Vec<u64>> = []
+    let bucket_ms = std.num.max(10u64, (seconds * 10.0).to_u64())
+    for shot in shots {
+        let at: u64 = 0
+        for ns in shot.ready { inputs.push(ns) }
+        for ns in shot.frames {
+            frames.push(ns)
+            at += ns
+            let bucket = at / (bucket_ms * MS)
+            if bucket >= buckets.len() {
+                buckets.reserve(bucket + 1 - buckets.len())
+                while bucket >= buckets.len() { buckets.push([]) }
+            }
+            buckets[bucket].push(ns)
+        }
+    }
+    let out = Charts { bucket_ms: bucket_ms, fps: [], p50_ms: [], p99_ms: [], worst_ms: [],
+        frame_tail: tail(frames), input_tail: tail(inputs), screen_tail: tail(timed.screen) }
+    for bucket in mut buckets {
+        let time: u64 = 0
+        for ns in bucket { time += ns }
+        // The last bucket is usually a sliver.
+        if time < bucket_ms * MS / 2 { continue }
+        bucket.sort()
+        let n = bucket.len()
+        out.fps.push(n * 1000 * MS / time)
+        out.p50_ms.push(in_ms(bucket[(n - 1) / 2], 4))
+        out.p99_ms.push(in_ms(bucket[(n * 99 + 99) / 100 - 1], 4))
+        out.worst_ms.push(in_ms(bucket[n - 1], 4))
+    }
+    out
+}
+
+/// The whole PC, everything running included.
+@derive(Copy, std.Json)
+struct Pc {
+    cpu_pct: f64, ram_gb: f64, gpu_pct: Option<f64> = .None, gpu_mb: Option<f64> = .None, gpu_watts: Option<f64> = .None
+}
+
+/// The game's own share. CPU is a percentage of one core.
+@derive(std.Json)
+struct Use {
+    cpu_pct: f64, wakeups_per_s: f64, rss_mb: f64, pss_mb: f64,
+    gpu_pct: Option<f64> = .None, gpu_mb: Option<f64> = .None, pc: Pc
+}
+
+fn whole_word(words: Vec<str>, at: u64) -> u64 { if at < words.len() { std.num.parse_u64(words[at]) ?? 0 } else { 0 } }
+
+/// Output of nvidia-smi, or nothing without an NVIDIA card.
+fn nvidia(args: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("nvidia-smi")
+    for arg in args.split(" ") { std.sys.arg(mut cmd, arg) }
+    cmd.timeout_ns = 15000 * MS
+    let .Some(out) = (try std.sys.run_bytes(cmd, 0)).ok() else { return "" }
+    if out.status is .Code(0) { std.text.from_utf8_lossy(out.stdout) } else { "" }
+}
+
+/// One number from what macOS says of its graphics driver.
+fn apple_gpu(name: str) -> Option<f64> needs { std.sys.Process } {
+    let cmd = std.sys.command("ioreg")
+    for arg in ["-r", "-d", "1", "-c", "IOAccelerator"] { std.sys.arg(mut cmd, arg) }
+    let .Some(out) = (try std.sys.run_bytes(cmd, 0)).ok() else { return .None }
+    let said = std.text.from_utf8_lossy(out.stdout)
+    let at = said.find("\"$name\"=") ?? { return .None }
+    let digits = ""
+    for c in said[at + name.len() + 3..].chars() { if c >= '0' && c <= '9' { std.text.push_byte(mut digits, c.to_u8()) } else { break } }
+    (try std.num.parse_f64(digits)).ok()
+}
+
+/// Watch for about `seconds`. Pass no child to measure the PC without the game.
+fn watch_use(pid: u32, seconds: u64) -> Use needs { meter.System, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let before = if pid > 0 { meter.process(pid)? } else { meter.Process {} }
+    let ticks = meter.pc_ticks()?
+    let start = std.sys.Clock.now()
+    // pmon takes one sample a second, so it also sets the length of the measurement.
+    let samples = nvidia("pmon -c $seconds -s um")
+    let spent = std.sys.Clock.now() - start
+    if spent < seconds * 1000 * MS { std.sys.Clock.sleep(std.time.nanos(seconds * 1000 * MS - spent)) }
+    let after = if pid > 0 { meter.process(pid)? } else { meter.Process {} }
+    let ticks_after = meter.pc_ticks()?
+    let wall = (std.sys.Clock.now() - start).to_f64()
+    let out = Use { cpu_pct: round_to(100.0 * after.cpu_ns.saturating_sub(before.cpu_ns).to_f64() / wall, 3),
+        wakeups_per_s: round_to(after.wakes.saturating_sub(before.wakes).to_f64() * 1000000000.0 / wall, 1), rss_mb: round_to(after.rss_mb, 1), pss_mb: round_to(after.pss_mb, 1),
+        pc: Pc { cpu_pct: round_to(100.0 * (ticks_after.0 - ticks.0).to_f64() / std.num.max(1u64, ticks_after.1 - ticks.1).to_f64(), 1),
+            ram_gb: round_to(meter.memory_gb()?.0, 2) } }
+    if pid > 0 {
+        // Columns are named, because their number depends on the driver.
+        let names: Vec<str> = []
+        let busy = 0.0
+        let rows: u64 = 0
+        for line in samples.lines() {
+            let words = std.text.split_whitespace(line)
+            if line.starts_with("#") {
+                if names.is_empty() { for word in words { if word != "#" { names.push(word.replace("#", "")) } } }
+                continue
+            }
+            if words.len() < 2 || words[1] != "$pid" { continue }
+            rows += 1
+            // A dash means no work was sampled.
+            busy += whole_word(words, names.find_index({ n => n == "sm" }) ?? 99).to_f64()
+            out.gpu_mb = .Some(whole_word(words, names.find_index({ n => n == "fb" }) ?? 99).to_f64())
+        }
+        if rows > 0 { out.gpu_pct = .Some(round_to(busy / rows.to_f64(), 1)) }
+    }
+    if std.os.target() is .MacOs {
+        out.pc.gpu_pct = apple_gpu("Device Utilization %")
+        out.pc.gpu_mb = if apple_gpu("In use system memory") is .Some(bytes) { .Some(round_to(bytes / 1000000.0, 0)) } else { .None }
+        return out
+    }
+    let gpu = nvidia("--query-gpu=utilization.gpu,memory.used,power.draw --format=csv,noheader,nounits").replace("\n", "").split(",")
+    if gpu.len() == 3 {
+        out.pc.gpu_pct = (try std.num.parse_f64(gpu[0].trim())).ok()
+        out.pc.gpu_mb = (try std.num.parse_f64(gpu[1].trim())).ok()
+        out.pc.gpu_watts = (try std.num.parse_f64(gpu[2].trim())).ok()
+    }
+    out
+}
+
+/// `kernel` is the system's name and version.
+@derive(std.Json)
+struct Machine { cpu: str, threads: u64, ram_gb: f64, gpu: str, kernel: str }
+
+fn machine() -> Machine needs { meter.System, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let pc = meter.about()?
+    let gpu = if std.os.target() is .MacOs { pc.cpu.clone() } else { nvidia("--query-gpu=name --format=csv,noheader").trim() }
+    Machine { cpu: pc.cpu, threads: pc.threads, ram_gb: round_to(meter.memory_gb()?.1, 0), gpu: if gpu.is_empty() { "Unknown GPU" } else { gpu }, kernel: pc.system }
+}
+
+@derive(Copy, std.Json)
+struct Timing { median: f64, min: f64, n: u64 }
+
+fn run_tool(name: str, folder: str, runs: Runs, s: Saved) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let id = s.meta.run
+    match name {
+        "simulate" => { let _ = s.replay(0, 0)? }
+        "load" => { let _ = runs.load(id)? }
+        "summary" => { let _ = runs.load(id)?.replay(0, 0)? }
+        "moments" => { let _ = find_moments(runs.load(id)?, 5)? }
+        "turns" => { let _ = analyse_turns(id, runs.load(id)?.replay(0, 600000)?.samples) }
+        "window_10ms" => { let _ = query_window(runs.load(id)?, 0, 10, 10, false)? }
+        _ => { let _ = Runs.open(folder)? }
+    }
+}
+
+/// Repeat for up to a second, at least three times.
+fn time_tool(name: str, folder: str, runs: Runs, s: Saved) -> Timing
+        needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let times: Vec<u64> = []
+    let spent: u64 = 0
+    while times.len() < 3 || (spent < 1000 * MS && times.len() < 200) {
+        let start = std.sys.Clock.now()
+        run_tool(name, folder, runs, s)?
+        times.push(std.sys.Clock.now() - start)
+        spent += times[times.len() - 1]
+    }
+    times.sort()
+    Timing { median: in_ms(times[times.len() / 2], 3), min: in_ms(times[0], 3), n: times.len() }
+}
+
+/// Work without a window, on a copy of the run. The library itself is only read.
+fn time_tools(home: str, s: Saved) -> Vec<(str, Timing)>
+        needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    // Beside the real library, so files are written to the same disk.
+    let folder = "$home/bench/scratch"
+    if std.sys.Fs.exists(folder)? { std.sys.Fs.remove_tree(folder)? }
+    std.sys.Fs.make_dir_all("$folder/runs")?
+    defer { let _ = (try std.sys.Fs.remove_tree(folder)).ok() }
+    time_tools_in(folder, home, s)?
+}
+
+fn time_tools_in(folder: str, home: str, s: Saved) -> Vec<(str, Timing)>
+        needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let out: Vec<(str, Timing)> = []
+    let id = s.meta.run.clone()
+    let runs = Runs { folder: "$folder/runs" }
+    if id == SAMPLE_RUN { std.sys.Fs.write("${runs.folder}/$id.aat", unpack(SAMPLE))? }
+    else { std.sys.Fs.copy_file("$home/runs/$id.aat", "${runs.folder}/$id.aat")? }
+    write_scene(runs.folder, s.meta.rules.scene())?
+    let run = s.replay(0, 0)?
+    for name in "simulate load summary moments turns window_10ms".split(" ") {
+        out.push((name.clone(), time_tool(name, folder, runs, s)?))
+    }
+    let row = s.meta.row()
+    let look = s.meta.look()?
+    let entry = Entry { name: "", first: 0, shape: 0, speed: 100.0, size: 100.0 }
+    let made: u64 = 0
+    std.sys.Fs.remove("${runs.folder}/$id.aat")?
+    for count in [10u64, 1000, 10000] {
+        while made < count {
+            let digits = "00000000000$made"
+            row.run = "20000101T${digits[digits.len() - 12..]}Z-000000"
+            std.sys.Fs.write_atomic("${runs.folder}/${row.run}.aat", "")?
+            runs.rows.push(row.clone())
+            made += 1
+        }
+        // The wait between the last frame and the scorecard.
+        let times: Vec<u64> = []
+        let lines = ""
+        for old in runs.rows { lines.push("${std.json.encode(old)}\n") }
+        for _ in 0..20 {
+            std.sys.Fs.write_atomic("${runs.folder}/index.jsonl", lines)?
+            let start = std.sys.Clock.now()
+            let saved = runs.save(s.rules, look, run.score, s.events, "player")?
+            let _ = results(runs, saved, run, entry)
+            times.push(std.sys.Clock.now() - start)
+            std.sys.Fs.remove("${runs.folder}/${saved.run}.aat")?
+            runs.rows.truncate(count)
+        }
+        times.sort()
+        out.push(("finish_run_${count}_saved", Timing { median: in_ms(times[10], 3), min: in_ms(times[0], 3), n: 20 }))
+        std.sys.Fs.write_atomic("${runs.folder}/index.jsonl", lines)?
+        out.push(("open_library_${count}_saved", time_tool("open", folder, runs, s)?))
+    }
+    out
+}
+
+/// A saved run, or the one that comes with the game.
+fn Runs.load_for_bench(runs: Runs, run: str) -> Saved needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if run != SAMPLE_RUN { return runs.load(run)? }
+    let raw = unpack(SAMPLE)
+    let scene = std.json.decode<Scene>(SAMPLE_SCENE) ?? { fail damaged() }
+    open_replay(run, raw, read_head(raw)?, scene)?
+}
+
+/// Keep one replay between benchmarks. The first time, pick the busiest full run. Before the player has any, use the game's own.
+fn choose_replay(home: str, runs: Runs, asked: Option<str>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let pin = "$home/bench/replay.json"
+    let run = ""
+    // It is no choice of the player's own, so it isn't kept.
+    if asked == .Some("sample") || asked == .Some(SAMPLE_RUN.clone()) { return SAMPLE_RUN.clone() }
+    if asked is .Some(id) { run = runs.resolve(id)? }
+    else if std.sys.Fs.exists(pin)? {
+        let kept = std.json.Value.parse_bytes(std.sys.Fs.read(pin)?) ?? std.json.Value.Null
+        run = text_arg(kept, "run") ?? ""
+        if std.sys.Fs.exists("${runs.folder}/$run.aat")? { return run }
+        run = ""
+    }
+    if run.is_empty() {
+        let best = -1.0
+        for row in runs.rows {
+            let busy = row.events.to_f64() / std.num.max(1u64, row.elapsed_ms).to_f64()
+            if row.kind == "player" && row.complete && busy > best { best = busy; run = row.run.clone() }
+        }
+    }
+    if run.is_empty() { return SAMPLE_RUN.clone() }
+    std.sys.Fs.make_dir_all("$home/bench")?
+    std.sys.Fs.write_atomic(pin, "{\"run\":${std.json.encode(run)}}")?
+    run
+}
+
+@derive(std.Json)
+struct Conditions {
+    run: str, scenario: str, start_s: f64, seconds: f64, repeat: u64,
+    fps_limit: u32, fps_meter: str, walls: str, floor: str, ceiling: str, scale: str,
+    enhanced_vsync: str, allow_tearing: str,
+    renderer: str = "", width: u32 = 0, height: u32 = 0, refresh_hz: f64 = 0.0, version: str = RELEASE
+}
+
+fn Conditions.drawn(mut c: Conditions, shot: Shot) {
+    c.renderer = shot.renderer.clone()
+    c.width = shot.width
+    c.height = shot.height
+    c.refresh_hz = shot.hz
+}
+
+/// Every number in a result, by its path.
+fn flatten(v: std.json.Value, path: str, mut out: Vec<(str, f64)>) {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { flatten(values[i], if path.is_empty() { keys[i].clone() } else { "$path.${keys[i]}" }, mut out) }
+    } else if v.as_f64() is .Some(number) { out.push((path.clone(), number)) }
+}
+
+/// Percentage change in each measurement. Sample counts and the rest of the PC are left out.
+fn changes(now: std.json.Value, before: std.json.Value) -> str {
+    let old: Vec<(str, f64)> = []
+    let new: Vec<(str, f64)> = []
+    flatten(before, "", mut old)
+    flatten(now, "", mut new)
+    let out: Vec<(str, str)> = []
+    for item in new {
+        let name = item.0.split(".")
+        if "frames inputs n min".split(" ").contains(name[name.len() - 1]) || item.0.contains(".pc.") || item.0.contains("pc_alone") { continue }
+        let at = old.find_index({ o => o.0 == item.0 }) ?? { continue }
+        if old[at].1 != 0.0 { out.push((item.0.clone(), std.json.encode(round_to(100.0 * (item.1 - old[at].1) / old[at].1, 1)))) }
+    }
+    object_json(out)
+}
+
+fn setting(look: std.json.Value, key: str) -> str { text_arg(look, key) ?? "" }
+
+fn segment(s: Saved, from: u64, until: u64) -> Vec<str> { ["play", s.meta.run.clone(), "$from", "$until"] }
+
+const WATCH_NOTHING: u32 = 0
+const WATCH_IDLE: u32 = 1
+const WATCH_PLAYING: u32 = 2
+const WATCH_COOL: u32 = 3
+
+/// The ways of timing frames that `--suite modes` compares, all in full screen. The player's own FPS limit joins
+/// them if there is one.
+const MODES: [(str, str); 3] = [
+    ("Uncapped", "enhanced_vsync=off allow_tearing=off fps_limit=0"),
+    ("Enhanced VSync", "enhanced_vsync=on allow_tearing=off"),
+    ("Tearing", "enhanced_vsync=off allow_tearing=on fps_limit=0")
+]
+
+struct Visit { report: str, seen: Option<Use> }
+
+/// How many windows `--suite modes` opens for one repeat.
+fn mode_windows(look: Look) -> u64 {
+    let modes = (if std.os.target() is .MacOs { 2u64 } else { 3 }) + (if look.numbers[FPS_LIMIT] > 0 { 1 } else { 0 })
+    modes * (if CAN_FOLLOW { 3 } else { 2 })
+}
+
+/// Open one benchmark window, collect its report and close it, whatever happens in between.
+fn visit(words: Vec<str>, seconds: u64, watch: u32, tick: str -> bool) -> Visit
+        needs { meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    go_on(tick("window"))?
+        let child = start_window(words)?
+    defer close_window(move child)
+    let seen: Option<Use> = .None
+    if watch == WATCH_PLAYING || watch == WATCH_COOL {
+        seen = .Some(watch_window(mut child, if watch == WATCH_COOL { COOL_MS } else { WARM_MS }, 3, tick)?)
+    }
+    let report = read_report(mut child, seconds, tick)?
+    if watch == WATCH_IDLE {
+        // Opening a window or playing leaves the GPU clocks up for about six seconds.
+        seen = .Some(watch_window(mut child, 7000, 2, tick)?)
+    }
+    Visit { report: report, seen: seen }
+}
+
+fn read_shot(v: Visit) -> Shot fails { Problem } {
+    std.json.decode<Shot>(v.report) ?? { fail Problem { message: "Damaged benchmark report" } }
+}
+
+/// What to measure: `span` ms from `begin` in one saved run.
+struct Plan { suite: str, start: f64, seconds: f64, repeat: u64, s: Saved, begin: u64, span: u64 }
+
+fn plan_bench(home: str, args: std.json.Value) -> Plan needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let suite = text_arg(args, "suite") ?? "all"
+    let start = number_arg(args, "start") ?? 10.0
+    let seconds = number_arg(args, "seconds") ?? (if suite == "modes" { 10.0 } else { 5.0 })
+    let repeat = whole_arg(args, "repeat") ?? (if suite == "modes" { 1 } else { 3 })
+    if repeat < 1 || repeat > 20 { fail Problem { message: "Repeat 1 to 20 times" } }
+    if !(seconds >= 0.1 && seconds <= 120.0 && start >= 0.0 && start < 600.0) {
+        fail Problem { message: "Use 0.1 to 120 seconds and a start inside the run" }
+    }
+    let runs = Runs.open(home)?
+    let s = runs.load_for_bench(choose_replay(home, runs, text_arg(args, "run"))?)?
+    s.replay(0, 0)?
+    let length = s.meta.summary.elapsed_ms
+    let begin = (start * 1000.0).to_u64()
+    let span = (seconds * 1000.0).to_u64()
+    if begin + (if suite == "modes" { COOL_MS } else { WARM_MS }) + span > length {
+        fail Problem { message: "The run lasts ${plain(length.to_f64() / 1000.0)} s. Choose an earlier start or a shorter segment" }
+    }
+    Plan { suite: suite, start: start, seconds: seconds, repeat: repeat, s: s, begin: begin, span: span }
+}
+
+/// Run the chosen parts. Returns the result as JSON without its chart data, and saves both.
+fn bench(home: str, args: std.json.Value, tick: str -> bool) -> str
+        needs { std.tasks.Tasks, meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let plan = plan_bench(home, args)?
+    let tools: Vec<(str, Timing)> = []
+    if plan.suite == "all" || plan.suite == "tools" {
+        go_on(tick("Timing saves, loads and analysis"))?
+        tools = time_tools(home, plan.s)?
+    }
+    measure_windows(home, plan, flag(args, "save"), tools, tick)?
+}
+
+/// The parts that open windows. Without worker threads, so that `tick` can use the game's own window.
+fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>, tick: str -> bool) -> str
+        needs { meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let Plan { suite, start, seconds, repeat, s, begin, span } = plan.clone()
+    let length = s.meta.summary.elapsed_ms
+    let warm_ms = if suite == "modes" { COOL_MS } else { WARM_MS }
+    let look = read_settings(home)?
+    let shown = std.json.Value.parse(look.json()) ?? std.json.Value.Null
+    let conditions = Conditions { run: s.meta.run.clone(), scenario: s.rules.base.name.clone(), start_s: start, seconds: seconds,
+        repeat: repeat, fps_limit: look.numbers[FPS_LIMIT], fps_meter: setting(shown, "fps_meter"), walls: setting(shown, "walls"),
+        floor: setting(shown, "floor"), ceiling: setting(shown, "ceiling"), scale: setting(shown, "scale"),
+        enhanced_vsync: setting(shown, "enhanced_vsync"), allow_tearing: setting(shown, "allow_tearing") }
+    let when = std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ")
+    let result: Vec<(str, str)> = []
+    let use_of: Vec<(str, str)> = []
+    let extra = ""
+    let gpu = ""
+    if suite == "all" || suite == "idle" {
+        go_on(tick("Measuring the PC without the game"))?
+        use_of.push(("pc_alone", std.json.encode(watch_use(0, 2)?.pc)))
+        for screen in ["browser", "ready"] {
+            go_on(tick("Leaving the $screen screen idle"))?
+            if visit([screen.clone()], 30, WATCH_IDLE, tick)?.seen is .Some(seen) { use_of.push((screen.clone(), std.json.encode(seen))) }
+        }
+    }
+    if suite == "all" || suite == "play" {
+        let shots: Vec<Shot> = []
+        for i in 0..repeat {
+            go_on(tick("Playing ${conditions.scenario}, ${i + 1} of $repeat"))?
+            let watch = if i + 1 == repeat && suite == "all" { WATCH_IDLE } else { WATCH_NOTHING }
+            let v = visit(segment(s, begin, begin + WARM_MS + span), seconds.to_u64() + 30, watch, tick)?
+            shots.push(read_shot(v)?)
+            if v.seen is .Some(seen) { use_of.push(("paused", std.json.encode(seen))) }
+        }
+        if shots[0].frames.is_empty() { fail Problem { message: "No frames were measured" } }
+        conditions.drawn(shots[0])
+        gpu = shots[0].gpu.clone()
+        let timed = Shot.none()
+        if CAN_FOLLOW {
+            go_on(tick("Playing once more to time frames to the screen"))?
+            let words = segment(s, begin, begin + WARM_MS + span)
+            words[0] = "timed"
+            timed = read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?
+        }
+        result.push(("play", std.json.encode(played(shots, timed))))
+        extra = std.json.encode(charts(shots, timed, seconds))
+        // Watching the GPU can disturb frames, so it gets a run of its own.
+        if length >= 5000 {
+            go_on(tick("Playing once more to measure CPU and GPU use"))?
+            let from = std.num.min(begin, length - 5000)
+            if visit(segment(s, from, from + 5000), 30, WATCH_PLAYING, tick)?.seen is .Some(seen) {
+                use_of.push(("playing", std.json.encode(seen)))
+            }
+        }
+    }
+    if !use_of.is_empty() { result.push(("use", object_json(use_of))) }
+    let comparison = VideoComparison { when: when.clone() }
+    if suite == "modes" {
+        let rows: Vec<(str, str)> = []
+        let lines: Vec<(str, str)> = []
+        let modes: Vec<(str, str)> = []
+        for mode in MODES { modes.push((mode.0.clone(), mode.1.clone())) }
+        let limit = look.numbers[FPS_LIMIT]
+        if limit > 0 { modes.push(("$limit FPS limit", "enhanced_vsync=off allow_tearing=off fps_limit=$limit")) }
+        for mode in modes {
+            // A Mac never tears by choice, so that would be uncapped again.
+            if std.os.target() is .MacOs && mode.0 == "Tearing" { continue }
+            go_on(tick("Playing with ${mode.0}"))?
+            let words = segment(s, begin, begin + warm_ms + span)
+            words.push("cool")
+            words.push("display_mode=fullscreen")
+            for word in mode.1.split(" ") { words.push(word.clone()) }
+            let shots: Vec<Shot> = []
+            let timed: Option<Shot> = if CAN_FOLLOW { .None } else { .Some(Shot.none()) }
+            for _ in 0..repeat {
+                shots.push(read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?)
+                if !CAN_FOLLOW { continue }
+                words[0] = "timed"
+                let more = read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?
+                words[0] = "play"
+                let .Some(all) = timed else { timed = .Some(more); continue }
+                for ns in more.screen { all.screen.push(ns) }
+                for ns in more.uneven { all.uneven.push(ns) }
+                all.refreshes += more.refreshes
+                all.repeated += more.repeated
+                timed = .Some(all)
+            }
+            let .Some(followed) = timed else { break }
+            conditions.drawn(shots[0])
+            gpu = shots[0].gpu.clone()
+            let p = played(shots, followed)
+            let row: Vec<(str, str)> = [("fps", std.json.encode(p.fps)), ("handed_fps", std.json.encode(p.handed_fps)), ("frame_ms", std.json.encode(p.frame_ms)), ("input_to_frame_ms", std.json.encode(p.input_to_frame_ms)),
+                ("presents", std.json.encode(p.presents)), ("wait_ms", std.json.encode(p.wait_ms)),
+                ("input_to_screen_ms", std.json.encode(p.input_to_screen_ms)), ("uneven_ms", std.json.encode(p.uneven_ms)), ("refreshes", std.json.encode(p.refreshes)), ("repeated_refreshes", std.json.encode(p.repeated_refreshes))]
+            let drawn = charts(shots, followed, seconds)
+            let reading = Reading { name: mode.0.clone(), limit: if mode.0.ends_with("FPS limit") { limit } else { 0 },
+                fps: p.fps, lag: p.input_to_screen_ms.p50, slow: p.input_to_screen_ms.p99,
+                peaks: drawn.worst_ms.clone(), bucket_ms: drawn.bucket_ms, cpu: .None, gpu: .None, watts: .None, repeats: p.repeated_refreshes, refreshes: p.refreshes }
+            // Watching the GPU can disturb frames, so it gets a run of its own.
+            if length >= COOL_MS + 4500 {
+                let from = std.num.min(begin, length - COOL_MS - 4500)
+                words[2] = "$from"
+                words[3] = "${from + COOL_MS + 4500}"
+                if visit(words, 30, WATCH_COOL, tick)?.seen is .Some(seen) {
+                    reading.cpu = .Some(seen.cpu_pct)
+                    reading.gpu = seen.gpu_pct
+                    reading.watts = seen.pc.gpu_watts
+                    row.push(("use", std.json.encode(seen)))
+                }
+            }
+            if mode.0 == "Uncapped" { comparison.refresh_ms = if CAN_FOLLOW { followed.refresh.to_f64() / MS.to_f64() } else if shots[0].hz > 0.0 { round_to(1000.0 / shots[0].hz, 3) } else { 0.0 } }
+            comparison.rows.push(reading)
+            rows.push((mode.0.clone(), object_json(row)))
+            lines.push((mode.0.clone(), object_json([("frame_tail", std.json.encode(drawn.frame_tail)), ("screen_tail", std.json.encode(drawn.screen_tail))])))
+        }
+        result.push(("modes", object_json(rows)))
+        extra = "{\"modes\":${object_json(lines)}}"
+    }
+    if suite == "arenas" {
+        let rows: Vec<(str, str)> = []
+        for scale in "medium coarse fine".split(" ") {
+            for surface in SURFACES.split(" ") {
+                // The custom surface needs an image from the player's settings.
+                if surface == "custom" && setting(shown, "wall_image").is_empty() { continue }
+                go_on(tick("Playing in a $scale $surface arena"))?
+                let words = segment(s, begin, std.num.min(length, begin + WARM_MS + 1000))
+                words.push("scale=$scale")
+                for part in ["walls", "floor", "ceiling"] { words.push("$part=$surface") }
+                let shot = read_shot(visit(words, 30, WATCH_NOTHING, tick)?)?
+                let frames = spread(shot.frames)
+                rows.push(("$surface $scale", "{\"fps\":${fps_of(shot.frames)},\"p50\":${std.json.encode(frames.p50)},\"p99\":${std.json.encode(frames.p99)},\"max\":${std.json.encode(frames.max)}}"))
+            }
+        }
+        result.push(("arenas", object_json(rows)))
+    }
+    if suite == "all" || suite == "tools" {
+        let rows: Vec<(str, str)> = []
+        for t in tools { rows.push((t.0.clone(), std.json.encode(t.1))) }
+        result.push(("tools_ms", object_json(rows)))
+    }
+    let pc = machine()?
+    // The driver knows its own name best, and nvidia-smi only knows NVIDIA's.
+    if !gpu.is_empty() { pc.gpu = gpu }
+    let conditions_json = std.json.encode(conditions)
+    let result_json = object_json(result)
+    let output: Vec<(str, str)> = [("when", std.json.encode(when)), ("suite", std.json.encode(suite)),
+        ("machine", std.json.encode(pc)), ("conditions", conditions_json.clone()), ("result", result_json.clone())]
+    let file = "$home/bench/baseline-$suite.json"
+    if std.sys.Fs.exists(file)? {
+        let old = std.json.Value.parse_bytes(std.sys.Fs.read(file)?) ?? { fail Problem { message: "Damaged baseline $file" } }
+        let differs: Vec<str> = []
+        let new = std.json.Value.parse(conditions_json) ?? std.json.Value.Null
+        let then = (try old.get("conditions")).ok() ?? std.json.Value.Null
+        if new is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let same = if then.get_view(keys[i]) is .Some(v) { v.encode() == values[i].encode() } else { false }
+                if !same { differs.push(keys[i].clone()) }
+            }
+        }
+        let saved = std.json.encode(text_arg(old, "when") ?? "")
+        let change = if differs.is_empty() {
+            changes(std.json.Value.parse(result_json) ?? std.json.Value.Null, (try old.get("result")).ok() ?? std.json.Value.Null)
+        } else { "{}" }
+        output.push(("baseline", "{\"when\":$saved,\"differs\":${std.json.encode(differs)},\"change_pct\":$change}"))
+    }
+    let text = object_json(output)
+    if save { std.sys.Fs.make_dir_all("$home/bench")?; std.sys.Fs.write_atomic(file, text)? }
+    if !extra.is_empty() { output.push(("charts", extra)) }
+    std.sys.Fs.make_dir_all("$home/bench")?
+    std.sys.Fs.write_atomic("$home/bench/latest.json", object_json(output))?
+    if suite == "modes" {
+        comparison.width = conditions.width
+        comparison.height = conditions.height
+        std.sys.Fs.write_atomic("$home/bench/video.json", std.json.encode(comparison))?
+        std.sys.Fs.write_atomic("$home/bench/modes.json", std.json.format_pretty(text) ?? text)?
+    }
+    text
+}

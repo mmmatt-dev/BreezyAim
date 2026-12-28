@@ -1,0 +1,112 @@
+namespace aim
+
+/// What went wrong, in words for the player.
+struct Problem { message: str }
+
+/// A JSON number that remembers whether it was written as a whole number. Scenario
+/// identities hash the text, so 32 and 32.0 must stay different.
+@derive(Copy)
+struct Num { value: f64, whole: bool }
+
+fn whole(value: u64) -> Num { Num { value: value.to_f64(), whole: true } }
+fn real(value: f64) -> Num { Num { value: value, whole: false } }
+
+/// Existing IDs were made with Python's `repr`: `1e-05`, `1e+16` and `32.0`.
+fn Num.text(n: Num) -> str {
+    let out = ""
+    if n.whole {
+        std.text.push_i64(mut out, n.value.to_i64())
+        return out
+    }
+    std.text.push_f64_shortest(mut out, n.value)
+    let parts = out.split("e")
+    if parts.len() < 2 { return out }
+    let sign = if parts[1].starts_with("-") { "-" } else { "+" }
+    let digits = parts[1].replace("-", "")
+    let zero = if digits.len() < 2 { "0" } else { "" }
+    "${parts[0]}e$sign$zero$digits"
+}
+
+impl std.Json for Num {
+    fn to_json(x: Num, mut out: [u8], mut at: u64) { std.json.put(mut out, mut at, x.text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Num fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Num fails { std.json.Bad } {
+        let start = at
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        let value = std.num.parse_f64(raw) ?? {
+            fail std.json.Bad { at: start, field: .None, expected: "a number", found: .Other }
+        }
+        Num { value: value, whole: !raw.contains(".") && !raw.contains("e") && !raw.contains("E") }
+    }
+    fn absent() -> Num fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a number", found: .Missing }
+    }
+}
+
+/// Compact JSON respelled the way Python's `json.dumps` writes it, for hashing.
+fn python_json(compact: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(compact.len() * 2)
+    let quoted = false
+    let escaped = false
+    for c in compact.chars() {
+        if c >= 127 {
+            let units: [u32; 2] = [c, 0]
+            if c > 65535 { units = [55296 + ((c - 65536) >> 10), 56320 + ((c - 65536) & 1023)] }
+            for unit in units {
+                if unit == 0 { continue }
+                out.push_str("\\u")
+                out.push_str(std.text.fmt_hex_u64(unit.to_u64(), 4))
+            }
+            continue
+        }
+        out.push_byte(c.to_u8())
+        if quoted {
+            if escaped { escaped = false }
+            else if c == '\\' { escaped = true }
+            else if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true }
+        else if c == ',' || c == ':' { out.push_byte(' ') }
+    }
+    out.to_str() ?? ""
+}
+
+fn hex(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+fn sha(text: str) -> str { hex(std.crypto.sha256(std.bytes.of_str(text))) }
+
+/// Correctly rounded decimal places, as in stored results.
+fn round_to(x: f64, places: u64) -> f64 {
+    std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(x, places)) ?? x
+}
+
+fn bounded(x: f64, lo: f64, hi: f64) -> f64 fails { Problem } {
+    if !std.f64.is_finite(x) || x < lo || x > hi {
+        fail Problem { message: "Expected a number between ${plain(lo)} and ${plain(hi)}" }
+    }
+    x
+}
+
+fn plain(x: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, x)
+    out
+}
+
+test "numbers keep the spelling behind existing IDs" {
+    assert real(32.0).text() == "32.0" && whole(32).text() == "32"
+    assert real(0.00001).text() == "1e-05" && real(0.00000015).text() == "1.5e-07"
+    assert real(10000000000000000.0).text() == "1e+16" && real(0.0001).text() == "0.0001"
+    assert std.json.encode(std.json.decode<Num>("7")?) == "7"
+    assert std.json.encode(std.json.decode<Num>("7.0")?) == "7.0"
+    assert round_to(2.675, 2) == 2.67
+}
+
+test "hashed JSON matches Python's spacing and escapes" {
+    assert python_json("{\"a\":[1,\"x,:\\\"y\"],\"b\":\"é😀\"}") == "{\"a\": [1, \"x,:\\\"y\"], \"b\": \"\\u00e9\\ud83d\\ude00\"}"
+}

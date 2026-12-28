@@ -1,0 +1,340 @@
+/// Targets that move by a pattern.
+namespace aim
+
+fn one_track(track: Track) -> Scenario {
+    Scenario { id: .Some("test"), name: "Test pattern", radius: whole(40), near: whole(1000), far: whole(1000), seconds: whole(30), pattern: [track.clone()] }
+}
+
+fn moves_of(s: Scenario, setup: Setup, seed: u64) -> Sheet fails { Problem } {
+    measure_moves(make_rules(s, setup, seed, Look.defaults())?, Look.defaults())
+}
+
+test "targets stay inside their area on any seed" {
+    for s in drafts() {
+        for seed in 0..12u64 {
+            let c = make_rules(s, Setup { acceleration: if seed % 3 == 0 { INSTANT } else { 100.0 } }, seed, Look.defaults())?.engine()
+            let b = spawn(c)
+            let middle = (c.near + c.far) * 0.5
+            for _ in 0..60000u64 {
+                step(mut b, c)
+                assert b.distance >= c.near && b.distance <= c.far
+                for i in 0..c.tracks {
+                    let lane = c.lanes[i]
+                    if lane.way == SIDEWAYS || lane.way == AIR || lane.way == GROUND { assert std.f64.abs(b.yaw * middle) <= lane.limit + 0.001 }
+                    if lane.way == VERTICAL { assert std.f64.abs(b.height) <= lane.limit }
+                    if lane.way == AIR { assert std.f64.abs(b.height) <= lane.high }
+                }
+            }
+        }
+    }
+}
+
+test "moves follow their chances and rules" {
+    let s = one_track(Track { way: "sideways", limit: 900.0, moves: [
+        Move { name: "often", chance: 3.0, speed: just(200.0), seconds: span(0.05, 0.15), most: 2 }
+        Move { name: "pause", chance: 1.0, speed: just(0.0), seconds: just(0.1), next: ["after"] }
+        Move { name: "after", chance: 0.5, speed: just(300.0), seconds: just(0.1) }
+        Move { name: "late", chance: 1.0, speed: just(100.0), seconds: just(0.1), during: span(0.5, 1.0) }
+        Move { name: "never", chance: 0.0, speed: just(100.0), seconds: just(0.1) }] })
+    let found = moves_of(s, Setup {}, 4)?
+    let list = found.stretches
+    let row: u64 = 0
+    for i in 0..list.len() {
+        row = if i > 0 && list[i].used == list[i - 1].used { row + 1 } else { 1 }
+        assert !(list[i].used == 0 && row > 2)
+        if i > 0 && list[i - 1].used == 1 { assert list[i].used == 2 }
+        assert list[i].used != 4 && !(list[i].used == 3 && list[i].from_ms < 15000 - 1)
+        if i > 0 { assert list[i].from_ms == list[i - 1].to_ms }
+    }
+    let share: f64 = 0.0
+    for m in found.preview.moves { share += m.share_pct; if m.name != "never" { assert m.times > 10 } }
+    assert std.f64.abs(share - 100.0) < 1.0 && found.preview.moves[0].times > found.preview.moves[1].times
+}
+
+test "walking is as fast in every direction, unless the scenario says otherwise" {
+    for e in [("left", 500.0f64), ("right towards", 500.0), ("away", 250.0), ("towards", 500.0), ("left away", 316.2278)] {
+        let s = one_track(Track { way: "ground", away: .Some(0.5), moves: [Move { name: "walk", go: [e.0.clone()], speed: just(500.0), seconds: just(1.0) }] })
+        s.near = whole(1000)
+        s.far = whole(3000)
+        let c = make_rules(s, Setup {}, 7, Look.defaults())?.engine()
+        let b = spawn(c)
+        // Even without an acceleration it takes a few steps to get going.
+        for _ in 0..10u64 { step(mut b, c) }
+        for _ in 0..500u64 {
+            let old = b.clone()
+            step(mut b, c)
+            let x = wrap(b.yaw - old.yaw) * old.distance * 1000.0
+            let y = (b.distance - old.distance) * 1000.0
+            assert std.f64.abs(std.f64.hypot(x, y) - e.1) < 0.01
+            assert (x < -1.0) == e.0.contains("left") && (x > 1.0) == e.0.contains("right")
+            assert (y < -1.0) == e.0.contains("towards") && (y > 1.0) == e.0.contains("away")
+        }
+    }
+    for wrong in ["up", "left left", "left right", "", "left towards away"] { assert bearing(GROUND, wrong).is_none() }
+    for i in 0..8u64 { assert bearing(AIR, ["right", "right up", "up", "left up", "left", "down left", "down", "right down"][i]) == .Some(i) }
+}
+
+test "a blink jumps at once and a dash does not" {
+    for blink in [0.0f64, 200.0] {
+        let s = one_track(Track { way: "sideways", limit: 900.0, moves: [Move { name: "go", blink: just(blink), speed: just(1500.0), seconds: just(0.2) }] })
+        let c = make_rules(s, Setup {}, 3, Look.defaults())?.engine()
+        let b = spawn(c)
+        let most: f64 = 0.0
+        for _ in 0..5000u64 {
+            let old = b.yaw
+            step(mut b, c)
+            most = std.f64.max(most, std.f64.abs(b.yaw - old) * 1000.0)
+        }
+        assert if blink == 0.0 { most < 1.6 } else { most > 190.0 && most < 202.0 }
+    }
+}
+
+test "one track can change without moving the others" {
+    let s = drafts()[0].clone()
+    let first = Run.new(make_rules(s, Setup {}, 9, Look.defaults())?.engine())
+    let c = make_rules(s, Setup {}, 9, Look.defaults())?.engine()
+    s.pattern[1].moves[0].speed = span(10.0, 20.0)
+    let d = make_rules(s, Setup {}, 9, Look.defaults())?.engine()
+    let second = Run.new(d)
+    first.advance(c, [], 20000)
+    second.advance(d, [], 20000)
+    assert first.bot.yaw == second.bot.yaw && first.bot.distance == second.bot.distance && first.bot.height != second.bot.height
+}
+
+test "a target can dodge once it has been aimed at" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("dodge")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let s = one_track(Track { way: "sideways", limit: 900.0, moves: [
+            Move { name: "stand", speed: just(0.0), seconds: just(600.0) }
+            Move { name: "dodge", chance: 0.0, dodge: 0.3, speed: just(800.0), seconds: just(0.5) }] })
+        let rules = make_rules(s, Setup {}, 5, Look.defaults())?
+        let c = rules.engine()
+        assert c.reacts() && !make_rules(drafts()[0], Setup {}, 5, Look.defaults())?.engine().reacts()
+        // It starts under the crosshair. Looking away at once means it never moves.
+        let away = [move_at(0, 900.0, 0.0)]
+        let calm = simulate(rules, away)
+        assert calm.target.yaw == 0.0
+        let hunted = Run.new(c)
+        hunted.advance(c, [], 299)
+        assert hunted.target.yaw == 0.0
+        hunted.advance(c, [], 400)
+        assert hunted.target.yaw != 0.0
+        // However the frames fall, and after a save.
+        let events = [move_at(250 * MS, 3.0, 0.0), move_at(2000 * MS, -5.0, 0.0), setting_at(3000 * MS, AIM_BOT, 0.0)]
+        events[2].down = 1
+        let whole_run = simulate(rules, events)
+        let bitty = Run.new(c)
+        let shown = Run.new(c)
+        let at: u64 = 0
+        while at < rules.duration { at = std.num.min(at + 7, rules.duration); bitty.advance(c, events, at); shown.look_ahead(bitty, c, events, std.num.min(at + 3, rules.duration) * MS) }
+        assert bitty.score.digest == whole_run.score.digest && shown.score.digest == whole_run.score.digest
+        let row = keep(home, rules, events, "player")?
+        assert Runs.open(home)?.load(row.run)?.replay(0, 0)?.score.digest == whole_run.score.digest
+    }
+}
+
+test "a scenario of your own can be shown, changed and renamed without losing its scores" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("own")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let file = "$home/mine.json"
+        assert library(home)?.len() == breezy_bench().len()
+        std.sys.Fs.write_atomic(file, definition(fixture("Blink Draft")?).replace("Blink Draft", "My Blinks"))?
+        let first = import_scenario(home, file)?
+        assert (first.id ?? "").starts_with("my-blinks-") && first.pattern == drafts()[2].pattern && !first.builtin()
+        let look = Look.defaults()
+        let variant = make_rules(lookup(home, "my blinks")?, Setup {}, 1, look)?.variant
+        write_tuning(home, first, Setup { size: 120.0 })?
+        // A new name and description, with the ID that show prints.
+        let mine = definition(first).replace("My Blinks", "Snap Practice").replace("\"technique\":\"", "\"technique\":\"calm ")
+        std.sys.Fs.write_atomic(file, mine)?
+        let renamed = import_scenario(home, file)?
+        assert make_rules(renamed, Setup {}, 1, look)?.variant == variant && read_tuning(home, renamed)?.size == 120.0
+        assert (try lookup(home, "My Blinks")).ok().is_none() && library(home)?.len() == breezy_bench().len() + 1
+        // Different movement is a different challenge.
+        std.sys.Fs.write_atomic(file, mine.replace("\"chance\":25", "\"chance\":26"))?
+        assert make_rules(import_scenario(home, file)?, Setup {}, 1, look)?.variant != variant
+        for wrong in [("\"chance\":25", "\"chnace\":25"), ("\"seconds\":[0.6,1.3]", "\"seconds\":[1.3,0.6]"), ("\"seconds\":[0.6,1.3]", "\"seconds\":0"),
+            ("\"sideways\"", "\"left\""), ("[\"strafe\"]", "[\"strafes\"]"), ("\"speed\":[180,320]", "\"speed\":\"fast\""), ("\"near\":1000", "\"near\":2000")] {
+            assert mine.contains(wrong.0)
+            std.sys.Fs.write_atomic(file, mine.replace(wrong.0, wrong.1))?
+            assert (try import_scenario(home, file)).ok().is_none()
+        }
+        let numbers = json(call(home, "preview", json("{\"scenario\":\"Snap Practice\",\"seed\":3}"))? ?? "")
+        assert text_arg(numbers, "scenario") == .Some("Snap Practice")
+    }
+}
+
+test "scenario previews track, shoot and seek without a saved recording" {
+    for drill in [fixture("Orbit")?, fixture("Two Tap Draft")?, movement_drills()[0].clone()] {
+        let c = make_rules(drill, Setup { speed: 85.0 }, 42, Look.defaults())?.engine()
+        let events = preview_inputs(c)
+        let index = ReplayIndex.new(c, events)
+        let shown = Run.new(c)
+        let _ = index.seek(mut shown, c, events, 5000 * MS)
+        assert shown.assisted && shown.score.hit > 0
+        if c.arms.fires > AUTO { assert shown.score.landed > 1 }
+        if c.arms.walking() { assert shown.score.travel > 0.0 }
+        let _ = index.seek(mut shown, c, events, 1250 * MS)
+        let direct = Run.new(c)
+        direct.advance(c, events, 1250)
+        assert shown.score.digest == direct.score.digest
+    }
+}
+
+test "local scenarios cannot claim verification or change scores with a badge" {
+    provide { std.sys.Host } {
+        let home = fresh("local")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let drill = Scenario { name: "Local", verified: .Some(true), ..drafts()[0].clone() }
+        keep_scenario(home, drill)?
+        let local = lookup(home, drill.name)?
+        assert local.verified.is_none() && local.text() == drill.text()
+        let file = "$home/copy.json"
+        std.sys.Fs.write_atomic(file, definition(local))?
+        assert (try import_scenario(home, file)).ok().is_none()
+        assert (try export_scenario(home, local.name, .Some(file))).ok().is_none()
+        assert lookup(home, drill.name)?.text() == drill.text()
+    }
+}
+
+fn drafts() -> Vec<Scenario> {
+    [Scenario { id: .Some("tracking-draft"), name: "Tracking Draft", radius: whole(21), near: whole(800), far: whole(1200),
+            about: .Some(About { moves: "wrist", technique: "speed matching" }), pattern: [
+                Track { way: "sideways", limit: 600.0, moves: [Move { name: "strafe", speed: span(420.0, 560.0), seconds: span(0.6, 1.4), accel: 1900.0, turn: 0.9 }] }
+                Track { way: "vertical", limit: 180.0, moves: [Move { name: "drift", speed: span(80.0, 200.0), seconds: span(0.8, 2.0), accel: 700.0, turn: 0.6 }] }
+                Track { way: "depth", moves: [Move { name: "drift", speed: span(150.0, 300.0), seconds: span(0.8, 2.0), accel: 900.0, turn: 0.6 }] }] }
+        Scenario { id: .Some("long-short"), name: "Long Short Draft", radius: whole(26), near: whole(1000), far: whole(1000),
+            about: .Some(About { moves: "blending", technique: "smoothness" }), pattern: [
+                Track { way: "sideways", limit: 1100.0, moves: [
+                    Move { name: "long", chance: 30.0, speed: span(520.0, 650.0), seconds: span(1.5, 2.5), accel: 1800.0, turn: 0.8, most: 2 }
+                    Move { name: "short", chance: 50.0, speed: span(280.0, 420.0), seconds: span(0.35, 0.7), accel: 2600.0, turn: 0.75, most: 3 }
+                    Move { name: "pause", chance: 12.0, speed: just(0.0), seconds: span(0.2, 0.4), accel: 2600.0, next: ["long"] }
+                    Move { name: "burst", chance: 8.0, speed: just(900.0), seconds: just(0.25), accel: 9000.0, turn: 0.5, most: 1 }] }
+                Track { way: "vertical", limit: 120.0, moves: [Move { name: "drift", speed: span(30.0, 110.0), seconds: span(1.0, 2.0), accel: 400.0 }] }] }
+        Scenario { id: .Some("blink"), name: "Blink Draft", radius: whole(30), near: whole(1000), far: whole(1000),
+            about: .Some(About { moves: "wrist", technique: "snap and settle" }), pattern: [
+                Track { way: "sideways", limit: 500.0, moves: [
+                    Move { name: "strafe", chance: 60.0, speed: span(180.0, 320.0), seconds: span(0.6, 1.3), accel: 2400.0, turn: 0.6 }
+                    Move { name: "blink", chance: 25.0, blink: span(130.0, 280.0), speed: span(120.0, 240.0), seconds: span(0.7, 1.2), accel: 2400.0, turn: 0.5, most: 1 }
+                    Move { name: "dash", chance: 15.0, speed: span(1500.0, 1900.0), seconds: just(0.14), accel: 40000.0, turn: 0.6, next: ["strafe"] }] }
+                Track { way: "vertical", limit: 100.0, moves: [Move { name: "drift", speed: span(20.0, 90.0), seconds: span(0.8, 1.6), accel: 500.0 }] }] }
+        Scenario { id: .Some("float"), name: "Float Draft", radius: whole(9), near: whole(1000), far: whole(1000),
+            about: .Some(About { moves: "fingertips", technique: "smoothness" }), pattern: [
+                Track { way: "air", limit: 160.0, high: 110.0, moves: [
+                    Move { name: "float", chance: 60.0, speed: span(60.0, 120.0), seconds: span(0.7, 1.6), accel: 300.0, angle: span(20.0, 110.0), curve: 40.0 }
+                    Move { name: "turn back", chance: 25.0, speed: span(60.0, 120.0), seconds: span(0.5, 1.0), accel: 380.0, angle: span(140.0, 180.0), most: 1 }
+                    Move { name: "hover", chance: 15.0, speed: span(0.0, 20.0), seconds: span(0.3, 0.6), accel: 300.0, most: 1 }] }] }
+        // One walking speed whichever way it goes, and a little slower backwards, since it always faces the player.
+        Scenario { id: .Some("footwork"), name: "Footwork Draft", radius: whole(35), near: whole(800), far: whole(1600),
+            about: .Some(About { moves: "wrist", technique: "reading direction" }), pattern: [
+                Track { way: "ground", limit: 500.0, away: .Some(0.9), moves: [
+                    Move { name: "strafe", chance: 45.0, go: ["left", "right"], speed: just(550.0), seconds: span(0.35, 0.9), accel: 5000.0, turn: 0.9 }
+                    Move { name: "diagonal", chance: 35.0, go: ["left towards", "right towards", "left away", "right away"], speed: just(550.0), seconds: span(0.35, 0.9), accel: 5000.0, turn: 0.9 }
+                    Move { name: "straight", chance: 20.0, go: ["towards", "away"], speed: just(550.0), seconds: span(0.3, 0.7), accel: 5000.0, most: 1 }] }] }]
+}
+
+test "Breezy groups separate Snapglide levels and retain playtest records" {
+    provide { std.sys.Host } {
+        let home = fresh("breezy-bench")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let list = catalogue(home, .None)?
+        let groups = collections(home)?
+        let names = ["Breezy Novice", "Breezy Easy", "Breezy", "Breezy Hard"]
+        let order = [1u64, 2, 0, 3]
+        assert groups.len() == names.len()
+        for i in 0..names.len() {
+            assert groups[i].name == names[i]
+            assert groups[i].members.len() == 3 && groups[i].members[0] == list.entries[order[i]].key
+        }
+        let keys = ["72f0a65b878bfc41d309", "21bee767d45651270f23", "165cd468dde5f5c4e309", "ffd636ff70e60ed25c9e"]
+        // Runs from when speed changed their length. The same length still finds those scores.
+        let lengths = [60.0f64, 100.0, 66.667, 57.143]
+        assert list.entries.len() == keys.len() + speed_matching().len()
+        for i in 0..keys.len() {
+            let e = list.entries[i]
+            assert e.base.builtin() && e.base.verified == .Some(true) && e.first == 0
+            assert make_rules(e.base, e.setup(), 1, Look.defaults())?.duration == 60000
+            assert (e.variant == keys[i]) == (i == 0)
+            e.duration = lengths[i]
+            e.refresh(Look.defaults())
+            assert e.variant == keys[i]
+            if i > 0 { assert e.base.based_on == .Some("Snapglide") }
+        }
+    }
+}
+
+test "speed matching drills keep moving at their own pace on every level and seed" {
+    let look = Look.defaults()
+    let all = speed_matching()
+    let groups = breezy_groups()
+    assert all.len() == 8
+    let paces: Vec<f64> = []
+    for n in 0..8 {
+        let s = all[n].clone()
+        assert groups[[2u64, 0, 1, 3][n % 4]].members.contains(s.member_key())
+        let total: f64 = 0.0
+        for seed in 1..=4u64 {
+            let p = measure_moves(make_rules(s, s.defaults(), seed, look)?, look).preview
+            assert !p.reacts_to_aim && p.turns_per_s > 0.05 && p.turns_per_s < 0.8
+            // A full minute has several of every change of speed.
+            for i in 0..3 { assert p.moves[i].times >= 3 }
+            total += p.speed_deg_s
+        }
+        paces.push(total / 4.0)
+    }
+    // Each level is quicker than the last, and even the gentlest fast one beats the hardest slow one.
+    for k in [0u64, 4] { assert paces[k + 1] < paces[k + 2] && paces[k + 2] < paces[k] && paces[k] < paces[k + 3] }
+    assert paces[1] > paces[7]
+}
+
+test "saved Breezy Bench splits without replacing player groups" {
+    provide { std.sys.Host } {
+        let home = fresh("breezy-groups")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let old = Collection { name: "Breezy Bench" }
+        for s in breezy_bench() { if s.member_key().starts_with("id snapglide") { old.members.push(s.member_key()) } }
+        let custom = Collection { name: "Practice", members: ["id snapglide"] }
+        store_groups(home, [old.clone(), custom.clone()])?
+        let split = collections(home)?
+        assert split.len() == 5 && split[0].name == "Breezy Novice" && split[4].name == "Practice"
+        old.toggle("id snapglide")
+        store_groups(home, [old, custom])?
+        assert collections(home)?.len() == 2
+    }
+}
+
+test "elevation follows distance, resets and survives saving a named copy" {
+    provide { std.sys.Host } {
+        let home = fresh("elevation")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let look = Look.defaults()
+        let e = catalogue(home, .None)?.entries[0].clone()
+        let original = e.variant.clone()
+        for angle in [-30.0f64, -20.0, 0.0, 20.0, 30.0] {
+            let _ = e.slide(SETUP_ELEVATION, SLIDER_X + SLIDER_W * stop_along(ELEVATION_STOPS, angle))
+            assert e.elevation == angle
+            e.refresh(look)
+            assert (e.variant == original) == (angle == 0.0)
+        }
+        e.duration = 45.5
+        e.refresh(look)
+        assert e.variant != original
+        e.distance = 125.0
+        e.elevation = -20.5
+        write_tuning(home, e.base, e.setup())?
+        let chosen = read_tuning(home, e.base)?
+        let copy = save_copy(home, e.base, chosen, "Downhill")?
+        let saved = read_sheet(std.bytes.of_str(definition(copy)))?
+        let rules = make_rules(saved, saved.defaults(), 42, look)?
+        assert rules.duration == 45500
+        let run = Run.new(rules.engine())
+        assert run.on_target() && std.f64.abs(run.aim.pitch / RAD + 20.5) < 0.00001
+        e.reset()
+        assert e.setup() == Setup {}
+        e.elevation = 30.1
+        e.refresh(look)
+        assert !e.problem.is_empty()
+    }
+}

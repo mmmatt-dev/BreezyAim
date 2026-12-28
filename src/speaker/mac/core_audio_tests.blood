@@ -1,0 +1,35 @@
+/// The ring between the game and CoreAudio, with this test in CoreAudio's place. No device is opened.
+namespace speaker.mac
+
+@target(os: "macos") test "sounds queue in order, end in silence, wrap round and can be dropped" {
+    provide { Audio, std.Unsafe } {
+        let .Some(ring) = Audio.calloc(1, std.mem.size_of<Ring>() + SIZE * 4) else { assert false; return }
+        ring.write(Ring { samples: std.ffi.MutPtr.from_raw<f32>(ring.raw() + std.mem.size_of<Ring>()) })
+        let .Some(space) = Audio.calloc(1024, 4) else { assert false; return }
+        let to = std.ffi.MutPtr.from_raw<f32>(space.raw())
+        let o = Output { unit: Unit {}, ring: ring }
+        assert o.play([0.1, 0.2, 0.3]) && o.play([0.4])
+        take(ring, to, 3)
+        assert to.read_at(0) == 0.1 && to.read_at(2) == 0.3
+        take(ring, to, 3)
+        assert to.read_at(0) == 0.4 && to.read_at(1) == 0.0 && to.read_at(2) == 0.0
+        // Stopping skips what is queued, and what comes after plays at once.
+        assert o.play([0.5, 0.5])
+        o.stop()
+        assert o.play([0.6])
+        take(ring, to, 2)
+        assert to.read_at(0) == 0.6 && to.read_at(1) == 0.0
+        // Several times round.
+        let long = Vec.filled<f32>(1000, 0.7)
+        for n in 0..200u64 {
+            long[0] = n.to_f64().to_f32()
+            assert o.play(long)
+            take(ring, to, 1000)
+            assert to.read_at(0) == n.to_f64().to_f32() && to.read_at(999) == 0.7
+        }
+        // A second fits and more than the ring does not.
+        assert o.play(Vec.filled<f32>(speaker.RATE, 0.0)) && !o.play(Vec.filled<f32>(speaker.RATE, 0.0))
+        Audio.free(space)
+        Audio.free(ring)
+    }
+}

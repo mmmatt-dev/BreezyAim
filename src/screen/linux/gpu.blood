@@ -1,0 +1,425 @@
+/// The device, its memory and the two pipelines. Nothing here knows about windows beyond the surface handle.
+namespace screen.linux
+
+/// How long to wait on the GPU or the compositor before giving the caller a turn.
+const WAIT: u64 = 100000000
+
+pub struct Gpu {
+    instance: Instance, physical: Physical, device: Device, queue: Queue
+    family: u32, surface: Surface, pool: CommandPool, memory: MemoryTypes
+    pub name: str
+    /// Which file under /dev/dri it is, if we can share our own images with the desktop. See share.blood.
+    node: Option<i64>
+    /// The device can work out one colour for several pixels.
+    coarse: bool
+    /// It can write a number when it gets to the end of a frame. See marks.blood.
+    marks: bool
+    /// It goes to sleep between frames. See awake.blood.
+    sleeps: bool
+    /// For structs that only have to live until the call that reads them returns.
+    scratch: screen.Block
+}
+
+/// A buffer the CPU can write (or read) at `at` for as long as it lives.
+@derive(Copy) pub struct Mapped { buffer: Buffer, memory: Memory, at: std.ffi.MutPtr<u8> }
+@derive(Copy) pub struct Picture { image: Image, memory: Memory, view: ImageView }
+
+/// For a window on Windows.
+pub fn Gpu.for_window(program: u64, window: u64) -> Gpu needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } { Gpu.open(Proxy { raw: program }, Proxy { raw: window })? }
+
+/// Pass null proxies to draw without a window. On Windows they are the program and its window.
+pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let windowed = !display.is_null()
+    let scratch = screen.Block.new(65536)?
+    let instance_out: Option<Instance> = .None
+    let app = scratch.put(AppInfo {})
+    let wanted = scratch.list<u64>([c"VK_KHR_surface".as_ptr(), if std.os.target() is .Windows { c"VK_KHR_win32_surface".as_ptr() } else { c"VK_KHR_wayland_surface".as_ptr() }])
+    let instance = made(Vk.create_instance(InstanceInfo { app: app, ext_count: if windowed { 2 } else { 0 }, exts: wanted }, .None, mut instance_out), move instance_out, "vkCreateInstance")?
+    let surface = Surface {}
+    if windowed {
+        let surface_out: Option<Surface> = .None
+        if std.os.target() is .Windows {
+            surface = made(Vk.create_windows_surface(instance, WindowsSurfaceInfo { program: display, window: target }, .None, mut surface_out), move surface_out, "vkCreateWin32SurfaceKHR")?
+        } else {
+            surface = made(Vk.create_surface(instance, SurfaceInfo { display: display, surface: target }, .None, mut surface_out), move surface_out, "vkCreateWaylandSurfaceKHR")?
+        }
+    }
+
+    // The first Vulkan 1.3 device with a queue that draws and presents, preferring a discrete one.
+    let count: u32 = 8
+    let all: [u64; 8] = [0; 8]
+    ok(Vk.physicals(instance, mut count, mut all), "vkEnumeratePhysicalDevices")?
+    let best: Option<(Physical, u32)> = .None
+    let best_kind: u32 = 0
+    let vendor: u32 = 0
+    let nvidias: u64 = 0
+    let name = ""
+    for i in 0..count.to_u64() {
+        let device = Physical { raw: all[i] }
+        let about = Properties {}
+        Vk.properties(device, mut about)
+        if about.vendor == NVIDIA { nvidias += 1 }
+        if about.api < API_1_3 || (best.is_some() && (best_kind == 2 || about.kind != 2)) { continue }
+        if family(device, surface, windowed)? is .Some(f) {
+            best = .Some((device, f))
+            best_kind = about.kind
+            vendor = about.vendor
+            let n: u64 = 0
+            while n < 256 && about.name[n] != 0 { n += 1 }
+            name = std.text.from_utf8_slice(about.name[0..n]) catch { std.Malformed { .. } => "unnamed" }
+        }
+    }
+    let .Some(chosen) = best else { fail screen.Broken { what: "no Vulkan 1.3 device can draw to this screen", code: 0 } }
+
+    let queues = scratch.put(QueueInfo { family: chosen.1, priorities: scratch.list<f32>([1.0]) })
+    let has = extensions(chosen.0)
+    let answer = scratch.put(CoarseFeatures {})
+    Vk.features(chosen.0, mut Features { next: answer.raw() })
+    let coarse = shares_colours(has, answer.read())
+    let extra: u64 = if coarse { scratch.put(CoarseFeatures { pipeline: 1 }).raw() } else { 0 }
+    // Every device with Vulkan 1.2 can count.
+    let count = scratch.put(CountFeature { next: extra })
+    let features = Vk.copy_features(scratch.room<Features13>(1), Features13 { next: count.raw(), rendering: 1 }, std.mem.size_of<Features13>())
+    // With two of NVIDIA's cards, the desktop may use the other one and still know the same layouts. The driver's swapchain
+    // copies between them, but nobody has tried that with images of our own.
+    let node: Option<i64> = if std.os.target() is .Linux && windowed && nvidias == 1 { sharer(chosen.0, vendor, has, mut scratch) } else { .None }
+    let names: Vec<u64> = []
+    if coarse { names.push(c"VK_KHR_fragment_shading_rate".as_ptr()) }
+    if windowed { names.push(c"VK_KHR_swapchain".as_ptr()) }
+    if node.is_some() { for n in [c"VK_KHR_external_memory_fd", c"VK_EXT_external_memory_dma_buf", c"VK_EXT_image_drm_format_modifier"] { names.push(n.as_ptr()) } }
+    let marks = std.os.target() is .Linux && has.any({ e => e.is("VK_AMD_buffer_marker") })
+    if marks { names.push(c"VK_AMD_buffer_marker".as_ptr()) }
+    let exts = scratch.list<u64>(names)
+    let device_out: Option<Device> = .None
+    let device = made(Vk.create_device(chosen.0, DeviceInfo { next: features, queues: queues, ext_count: names.len().to_u32(), exts: exts }, .None, mut device_out), move device_out, "vkCreateDevice")?
+    let queue = Queue {}
+    Vk.queue(device, chosen.1, 0, mut queue)
+    let pool_out: Option<CommandPool> = .None
+    let pool = made(Vk.create_pool(device, CommandPoolInfo { flags: 2, family: chosen.1 }, .None, mut pool_out), move pool_out, "vkCreateCommandPool")?
+    let memory = MemoryTypes {}
+    Vk.memory_types(chosen.0, mut memory)
+    scratch.clear()
+    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, sleeps: std.os.target() is .Linux && vendor == NVIDIA, scratch: move scratch }
+}
+
+/// What a device can be asked for on top of plain Vulkan.
+fn extensions(p: Physical) -> Vec<Extension> needs { Vk } {
+    let count: u32 = 512
+    let all = Vec.filled<Extension>(512, Extension {})
+    if Vk.extensions(p, .None, mut count, mut all) < 0 { return [] }
+    all.truncate(count.to_u64())
+    all
+}
+
+/// Whether a device can work out one colour for several pixels. Its `answer` is not enough: Mesa says yes for every AMD and
+/// Intel card, but those before RDNA 2 and Ice Lake lack the extension, and asking for that would keep the game from opening.
+fn shares_colours(has: [Extension], answer: CoarseFeatures) -> bool { answer.pipeline != 0 && has.any({ e => e.is("VK_KHR_fragment_shading_rate") }) }
+
+fn family(p: Physical, surface: Surface, windowed: bool) -> Option<u32> needs { Vk } fails { screen.Broken } {
+    let count: u32 = 16
+    let all: [Family; 16] = [Family {}; 16]
+    Vk.families(p, mut count, mut all)
+    for i in 0..count {
+        let presents: u32 = 1
+        if windowed { ok(Vk.can_present(p, i, surface, mut presents), "vkGetPhysicalDeviceSurfaceSupportKHR")? }
+        if (all[i.to_u64()].flags & 1) != 0 && presents != 0 { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Gpu.close(move g: Gpu) needs { Vk, screen.C } {
+    Vk.destroy_pool(g.device, g.pool, .None)
+    Vk.destroy_device(g.device, .None)
+    if g.surface.raw != 0 { Vk.destroy_surface(g.instance, g.surface, .None) }
+    Vk.destroy_instance(g.instance, .None)
+    let Gpu { scratch, .. } = move g
+    screen.Block.free(move scratch)
+}
+
+/// Memory for `n`, of the first kind in `wants` the device has. `next` is the address of more to say about it, or 0.
+fn Gpu.allocate(g: Gpu, n: Needs, wants: [u32], next: u64) -> Memory needs { Vk } fails { screen.Broken } {
+    for want in wants {
+        for i in 0..g.memory.count {
+            if (n.kinds & (1u32 << i)) == 0 || (g.memory.types[i.to_u64()].flags & want) != want { continue }
+            let out: Option<Memory> = .None
+            return made(Vk.alloc(g.device, AllocInfo { next: next, size: n.size, kind: i }, .None, mut out), move out, "vkAllocateMemory")?
+        }
+    }
+    fail screen.Broken { what: "the device has no suitable memory", code: 0 }
+}
+
+pub fn Gpu.buffer(g: Gpu, size: u64, usage: u32, wants: [u32]) -> Mapped needs { Vk } fails { screen.Broken } {
+    let buffer_out: Option<Buffer> = .None
+    let buffer = made(Vk.create_buffer(g.device, BufferInfo { size: size, usage: usage }, .None, mut buffer_out), move buffer_out, "vkCreateBuffer")?
+    let n = Needs {}
+    Vk.buffer_needs(g.device, buffer, mut n)
+    let memory = g.allocate(n, wants, 0)?
+    ok(Vk.bind_buffer(g.device, buffer, memory, 0), "vkBindBufferMemory")?
+    let at: Option<std.ffi.MutPtr<u8>> = .None
+    ok(Vk.map(g.device, memory, 0, size, 0, mut at), "vkMapMemory")?
+    let .Some(p) = at else { fail screen.Broken { what: "vkMapMemory gave no address", code: 0 } }
+    Mapped { buffer: buffer, memory: memory, at: p }
+}
+
+/// Freeing the memory also unmaps it.
+pub fn Mapped.close(m: Mapped, g: Gpu) needs { Vk } { Vk.destroy_buffer(g.device, m.buffer, .None); Vk.free(g.device, m.memory, .None) }
+
+fn Gpu.view(g: Gpu, image: Image, format: u32) -> ImageView needs { Vk } fails { screen.Broken } {
+    let out: Option<ImageView> = .None
+    made(Vk.create_view(g.device, ViewInfo { image: image, format: format }, .None, mut out), move out, "vkCreateImageView")?
+}
+
+pub fn Gpu.picture(g: Gpu, size: Extent, usage: u32) -> Picture needs { Vk } fails { screen.Broken } {
+    let image_out: Option<Image> = .None
+    let image = made(Vk.create_image(g.device, ImageInfo { format: RGBA8, size: size, usage: usage }, .None, mut image_out), move image_out, "vkCreateImage")?
+    let n = Needs {}
+    Vk.image_needs(g.device, image, mut n)
+    let memory = g.allocate(n, [MEM_DEVICE, 0], 0)?
+    ok(Vk.bind_image(g.device, image, memory, 0), "vkBindImageMemory")?
+    Picture { image: image, memory: memory, view: g.view(image, RGBA8)? }
+}
+
+pub fn Picture.close(p: Picture, g: Gpu) needs { Vk } {
+    Vk.destroy_view(g.device, p.view, .None)
+    Vk.destroy_image(g.device, p.image, .None)
+    Vk.free(g.device, p.memory, .None)
+}
+
+/// Start recording commands that run once. `Gpu.run` ends them.
+pub fn Gpu.start(g: Gpu) -> Commands needs { Vk } fails { screen.Broken } {
+    let c: [u64; 1] = [0]
+    ok(Vk.alloc_commands(g.device, CommandsInfo { pool: g.pool }, mut c), "vkAllocateCommandBuffers")?
+    ok(Vk.begin(Commands { raw: c[0] }, BeginInfo { flags: 1 }), "vkBeginCommandBuffer")?
+    Commands { raw: c[0] }
+}
+
+/// Submit commands and wait for them. Never while playing.
+pub fn Gpu.run(mut g: Gpu, c: Commands) needs { Vk, std.Unsafe } fails { screen.Broken } {
+    ok(Vk.end(c), "vkEndCommandBuffer")?
+    let list = g.scratch.list<Commands>([c])
+    let none = std.ffi.Ptr.null<Semaphore>()
+    ok(Vk.submit(g.queue, 1, Submit { wait_count: 0, waits: none, stages: std.ffi.Ptr.null<u32>(), commands: list, signal_count: 0, signals: none }, .None), "vkQueueSubmit")?
+    ok(Vk.wait_idle(g.device), "vkDeviceWaitIdle")?
+    Vk.free_commands(g.device, g.pool, 1, [c.raw])
+    g.scratch.clear()
+}
+
+/// The pictures and the pipeline that draws `Vertex` triangles with them.
+pub struct Paint {
+    pictures: Vec<Picture>, sampler: Sampler, set_layout: SetLayout, descriptors: DescriptorPool
+    set: DescriptorSet, layout: PipelineLayout, pipeline: Pipeline
+    /// What draws the room, its corners, where each part of them ends, and how four of them make two triangles.
+    room: Pipeline, corners: Mapped, ends: [u32; 12] = [0; 12], indices: Mapped
+    /// The same for a room of plain colours, which it works out once for every 2 by 2 pixels, and whether it is `pictured` instead.
+    plain: Pipeline, pictured: bool = false
+    /// How we learn that a frame is finished, if not from its fence.
+    marks: Option<Marks> = .None
+}
+
+/// Copy straight RGBA pixels into a new picture.
+fn Gpu.upload(mut g: Gpu, w: u32, h: u32, pixels: [u8]) -> Picture needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let size = Extent { w: w, h: h }
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 { fail screen.Broken { what: "a picture has the wrong size", code: 0 } }
+    let picture = g.picture(size, IMAGE_SAMPLED | USE_COPY_TO)?
+    let staging = g.buffer(pixels.len(), USE_COPY_FROM, [MEM_VISIBLE | MEM_COHERENT])?
+    let _ = screen.C.copy_in(staging.at, pixels, pixels.len())
+    let c = g.start()?
+    move_image(c, picture.image, STAGE_TOP, 0, LAYOUT_NONE, STAGE_COPY, WRITE_COPY, LAYOUT_COPY_TO)
+    Vk.copy_to_image(c, staging.buffer, picture.image, LAYOUT_COPY_TO, 1, Region { size: size })
+    move_image(c, picture.image, STAGE_COPY, WRITE_COPY, LAYOUT_COPY_TO, STAGE_FRAGMENT, READ_SHADER, LAYOUT_SHADER)
+    g.run(c)?
+    staging.close(g)
+    picture
+}
+
+/// Swap one picture. Only while the GPU is idle, and commands recorded before it must be recorded again.
+fn Paint.hang(mut p: Paint, mut g: Gpu, at: u64, w: u32, h: u32, pixels: [u8]) needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let next = g.upload(w, h, pixels)?
+    p.pictures[at].close(g)
+    p.pictures[at] = next
+    p.bind(mut g, at)
+}
+
+fn Paint.bind(p: Paint, mut g: Gpu, at: u64) needs { Vk, std.Unsafe } {
+    let image = ImageBinding { sampler: p.sampler, view: p.pictures[at].view }
+    Vk.write_set(g.device, 1, WriteSet { set: p.set, element: at.to_u32(), images: g.scratch.put(image) }, 0, .None)
+    g.scratch.clear()
+}
+
+fn Gpu.shader(mut g: Gpu, code: [u8]) -> Shader needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let at = g.scratch.room<u8>(code.len())
+    let _ = screen.C.copy_in(at, code, code.len())
+    let out: Option<Shader> = .None
+    made(Vk.create_shader(g.device, ShaderInfo { size: code.len(), code: std.ffi.Ptr.as_const(at) }, .None, mut out), move out, "vkCreateShaderModule")?
+}
+
+/// `across` by `across` pixels share a colour. Edges stay as sharp.
+fn Gpu.pipeline(mut g: Gpu, vertex: [u8], fs: Shader, input: VertexInput, layout: PipelineLayout, format: u32, across: u32) -> Pipeline needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let vs = g.shader(vertex)?
+    let entry = c"main".as_ptr()
+    let shared: u64 = if across > 1 { g.scratch.put(Coarseness { size: Extent { w: across, h: across } }).raw() } else { 0 }
+    let info = PipelineInfo {
+        next: g.scratch.put(Targets { next: shared, formats: g.scratch.put(format) })
+        stages: g.scratch.list<Stage>([
+            Stage { stage: SHADER_VERTEX, shader: vs, entry: entry }
+            Stage { stage: SHADER_FRAGMENT, shader: fs, entry: entry }
+        ])
+        vertices: g.scratch.put(input), assembly: g.scratch.put(Assembly {}), viewport: g.scratch.put(ViewportState {})
+        raster: g.scratch.put(Raster {}), samples: g.scratch.put(Samples {})
+        blend: g.scratch.put(BlendState { targets: g.scratch.put(Blend {}) })
+        dynamic: g.scratch.put(Dynamic { count: 2, states: g.scratch.list<u32>([0, 1]) })
+        layout: layout
+    }
+    let out: Option<Pipeline> = .None
+    let pipeline = made(Vk.create_pipeline(g.device, 0, 1, info, .None, mut out), move out, "vkCreateGraphicsPipelines")?
+    Vk.destroy_shader(g.device, vs, .None)
+    pipeline
+}
+
+pub fn Paint.new(mut g: Gpu, w: u32, h: u32, sheet: [u8], format: u32) -> Paint needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let pictures: Vec<Picture> = [g.upload(w, h, sheet)?]
+    while pictures.len() < screen.PICTURES { pictures.push(g.upload(1, 1, [0, 0, 0, 0])?) }
+    let d = g.device
+    let sampler_out: Option<Sampler> = .None
+    let sampler = made(Vk.create_sampler(d, SamplerInfo {}, .None, mut sampler_out), move sampler_out, "vkCreateSampler")?
+    let set_layout_out: Option<SetLayout> = .None
+    let set_layout = made(Vk.create_set_layout(d, SetLayoutInfo { bindings: g.scratch.put(Binding {}) }, .None, mut set_layout_out), move set_layout_out, "vkCreateDescriptorSetLayout")?
+    let descriptors_out: Option<DescriptorPool> = .None
+    let descriptors = made(Vk.create_descriptors(d, DescriptorPoolInfo { sizes: g.scratch.put(PoolSize {}) }, .None, mut descriptors_out), move descriptors_out, "vkCreateDescriptorPool")?
+    let layouts = g.scratch.put(set_layout)
+    let set_out: Option<DescriptorSet> = .None
+    let set = made(Vk.alloc_set(d, SetInfo { pool: descriptors, layouts: layouts }, mut set_out), move set_out, "vkAllocateDescriptorSets")?
+    let layout_out: Option<PipelineLayout> = .None
+    let layout = made(Vk.create_layout(d, LayoutInfo { sets: layouts, pushes: g.scratch.put(PushRange { size: 8 }) }, .None, mut layout_out), move layout_out, "vkCreatePipelineLayout")?
+
+    let fs = g.shader(unpack(FRAGMENT_SHADER))?
+    let flat = VertexInput {
+        bindings: g.scratch.put(VertexBinding { stride: std.mem.size_of<screen.Vertex>().to_u32() }), count: 3
+        attributes: g.scratch.list<Attribute>([
+            Attribute { location: 0, format: RG32F, offset: 0 }
+            Attribute { location: 1, format: RG32F, offset: 8 }
+            Attribute { location: 2, format: RGBA8, offset: 16 }
+        ])
+    }
+    let pipeline = g.pipeline(unpack(VERTEX_SHADER), fs, flat, layout, format, 1)?
+    // The eye comes from the frame's buffer. It counts as one instance, so every corner gets the same.
+    let deep = VertexInput {
+        binding_count: 2
+        bindings: g.scratch.list<VertexBinding>([VertexBinding { stride: std.mem.size_of<screen.Corner>().to_u32() }, VertexBinding { binding: 1, stride: 48, rate: 1 }])
+        count: 8
+        attributes: g.scratch.list<Attribute>([
+            Attribute { location: 0, format: RGB32F, offset: 0 }
+            Attribute { location: 1, format: RGB32F, offset: 12 }
+            Attribute { location: 2, format: R32F, offset: 24 }
+            Attribute { location: 3, format: RGBA8, offset: 28 }
+            Attribute { location: 4, binding: 1, format: RGB32F, offset: 0 }
+            Attribute { location: 5, binding: 1, format: RGB32F, offset: 12 }
+            Attribute { location: 6, binding: 1, format: RGB32F, offset: 24 }
+            Attribute { location: 7, binding: 1, format: RGB32F, offset: 36 }
+        ])
+    }
+    let room = g.pipeline(unpack(ROOM_SHADER), fs, deep, layout, format, 1)?
+    let plain = g.pipeline(unpack(ROOM_SHADER), fs, deep, layout, format, if g.coarse { 2 } else { 1 })?
+    Vk.destroy_shader(d, fs, .None)
+    let tiles = screen.tile_corners()
+    let indices = g.close_by(tiles.len() * 4, BUFFER_INDEX)?
+    let _ = screen.C.copy_words(indices.at, tiles, tiles.len() * 4)
+    g.scratch.clear()
+    let p = Paint { pictures: move pictures, sampler: sampler, set_layout: set_layout, descriptors: descriptors, set: set, layout: layout, pipeline: pipeline, room: room, plain: plain, corners: g.close_by(screen.CORNERS * std.mem.size_of<screen.Corner>(), BUFFER_VERTEX)?, indices: indices, marks: if g.marks { .Some(Marks.open(g)?) } else { .None } }
+    for i in 0..screen.PICTURES { p.bind(mut g, i) }
+    p
+}
+
+pub fn Paint.close(l: Paint, g: Gpu) needs { Vk } {
+    Vk.destroy_pipeline(g.device, l.pipeline, .None)
+    Vk.destroy_pipeline(g.device, l.room, .None)
+    Vk.destroy_pipeline(g.device, l.plain, .None)
+    l.corners.close(g)
+    l.indices.close(g)
+    if l.marks is .Some(m) { m.room.close(g) }
+    Vk.destroy_layout(g.device, l.layout, .None)
+    Vk.destroy_descriptors(g.device, l.descriptors, .None)
+    Vk.destroy_set_layout(g.device, l.set_layout, .None)
+    Vk.destroy_sampler(g.device, l.sampler, .None)
+    for p in l.pictures { p.close(g) }
+}
+
+fn move_image(c: Commands, image: Image, from: u32, src: u32, old: u32, to: u32, dst: u32, new: u32) needs { Vk } {
+    Vk.barrier(c, from, to, 0, 0, .None, 0, .None, 1, Barrier { src: src, dst: dst, old: old, new: new, image: image })
+}
+
+/// Change the room. Only while the GPU is idle, and commands recorded before it must be recorded again.
+pub fn Paint.build(mut p: Paint, room: [screen.Corner], ends: [u32; 12]) needs { screen.C } fails { screen.Broken } {
+    if room.len() > screen.CORNERS { fail screen.Broken { what: "too many corners in the room", code: 0 } }
+    let _ = screen.C.copy_corners(p.corners.at, room, room.len() * std.mem.size_of<screen.Corner>())
+    p.ends = ends
+    // The ink's top byte says what to draw, and 0 is a plain colour.
+    p.pictured = room.any({ c => c.ink >> 24 != 0 })
+}
+
+// A frame's buffer: what to draw of each part of the room and behind it, the eye, how many vertices to draw, then those. The
+// counts live in the buffer so the commands never change and are recorded only once per swapchain.
+const HEAD: u64 = 320
+const PART: u64 = 20
+const EYE: u64 = PART * 12
+const FLAT: u64 = EYE + 48
+
+/// A buffer that the CPU writes and the GPU reads, in the GPU's own memory if it can be.
+fn Gpu.close_by(g: Gpu, size: u64, usage: u32) -> Mapped needs { Vk } fails { screen.Broken } {
+    let shared = MEM_VISIBLE | MEM_COHERENT
+    g.buffer(size, usage, [shared | MEM_DEVICE, shared])?
+}
+
+pub fn Gpu.frame(g: Gpu) -> Mapped needs { Vk } fails { screen.Broken } {
+    g.close_by(HEAD + screen.VERTICES * std.mem.size_of<screen.Vertex>(), BUFFER_VERTEX | BUFFER_INDIRECT)?
+}
+
+/// Copy one frame in. `ends` is where each part of the room ends. Only while the GPU is not reading this buffer.
+pub fn Mapped.fill(m: Mapped, body: std.ffi.MutPtr<u8>, verts: [screen.Vertex], eye: Option<screen.Eye>, ends: [u32; 12]) needs { screen.C } fails { screen.Broken } {
+    if verts.len() > screen.VERTICES { fail screen.Broken { what: "too many vertices in one frame", code: 0 } }
+    let head: [u32; 76] = [0; 76]
+    if eye is .Some(e) {
+        let from: u32 = 0
+        for i in 0..ends.len() {
+            let part = if i < screen.PARTS { i } else { screen.WALLS[i - screen.PARTS] }
+            // Indices, of which each tile has 6, instances and the first index.
+            if (e.shown >> part.to_u32()) & 1 != 0 { head[5 * i] = (ends[i] - from) / 4 * 6 }
+            head[5 * i + 1] = 1
+            head[5 * i + 2] = from / 4 * 6
+            from = ends[i]
+        }
+        for i in 0..3u64 { head[60 + i] = e.across[i].to_bits(); head[63 + i] = e.down[i].to_bits(); head[66 + i] = e.deep[i].to_bits(); head[69 + i] = e.origin[i].to_bits() }
+    }
+    head[72] = verts.len().to_u32()
+    head[73] = 1
+    let _ = screen.C.copy_words(m.at, head, FLAT + 16)
+    let _ = screen.C.copy_vertices(body, verts, verts.len() * std.mem.size_of<screen.Vertex>())
+}
+
+/// Record the whole frame into `c`, leaving the image ready for `then`. It starts out in the colour `back`, or is `covered` by
+/// the room. Clearing a swapchain's image takes a tenth of the time that painting it does. NVIDIA cannot compress an image
+/// that we share with the desktop, and there clearing it first adds 9 us to a frame, twice what painting the walls does.
+pub fn Paint.record(l: Paint, mut scratch: screen.Block, c: Commands, image: Image, view: ImageView, size: Extent, back: u32, covered: bool, from: Mapped, stage: u32, access: u32, then: u32) needs { Vk, std.Unsafe } {
+    // Wait for nothing. The image is free by now, and the GPU can start on it while it finishes the frame before.
+    move_image(c, image, STAGE_TOP, 0, LAYOUT_NONE, STAGE_COLOR, WRITE_COLOR, LAYOUT_COLOR)
+    let area = Rect { size: size }
+    let w = size.w.to_f64().to_f32()
+    let h = size.h.to_f64().to_f32()
+    let rgb = screen.parts(back)
+    let clear: [f32; 4] = [rgb[0].to_f32(), rgb[1].to_f32(), rgb[2].to_f32(), 1.0]
+    Vk.begin_rendering(c, Rendering { area: area, colors: Vk.copy_attachment(scratch.room<Attachment>(1), Attachment { view: view, clear: clear, load: if covered { 2 } else { 1 } }, std.mem.size_of<Attachment>()) })
+    Vk.bind_set(c, 0, l.layout, 0, 1, [l.set], 0, .None)
+    Vk.set_viewport(c, 0, 1, Viewport { w: w, h: h })
+    Vk.set_scissor(c, 0, 1, area)
+    Vk.push(c, l.layout, SHADER_VERTEX, 0, 8, [2.0 / w, 2.0 / h])
+    Vk.bind_pipeline(c, 0, if l.pictured { l.room } else { l.plain })
+    Vk.bind_vertices(c, 0, 2, [l.corners.buffer, from.buffer], [0, EYE])
+    Vk.bind_indices(c, l.indices.buffer, 0, 0)
+    if covered { for i in screen.PARTS..screen.PARTS + 4 { Vk.draw_indexed_indirect(c, from.buffer, PART * i, 1, 20) } }
+    for i in 0..screen.PARTS { Vk.draw_indexed_indirect(c, from.buffer, PART * i, 1, 20) }
+    Vk.bind_pipeline(c, 0, l.pipeline)
+    Vk.bind_vertices(c, 0, 1, [from.buffer], [HEAD])
+    Vk.draw_indirect(c, from.buffer, FLAT, 1, 16)
+    Vk.end_rendering(c)
+    move_image(c, image, STAGE_COLOR, WRITE_COLOR, LAYOUT_COLOR, stage, access, then)
+}

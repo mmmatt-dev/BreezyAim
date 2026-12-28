@@ -1,0 +1,50 @@
+/// Keeping the GPU awake while a frame waits for its time. NVIDIA's cards go to sleep when they have had nothing to do for a
+/// moment, whatever their clock, and the next frame then takes 1 to 3 ms instead of 0.2. Giving the card jobs with nothing in them
+/// until the frame comes prevents that. On an RTX 3080 it takes 1 W at 60 Hz and 5 W at 240 Hz.
+namespace screen.linux
+
+/// How long before the frame to start, and how often to give it a job. With fewer than these it still slept at 60 Hz or at
+/// 240 Hz.
+const WAKE: u64 = 3200000
+const EVERY: u64 = 400000
+
+/// The job, ready to be given again and again.
+pub struct Awake { queue: Queue, job: Submit, block: screen.Block }
+
+fn Awake.open(g: Gpu) -> Awake needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let c: [u64; 1] = [0]
+    ok(Vk.alloc_commands(g.device, CommandsInfo { pool: g.pool }, mut c), "vkAllocateCommandBuffers")?
+    // It may be given again before the last one is done.
+    ok(Vk.begin(Commands { raw: c[0] }, BeginInfo { flags: 4 }), "vkBeginCommandBuffer")?
+    ok(Vk.end(Commands { raw: c[0] }), "vkEndCommandBuffer")?
+    let block = screen.Block.new(16)?
+    let none = std.ffi.Ptr.null<Semaphore>()
+    let list = block.list<Commands>([Commands { raw: c[0] }])
+    Awake { queue: g.queue, job: Submit { wait_count: 0, waits: none, stages: std.ffi.Ptr.null<u32>(), commands: list, signal_count: 0, signals: none }, block: move block }
+}
+
+fn Awake.close(move a: Awake) needs { screen.C } {
+    let Awake { block, .. } = move a
+    screen.Block.free(move block)
+}
+
+/// When to give the next job at `now`, after one at `last`, for a frame at `at`. `None` if the frame is as near as that.
+fn next_job(last: u64, now: u64, at: u64) -> Option<u64> {
+    let next = std.num.max(now, std.num.max(last + EVERY, at.saturating_sub(WAKE)))
+    if next + EVERY / 2 > at { .None } else { .Some(next) }
+}
+
+/// Sleep until `at`, and keep the GPU awake if there is an `awake` to do it with.
+pub fn rest(awake: [Awake], at: u64) needs { Vk, std.sys.Clock } fails { screen.Broken } {
+    for a in awake {
+        let last: u64 = 0
+        let now = std.sys.Clock.now()
+        while next_job(last, now, at) is .Some(next) {
+            if next > now { std.sys.Clock.sleep(std.time.nanos(next - now)) }
+            ok(Vk.submit(a.queue, 1, a.job, .None), "vkQueueSubmit")?
+            last = next
+            now = std.sys.Clock.now()
+        }
+    }
+    screen.wait_until(at)
+}

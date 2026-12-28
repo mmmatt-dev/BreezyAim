@@ -1,0 +1,814 @@
+/// The scenario browser and the scorecard.
+namespace aim
+
+@derive(Copy) enum SliderFocus { None, Track, Value }
+
+const PAGE_W: f64 = 576.0
+const PAGE_H: f64 = 320.0
+/// How far Page Up and Page Down go.
+const PER_PAGE: u64 = 15
+const LIST_TOP: f64 = 106.0
+const LIST_LINES: u64 = 17
+const LINE_H: f64 = 12.0
+const RECENT_ROWS: u64 = 6
+/// The number editor sits in the middle of a page.
+const EDITOR_X: f64 = 134.0
+
+/// One scenario version. `first` is where its family starts in the list.
+struct Entry {
+    base: Scenario = Scenario { name: "" }, key: str = "", variant: str = "", duration: f64 = 60.0
+    still: Option<Run> = .None, cached: Option<Setup> = .None, problem: str = ""
+    name: str, first: u64, shape: u64
+    /// The original's own acceleration is `accel`, or 0 if it never strafes.
+    acceleration: f64 = 100.0, accel: f64 = 3200.0, distance: f64 = 100.0, elevation: f64 = 0.0
+    wall: Option<Wall> = .None, general: bool = false
+    speed: f64, size: f64
+    /// The built-in type it belongs to, if any, and its place in LEVELS.
+    kind: str = "", level: u64 = OWN_LEVEL
+}
+
+/// `Changed` is back from the settings, for them to be saved.
+@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Preview { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 } }
+
+fn page_place(c: Canvas) -> Place {
+    let s = menu_scale(c, PAGE_W + 12.0, PAGE_H + 12.0)
+    Place { x: std.f64.floor((c.w - PAGE_W * s) / 2.0), y: std.f64.floor((c.h - PAGE_H * s) / 2.0), s: s }
+}
+
+fn Game.start_page(mut g: Game) {
+    g.start_canvas()
+    g.canvas.clear()
+    g.canvas.backdrop()
+    let p = page_place(g.canvas)
+    g.canvas.frame(p.x, p.y, p.s)
+    g.canvas.card(0.0, 0.0, PAGE_W, PAGE_H, g.canvas.t.panel)
+}
+
+fn shape_name(shape: u64) -> str { if shape == 2 { "Wide pill" } else { capital(option_at(SHAPES, shape)) } }
+
+/// The sliders snap to these, so that a setup is easy to come back to. Each is about 1.4 times the one before.
+const ACCEL_STOPS: [f64; 13] = [25.0, 35.0, 50.0, 70.0, 100.0, 140.0, 200.0, 280.0, 400.0, 560.0, 800.0, 1100.0, INSTANT]
+const ELEVATION_STOPS: [f64; 13] = [-30.0, -25.0, -20.0, -15.0, -10.0, -5.0, 0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0]
+const DISTANCE_STOPS: [f64; 9] = [25.0, 35.0, 50.0, 70.0, 100.0, 140.0, 200.0, 280.0, 400.0]
+const SLIDER_X: f64 = 466.0
+const SLIDER_W: f64 = 41.0
+/// Rows of the setup, from the top.
+const SETUP_TOP: f64 = 108.5
+const SETUP_STEP: f64 = 20.5
+const SETUP_DISTANCE: u64 = 2
+const SETUP_ACCEL: u64 = 3
+const SETUP_DURATION: u64 = 5
+const SETUP_ELEVATION: u64 = 6
+
+fn slider_field(row: u64) -> Field {
+    if row == SETUP_ELEVATION { .Elevation } else if row == SETUP_ACCEL { .Accel } else { .Distance }
+}
+
+fn setup_top(row: u64) -> f64 { SETUP_TOP + SETUP_STEP * row.to_f64() }
+
+/// The stop nearest to `x` on the page.
+fn stop_at(stops: [f64], x: f64) -> f64 {
+    stops[std.f64.floor(std.f64.clamp((x - SLIDER_X) / SLIDER_W, 0.0, 1.0) * (stops.len() - 1).to_f64() + 0.5).to_u64()]
+}
+
+/// How far along the track a value sits, from 0 to 1. Typed values go between the stops.
+fn stop_along(stops: [f64], percent: f64) -> f64 {
+    if percent <= stops[0] { return 0.0 }
+    for i in 1..stops.len() {
+        let from = stops[i - 1]
+        if percent <= stops[i] { return ((i - 1).to_f64() + (percent - from) / (stops[i] - from)) / (stops.len() - 1).to_f64() }
+    }
+    1.0
+}
+
+/// Move the slider in `row` to `x` on the page. False if it was there already.
+fn Entry.slide(mut e: Entry, row: u64, x: f64) -> bool {
+    if row == SETUP_ELEVATION {
+        let old = e.elevation
+        e.elevation = stop_at(ELEVATION_STOPS, x)
+        return old != e.elevation
+    }
+    let old = if row == SETUP_ACCEL { e.acceleration } else { e.distance }
+    let to = if row == SETUP_ACCEL { stop_at(ACCEL_STOPS, x) } else { stop_at(DISTANCE_STOPS, x) }
+    if row == SETUP_ACCEL { e.acceleration = to } else { e.distance = to }
+    to != old
+}
+
+fn Canvas.setup_slider(mut c: Canvas, top: f64, along: f64, original: f64, shown: str, focus: SliderFocus) {
+    let at = std.f64.floor(along * SLIDER_W)
+    c.box(SLIDER_X - 2.0, top + 8.5, SLIDER_W + 4.0, 5.0, 2.5, c.t.well)
+    c.box(SLIDER_X - 2.0, top + 8.5, at + 4.0, 5.0, 2.5, c.t.main)
+    // A notch at the original.
+    c.box(SLIDER_X + std.f64.floor(original * SLIDER_W) - 0.5, top + 5.0, 2.0, 12.0, 1.0, c.t.muted)
+    c.box(SLIDER_X + at - 6.5, top + 4.5, 14.5, 14.5, 7.25, DARK)
+    c.box(SLIDER_X + at - 5.5, top + 5.5, 11.0, 11.0, 5.5, if focus is .Track { WHITE } else { c.t.second })
+    c.box(517.0, top + 2.0, 51.0, 18.0, 5.0, if focus is .Value { c.t.button } else { c.t.well })
+    c.note_in(542.5, top + 8.0, shown, c.t.second)
+}
+
+fn Entry.accel_name(e: Entry) -> str {
+    if e.accel == 0.0 { "No strafes" } else if e.acceleration >= INSTANT || e.accel * e.acceleration / 100.0 >= HUGE { "Instant" }
+    else { "${digits(e.acceleration, 5)}%" }
+}
+
+/// A page cannot close itself, so in a browser the way out leads to the saved files.
+fn way_out() -> str { if std.os.target() is .Wasm { "Files" } else { "Quit" } }
+
+const GROUP_PAGE: u64 = 7
+
+fn area(act: Act, x: f64, y: f64, w: f64, h: f64) -> Button {
+    Button { act: act, x: x, y: y, w: w, h: h, label: "" }
+}
+
+fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
+    if s.overlay != .List {
+        let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else { "Cancel" } }]
+        if s.overlay == .Groups {
+            out.push(Button { act: .NewGroup, x: 315.0, y: 255.0, w: 105.0, label: "New group" })
+            if s.groups.len() > GROUP_PAGE {
+                for up in [true, false] { out.push(Button { act: .Page { up: up }, x: if up { 282.0 } else { 250.0 }, y: 255.0, w: 26.0, label: if up { ">" } else { "<" } }) }
+            }
+            for i in s.page * GROUP_PAGE..std.num.min(s.groups.len(), (s.page + 1) * GROUP_PAGE) {
+                let y = 89.0 + (i % GROUP_PAGE).to_f64() * 23.0
+                out.push(area(.Filter { n: i + 1 }, 155.0, y, 166.0, 20.0))
+                out.push(area(.Member { n: i }, 324.0, y, 68.0, 20.0))
+                out.push(area(.RemoveGroup { n: i }, 395.0, y, 25.0, 20.0))
+            }
+        } else {
+            out.push(Button { act: .Confirm, x: 290.0, y: 255.0, w: 130.0, label: if s.overlay is .Delete { "Delete group" } else if s.overlay == .Save { "Save and select" } else { "Create group" } })
+        }
+        return out
+    }
+    s.list_buttons(entries, at, visible)
+}
+
+fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
+    let out: Vec<Button> = [
+        settings_button(MODE_LIST)
+        area(.Search, 7.0, 53.0, 174.0, 17.0)
+        area(.Filter { n: 0 }, 7.0, 73.0, 28.0, 15.0)
+        area(.Groups, 132.0, 73.0, 49.0, 15.0)
+        area(.Reset, 530.0, 90.0, 39.0, 18.0)
+        Button { act: .SaveAs, x: 397.0, y: 261.0, w: 170.0, label: "Save as scenario" }
+        Button { act: .Preview, x: 397.0, y: 287.0, w: 58.0, label: "Preview" }
+        Button { act: .Apply, x: 461.0, y: 287.0, w: 106.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
+    ]
+    if !s.paused.is_empty() { out.push(Button { act: .Resume, x: 365.0, y: 2.0, w: 101.0, label: if s.paused_key == entries[at].key { "Resume  [Esc]" } else { "Resume" } }) }
+    for i in 0..std.num.min(2, s.groups.len()) {
+        out.push(area(.Filter { n: if i == 1 && s.group > 2 { s.group } else { i + 1 } }, 38.0 + 47.0 * i.to_f64(), 73.0, 44.0, 15.0))
+    }
+    // A paused run has Resume there, and comes first.
+    if s.paused.is_empty() && s.update is .Some(u) { out.push(Button { act: .Update, x: 341.0, y: 2.0, w: 126.0, label: "Update to ${u.version}" }) }
+    if s.paused.is_empty() && TIMED { out.push(Button { act: .Performance, x: if s.update.is_some() { 247.0 } else { 379.0 }, y: 2.0, w: 88.0, label: "Benchmark" }) }
+    if !(std.os.target() is .Wasm) { for online in [false, true] { out.push(score_tab(online)) } }
+    if s.board.open { s.board.buttons(mut out) }
+    else if s.index.lookup(entries[at].variant) is .Some(k) {
+        let count = s.records[k].runs.len()
+        let first = first_row(s.recent, count, RECENT_ROWS)
+        for i in first..std.num.min(first + RECENT_ROWS, count) { out.push(area(.Recent { n: i }, 201.0, 215.0 + (i - first).to_f64() * 16.0, 174.0, 15.0)) }
+    }
+    let wall = entries[at].wall.is_some() && !entries[at].general
+    if entries[at].wall.is_some() {
+        for general in [false, true] { out.push(tuning_tab(general)) }
+    }
+    if wall {
+        out.push(area(.FireMode, 456.0, setup_top(3), 114.0, SETUP_STEP))
+        out.push(area(.Wobble, 456.0, setup_top(4), 114.0, SETUP_STEP))
+    } else {
+        out.push(area(.Edit { field: .Speed }, 477.0, setup_top(0), 72.0, SETUP_STEP))
+        for row in [SETUP_DISTANCE, SETUP_ACCEL, SETUP_ELEVATION] {
+            if row == SETUP_ACCEL && entries[at].accel == 0.0 { continue }
+            out.push(area(.Slide { row: row }, SLIDER_X - 8.0, setup_top(row), SLIDER_W + 16.0, SETUP_STEP))
+            out.push(area(.Edit { field: slider_field(row) }, 516.0, setup_top(row), 53.0, SETUP_STEP))
+        }
+    }
+    out.push(area(.Edit { field: .Size }, 477.0, setup_top(1), 72.0, SETUP_STEP))
+    out.push(area(.Edit { field: .Duration }, 477.0, setup_top(SETUP_DURATION), 72.0, SETUP_STEP))
+    for up in [false, true] {
+        let label = if up { ">" } else { "<" }
+        let x = if up { 549.0 } else { 456.0 }
+        if wall {
+            for row in [0u64, 2] { out.push(Button { act: .WallStep { row: row, up: up }, x: x, y: setup_top(row), w: 21.0, h: SETUP_STEP, label: label.clone() }) }
+        } else {
+            out.push(Button { act: .Speed { up: up }, x: x, y: setup_top(0), w: 21.0, h: SETUP_STEP, label: label.clone() })
+            out.push(Button { act: .Shape { up: up }, x: x, y: setup_top(4), w: 21.0, h: SETUP_STEP, label: label.clone() })
+        }
+        out.push(Button { act: .Size { up: up }, x: x, y: setup_top(1), w: 21.0, h: SETUP_STEP, label: label.clone() })
+        out.push(Button { act: .Duration { up: up }, x: x, y: setup_top(SETUP_DURATION), w: 21.0, h: SETUP_STEP, label: label.clone() })
+        out.push(area(.ListBy { level: up }, if up { 53.0 } else { 7.0 }, 91.0, if up { 54.0 } else { 43.0 }, 12.0))
+    }
+    let lines = s.lines(entries, visible)
+    let y = LIST_TOP
+    for i in s.top..std.num.min(lines.len(), s.top + LIST_LINES) {
+        let l = lines[i]
+        if l.title.is_empty() {
+            out.push(area(.Pick { n: l.n }, 7.0, y, 174.0, LINE_H))
+            // On top of its row, so that it can be clicked by itself.
+            if entries[l.n].base.has_guide() { out.push(area(.Info { n: l.n }, 7.0, y, 14.0, LINE_H)) }
+        } else if !s.narrowed() { out.push(area(.Section { n: l.n }, 7.0, y, 174.0, LINE_H)) }
+        y += LINE_H
+    }
+    out
+}
+
+fn Canvas.fit_note(mut c: Canvas, x: f64, y: f64, w: f64, text: str, rgb: u32) {
+    let size = std.f64.min(NOTE, w / std.f64.max(1.0, width(BODY, text, 1.0)))
+    c.glyphs(x, y + (NOTE - size) * 4.0, BODY, text, size, ink(rgb, GLYPH))
+}
+
+fn Canvas.chip(mut c: Canvas, b: Button, title: str, hot: Act, active: bool) {
+    c.box(b.x, b.y, b.w, b.h, 4.0, if active { c.t.main } else if hot == b.act { c.t.button } else { c.t.tile })
+    let w = std.f64.min(width(BODY, title, NOTE), b.w - 6.0)
+    c.fit_note(b.x + (b.w - w) / 2.0, b.y + b.h / 2.0 - 3.0, w, title, if active { DARK } else { WHITE })
+}
+
+fn Canvas.browser_scores(mut c: Canvas, s: Shelf, e: Entry, hot: Act) needs { std.sys.Clock } {
+    let t = c.t
+    if !(std.os.target() is .Wasm) {
+        for online in [false, true] {
+            c.chip(score_tab(online), if online { "Leaderboard" } else { "Your runs" }, hot, s.board.open == online)
+        }
+    } else { c.loud(203.0, 40.0, "Your runs", WHITE) }
+    if s.board.open { c.rankings(s.board, hot); return }
+    let .Some(k) = s.index.lookup(e.variant) else {
+        c.label_in(288.0, 124.0, "No runs for this setup yet", WHITE)
+        c.note_in(288.0, 140.0, "Finish a run to set your first score.", t.muted)
+        return
+    }
+    let r = s.records[k]
+    for i in 0..2u64 {
+        let x = 203.0 + 89.0 * i.to_f64()
+        c.note(x, 61.0, if i == 0 { "Personal best" } else { "Last run" }, t.muted)
+        let label = r.show(if i == 0 { r.best } else { r.runs[0].score })
+        c.heading(x, 73.0, label, std.f64.min(1.48, 80.0 / width(LOUD, label, 1.0)), if i == 0 { t.second } else { t.main })
+    }
+    c.note(203.0, 93.0, if r.total == 1 { "1 run" } else { "${r.total} runs" }, t.muted)
+    c.note_to(373.0, 93.0, if r.travel is .Some(cm) { "${std.text.fmt_f64_fixed_ties_even(cm / 100.0, 1)} m" } else if r.counted { "${r.kills} kills" } else { "${std.text.fmt_f64_fixed_ties_even(r.on_target, 1)}s on target" }, WHITE)
+    c.loud(203.0, 111.0, "History", WHITE)
+    c.browser_history(r)
+    c.loud(203.0, 199.0, "Recent runs", WHITE)
+    c.note_to(373.0, 200.0, "Click for details", t.muted)
+    let first = first_row(s.recent, r.runs.len(), RECENT_ROWS)
+    c.scrollbar(377.5, 215.0, 95.0, first, RECENT_ROWS, r.runs.len())
+    for i in first..std.num.min(first + RECENT_ROWS, r.runs.len()) {
+        let item = r.runs[i]
+        let y = 215.0 + (i - first).to_f64() * 16.0
+        let rgb = if i == 0 { t.main } else { t.second }
+        if hot == (Act.Recent { n: i }) { c.box(201.0, y, 174.0, 15.0, 4.0, t.button) }
+        else if i % 2 == 0 { c.pane(201.0, y, 174.0, 15.0, 4.0, ink(WHITE, see_through(7))) }
+        if saved_at(item.id) is .Some(at) { c.note(205.0, y + 4.5, std.time.format_civil(at, "%b %d   %H:%M"), WHITE) }
+        c.box(276.0, y + 6.0, 46.0, 3.5, 1.75, t.tile)
+        if item.score > 0.0 { c.box(276.0, y + 6.0, std.f64.max(3.5, 46.0 * item.score / std.f64.max(1.0, r.best)), 3.5, 1.75, rgb) }
+        c.note_to(370.0, y + 4.5, r.show(item.score), if i == 0 { t.main } else { WHITE })
+    }
+}
+
+fn Canvas.browser_history(mut c: Canvas, r: Record) {
+    let t = c.t
+    let p = Plot { x: 233.0, y: 182.0, w: 135.0, h: 49.0 }
+    let count = std.num.min(100, r.runs.len())
+    let low = r.runs[0].score
+    let high = low
+    for i in 1..count {
+        low = std.f64.min(low, r.runs[i].score)
+        high = std.f64.max(high, r.runs[i].score)
+    }
+    let scale = history_scale(low, high, r.counted, 2.0)
+    let top = 2.0 * scale.1
+    for i in 0..3u64 {
+        let y = p.y - p.h * i.to_f64() / 2.0
+        let mark = scale.0 + scale.1 * i.to_f64()
+        let value = if r.counted { points(mark) } else { "${std.text.fmt_f64_fixed_ties_even(mark, if scale.1 == std.f64.floor(scale.1) { 0 } else { 1 })}%" }
+        c.fit_note(203.0, y - 3.0, 25.0, value, t.muted)
+        c.pane(p.x, y, p.w, 0.6, 0.0, ink(WHITE, see_through(20)))
+    }
+    // Above the bottom of the graph, oldest first.
+    let scores: Vec<f64> = []
+    for i in 0..count { scores.push(r.runs[count - 1 - i].score - scale.0) }
+    if scores.len() > 1 { c.curve(p, scores, top) }
+    for i in 0..scores.len() {
+        if scores.len() > 30 && i + 1 != scores.len() { continue }
+        let x = if scores.len() == 1 { p.x + p.w } else { p.x + p.w * i.to_f64() / (scores.len() - 1).to_f64() }
+        let y = p.height(scores[i], top)
+        c.box(x - 2.0, y - 2.0, 4.0, 4.0, 2.0, if i + 1 == scores.len() { t.second } else { t.main })
+    }
+}
+
+fn Canvas.library_list(mut c: Canvas, s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>, buttons: Vec<Button>, hot: Act) {
+    let t = c.t
+    c.loud(8.0, 40.0, "Scenarios", t.main)
+    c.note_to(179.0, 41.0, "${visible.len()} total", t.muted)
+    c.box(7.0, 53.0, 174.0, 17.0, 4.0, if s.searching || hot == .Search { t.button } else { t.well })
+    c.fit_note(12.0, 58.5, 164.0, if s.searching { "${s.query}_" } else if s.query.is_empty() { "Search scenarios" } else { s.query.clone() }, if s.searching { WHITE } else { t.muted })
+    c.note_to(177.0, 94.0, "Best", t.muted)
+    if visible.is_empty() { c.note_in(94.0, 143.0, "No matching scenarios", t.muted) }
+    for b in buttons {
+        if b.act is .Filter { n } { c.chip(b, if n == 0 { "All" } else { cut(ascii(s.groups[n - 1].name), 13) }, hot, s.group == n) }
+        if b.act == .Groups && b.y == 73.0 { c.chip(b, "Groups >", hot, false) }
+        if b.act is .ListBy { level } { c.chip(b, if level { "By difficulty" } else { "By type" }, hot, s.by_level == level) }
+    }
+    let lines = s.lines(entries, visible)
+    let y = LIST_TOP
+    for i in s.top..std.num.min(lines.len(), s.top + LIST_LINES) {
+        if lines[i].title.is_empty() { c.scenario_line(s, entries[lines[i].n], lines[i].n, y, lines[i].n == at, hot) }
+        else { c.section_line(s, lines[i], y, hot) }
+        y += LINE_H
+    }
+    c.scrollbar(183.5, LIST_TOP, LINE_H * LIST_LINES.to_f64(), s.top, LIST_LINES, lines.len())
+}
+
+fn Canvas.section_line(mut c: Canvas, s: Shelf, l: Line, y: f64, hot: Act) {
+    let t = c.t
+    let folds = !s.narrowed()
+    if hot == (Act.Section { n: l.n }) { c.box(7.0, y + 0.5, 174.0, LINE_H - 1.0, 3.0, t.button) } else { c.pane(7.0, y + 0.5, 174.0, LINE_H - 1.0, 3.0, ink(t.tile, see_through(70))) }
+    if folds {
+        // Points down when open.
+        let paint = ink(t.second, SOLID)
+        let x = c.x + 14.0 * c.s
+        let mid = c.y + (y + LINE_H / 2.0) * c.s
+        let r = 2.4 * c.s
+        if l.open { c.corner(x - r, mid - 0.6 * r, 0.0, 0.0, paint); c.corner(x + r, mid - 0.6 * r, 0.0, 0.0, paint); c.corner(x, mid + 0.8 * r, 0.0, 0.0, paint) }
+        else { c.corner(x - 0.6 * r, mid - r, 0.0, 0.0, paint); c.corner(x + 0.8 * r, mid, 0.0, 0.0, paint); c.corner(x - 0.6 * r, mid + r, 0.0, 0.0, paint) }
+    }
+    c.note(if folds { 22.0 } else { 11.0 }, y + 3.0, l.title, t.second)
+    c.note_to(177.0, y + 3.0, "${l.count}", t.muted)
+}
+
+fn Canvas.scenario_line(mut c: Canvas, s: Shelf, e: Entry, n: u64, y: f64, active: bool, hot: Act) {
+    let t = c.t
+    let over = hot == Act.Info { n: n }
+    if active || over || hot == (Act.Pick { n: n }) { c.box(7.0, y, 174.0, LINE_H, 3.0, if active { t.main } else { t.button }) }
+    let rgb = if active { DARK } else { WHITE }
+    if e.base.has_guide() {
+        c.box(10.0, y + 2.0, 8.0, 8.0, 4.0, if over { WHITE } else if active { DARK } else { t.tile })
+        c.glyphs(14.0 - width(BODY, "i", 0.75) / 2.0, y + 3.3, BODY, "i", 0.75, ink(if over { DARK } else { t.second }, GLYPH))
+    }
+    let verified = e.base.verified ?? false
+    c.fit_note(22.0, y + 3.0, if verified { 80.0 } else { 118.0 }, cut(e.label(s.by_level), 36), rgb)
+    if verified { c.note_to(136.0, y + 3.0, "Breezy", if active { DARK } else { t.main }) }
+    let best = if s.index.lookup(e.variant) is .Some(k) { s.records[k].show(s.records[k].best) } else { "-" }
+    c.note_to(177.0, y + 3.0, best, rgb)
+}
+
+/// Small text broken into lines no wider than `w`.
+fn wrapped(text: str, w: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && width(BODY, more, NOTE) > w { out.push(line.clone()); line = word.clone() } else { line = more }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}
+
+/// What the (i) beside a scenario says, under it or above it near the end of the list.
+fn Canvas.info_tip(mut c: Canvas, e: Entry, b: Button) {
+    let t = c.t
+    let about = e.base.about ?? About {}
+    let lines = wrapped(ascii(about.description), 150.0)
+    let practises = wrapped(ascii(about.technique), 150.0)
+    let h = 34.0 + 10.0 * (lines.len() + practises.len()).to_f64()
+    let y = if b.y + LINE_H + 4.0 + h > PAGE_H - 4.0 { b.y - h - 4.0 } else { b.y + LINE_H + 4.0 }
+    c.box(20.5, y - 1.5, 167.0, h + 3.0, 6.5, t.second)
+    c.box(22.0, y, 164.0, h, 5.0, t.panel)
+    c.note(29.0, y + 7.0, e.base.lesson() ?? e.name, t.main)
+    let row = y + 18.0
+    for l in lines { c.note(29.0, row, l, WHITE); row += 10.0 }
+    for l in practises { c.note(29.0, row, l, t.muted); row += 10.0 }
+    c.note(29.0, row + 2.0, "Click to see how to play it", t.second)
+}
+
+fn tuning_tab(general: bool) -> Button {
+    area(.Tuning { general: general }, if general { 454.0 } else { 397.0 }, 90.0, 53.0, 18.0)
+}
+
+fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
+    let t = c.t
+    if e.base.based_on is .Some(parent) { c.fit_note(397.0, 41.0, 170.0, "Adjusted from ${cut(ascii(parent), 34)}", t.muted) }
+    let name = cut(e.name, 38)
+    c.heading(397.0, if e.base.based_on.is_some() { 56.0 } else { 43.0 }, name, std.f64.min(1.27, 170.0 / std.f64.max(1.0, width(LOUD, name, 1.0))), WHITE)
+    if !error.is_empty() || !e.problem.is_empty() {
+        c.fit_note(397.0, 75.0, 170.0, ascii(if error.is_empty() { e.problem.clone() } else { error.clone() }), ALARM)
+    } else {
+        c.note(397.0, if e.base.based_on.is_some() { 74.0 } else { 63.0 }, "${digits(e.duration, 6)}s   /   ${shape_name(e.shape)}", t.muted)
+        if e.base.verified ?? false {
+            c.note_to(567.0, if e.base.based_on.is_some() { 74.0 } else { 63.0 }, "Breezy", t.main)
+        }
+    }
+    if e.wall.is_some() {
+        c.chip(tuning_tab(false), "Wall", hot, !e.general)
+        c.chip(tuning_tab(true), "General", hot, e.general)
+    } else { c.loud(397.0, 96.0, "Tuning", WHITE) }
+    c.note_to(567.0, 97.0, "Reset", if hot == .Reset { WHITE } else { t.second })
+    let values: [(str, str); 7] = [("Speed", "${digits(e.speed, 8)}%"), ("Target size", "${digits(e.size, 8)}%"), ("Distance", "${digits(e.distance, 5)}%"), ("Acceleration", e.accel_name()), ("Shape", shape_name(e.shape)), ("Duration", "${digits(e.duration, 6)}s"), ("Elevation", "${digits(e.elevation, 4)} deg")]
+    let wall = e.wall.is_some() && !e.general
+    if wall {
+        let w = e.wall ?? Wall {}
+        values[0] = ("Targets", "${w.targets}")
+        values[2] = ("Hits to kill", "${w.hits}")
+        values[3] = ("Mode", if w.switching { "Target Switching" } else { "Clicking" })
+        values[4] = ("Wobble", if w.wobble { "On" } else { "Off" })
+    }
+    let count: u64 = if wall { 6 } else { 7 }
+    for i in 0..count {
+        let top = setup_top(i)
+        let lit = (i == 0 && hot == Act.Edit { field: .Speed }) || (i == 1 && hot == Act.Edit { field: .Size }) || (i == SETUP_DURATION && hot == Act.Edit { field: .Duration })
+        c.fit_note(397.0, top + 8.0, 56.0, values[i].0, WHITE)
+        c.pane(456.0, top + 1.0, 114.0, 19.5, 5.0, ink(t.tile, see_through(70)))
+        if wall && (i == 3 || i == 4) {
+            c.chip(area(if i == 3 { Act.FireMode } else { Act.Wobble }, 456.0, top + 1.0, 114.0, 19.5), values[i].1, hot, false)
+        } else if !wall && (i == SETUP_DISTANCE || i == SETUP_ELEVATION || (i == SETUP_ACCEL && e.accel != 0.0)) {
+            let field = slider_field(i)
+            let along = if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, e.elevation) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, e.acceleration) } else { stop_along(DISTANCE_STOPS, e.distance) }
+            let defaults = e.base.defaults()
+            let original = if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, defaults.elevation ?? 0.0) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, defaults.acceleration) } else { stop_along(DISTANCE_STOPS, defaults.distance) }
+            c.setup_slider(top, along, original, values[i].1, if hot == (Act.Slide { row: i }) { .Track } else if hot == (Act.Edit { field: field }) { .Value } else { .None })
+        } else {
+            if (i == 0 && !wall) || i == 1 || i == SETUP_DURATION { c.box(478.0, top + 2.0, 70.0, 18.0, 4.0, if lit { t.button } else { t.well }) }
+            c.note_in(513.0, top + 8.0, values[i].1, t.second)
+        }
+    }
+}
+
+fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, hot: Act, error: str) {
+    let t = c.t
+    c.pane(0.0, 0.0, PAGE_W, PAGE_H, 7.0, ink(DARK, see_through(65)))
+    c.card(142.0, 37.0, 292.0, 254.0, t.panel)
+    let title = match s.overlay { .Groups => "Scenario groups", .Delete => "Delete group?", .Save => "Save as scenario", _ => "New group" }
+    c.heading(155.0, 51.0, title, 1.3, WHITE)
+    if s.overlay == .Groups {
+        c.fit_note(155.0, 72.0, 265.0, "Choose a group or change membership for ${cut(e.name, 25)}", t.muted)
+        if s.groups.is_empty() { c.note_in(288.0, 145.0, "Create a group with the selected scenario.", WHITE) }
+        for b in buttons {
+            if b.act is .Filter { n } { c.chip(b, ascii(s.groups[n - 1].name), hot, s.group == n) }
+            if b.act is .Member { n } {
+                let member = s.groups[n].members.contains(e.key)
+                c.chip(b, if member { "Remove" } else { "+ Add" }, hot, member)
+            }
+            if b.act is .RemoveGroup { .. } { c.chip(b, "X", hot, false) }
+        }
+    } else if s.overlay is .Delete { n } {
+        c.fit_note(155.0, 101.0, 263.0, ascii(s.groups[n].name), t.main)
+        c.text(155.0, 140.0, "Scenarios and scores will stay.", WHITE)
+    } else {
+        c.fit_note(155.0, 84.0, 263.0, if s.overlay == .Save { "Adjusted from ${e.name}" } else { "Starts with ${e.name}" }, t.muted)
+        c.note(155.0, 116.0, "Name", t.second)
+        c.box(155.0, 130.0, 265.0, 28.0, 5.0, t.well)
+        c.fit_note(162.0, 141.0, 250.0, "${s.typed}_", WHITE)
+        c.note(155.0, 175.0, if s.overlay == .Save { "Separate scores. The original stays as it was." } else { "Play any member as often as you like." }, WHITE)
+    }
+    c.fit_note(155.0, 242.0, 264.0, ascii(error), ALARM)
+}
+
+fn Game.paint_browser(mut g: Game, entries: Vec<Entry>, at: u64, hot: Act, ed: Editor, error: str, visible: Vec<u64>, buttons: Vec<Button>) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_canvas()
+    let e = entries[at]
+    g.shape = e.shape
+    if e.still is .Some(run) { g.draw_arena(run, false, []) }
+    else { g.canvas.room(camera(0.0, 0.0, g.look.fov, g.canvas.w, g.canvas.h), g.look, g.usable) }
+    let p = page_place(g.canvas)
+    g.canvas.frame(p.x, p.y, p.s)
+    g.canvas.title(0.0, -1.0, 119.0)
+    if !g.shelf.paused.is_empty() { g.canvas.fit_note(143.0, 10.0, 213.0, g.shelf.paused, WHITE) }
+    let custom = CHOICES[WALLS].1.split(" ").len() - 1
+    let photo = g.look.choices[WALLS].to_u64() == custom || g.look.choices[FLOOR].to_u64() == custom || g.look.choices[CEILING].to_u64() == custom
+    g.canvas.glass(0.0, 31.0, 188.0, 288.0, if photo { 78 } else { 65 })
+    g.canvas.glass(194.0, 31.0, 188.0, 288.0, if photo { 68 } else { 43 })
+    g.canvas.glass(388.0, 31.0, 188.0, 288.0, if photo { 78 } else { 65 })
+    if g.shelf.overlay == .List { g.canvas.library_list(g.shelf, entries, at, visible, buttons, hot) }
+    else {
+        let behind = g.shelf.list_buttons(entries, at, visible)
+        g.canvas.library_list(g.shelf, entries, at, visible, behind, .None)
+        g.canvas.buttons(behind, .None, .None)
+    }
+    g.canvas.browser_scores(g.shelf, e, hot)
+    g.canvas.setup_panel(e, hot, if g.shelf.overlay == .List { error } else { "" })
+    if g.shelf.overlay != .List { g.canvas.group_dialog(g.shelf, e, buttons, hot, error) }
+    g.canvas.buttons(buttons, hot, .None)
+    if hot is .Info { n } && buttons.find_index({ b => b.act == hot }) is .Some(i) { g.canvas.info_tip(entries[n], buttons[i]) }
+    if ed.field.is_some() {
+        g.canvas.frame(p.x + p.s * EDITOR_X, p.y, p.s)
+        g.canvas.editor(ed, g.look)
+    }
+    g.show()?
+}
+
+priv fn nearby(visible: Vec<u64>, at: u64, down: bool, page: bool) -> Act {
+    if visible.is_empty() { return .None }
+    let i = visible.find_index({ n => n == at }) ?? 0
+    let step: u64 = if page { PER_PAGE } else { 1 }
+    let count = (visible.len() + step - 1) / step
+    .Pick { n: visible[((i / step + (if down { 1 } else { count - 1 })) % count) * step] }
+}
+
+fn edit_name(mut name: str, sym: u32, text: u8, ctrl: bool, paste: str) {
+    if sym == 0xff08 && !name.is_empty() { name = name[..name.len() - 1].clone() }
+    else if ctrl && sym == 'a' { name = "" }
+    else if ctrl && sym == 'v' { name.push(cut(ascii(paste), 32 - name.len())) }
+    else if !ctrl && text >= 32 && text < 127 && name.len() < 32 { std.text.push_byte(mut name, text) }
+}
+
+fn Shelf.change(mut s: Shelf, act: Act, key: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups = s.groups.clone()
+    let selected = s.group
+    if act is .Member { n } { groups[n].toggle(key) }
+    else if s.overlay is .Delete { n } {
+        let _ = groups.remove(n) ?? { return }
+        if selected == n + 1 { selected = 0 } else if selected > n + 1 { selected -= 1 }
+    } else {
+        add_group(mut groups, s.typed, key)?
+        selected = groups.len()
+    }
+    store_groups(s.home, groups)?
+    s.groups = move groups
+    if act is .Member { .. } { return }
+    s.select(selected)
+}
+
+fn Game.empty_library(mut g: Game, error: str) -> Pick needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    loop {
+        if g.linked() { return .Link { at: 0 } }
+        g.start_canvas()
+        g.canvas.room(camera(0.0, 0.0, g.look.fov, g.canvas.w, g.canvas.h), g.look, g.usable)
+        let p = page_place(g.canvas)
+        g.canvas.frame(p.x, p.y, p.s)
+        g.canvas.title(0.0, -1.0, 119.0)
+        g.canvas.glass(138.0, 113.0, 300.0, 94.0, 78)
+        g.canvas.note_in(288.0, 132.0, "No scenarios yet", g.canvas.t.main)
+        g.canvas.note_in(288.0, 151.0, "Drop a .json file here to start", WHITE)
+        let settings: Vec<Button> = [settings_button(MODE_LIST)]
+        g.canvas.buttons(settings, .None, .None)
+        g.canvas.fit_note(148.0, 189.0, 280.0, ascii(error), ALARM)
+        g.show()?
+        loop {
+            let e = g.wait()?
+            match e {
+                .Close => { return .Leave }
+                .Redraw => { break }
+                .Drop => { return .Import { at: 0 } }
+                .Key { sym: SETTINGS_KEY, repeat: false, .. } | .Button { button: 1, down: true, .. } => {
+                    if e is .Button { x, y, .. } && hit(settings, p, x, y) != .Open { continue }
+                    return match g.settings_menu(.None)? {
+                        .Closed => Pick.Leave
+                        .Performance => Pick.Performance { at: 0 }
+                        _ => Pick.Changed { at: 0 }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Choose a scenario. Changes to an entry's setup stay in the list.
+fn Game.browse(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: str) -> Pick needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let q = BoardQueue.new()
+    defer { BoardQueue.release(move q) }
+    g.browse_with(mut entries, selected, error, q)?
+}
+
+fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: str, q: BoardQueue) -> Pick needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.mode = MODE_LIST
+    g.title("BreezyAim")
+    if entries.is_empty() { return g.empty_library(error)? }
+    let at = selected
+    let hot = Act.None
+    let ed = Editor {}
+    let said = error.clone()
+    let sliding: Option<u64> = .None
+    let scrolled = false
+    g.shelf.by_level = g.look.choices[LIST_BY] == 1
+    g.shelf.open = entries[at].section(g.shelf.by_level)
+    let shown = at
+    loop {
+        if g.linked() { return .Link { at: at } }
+        entries[at].refresh(g.look)
+        if at != shown { shown = at; g.shelf.open = entries[at].section(g.shelf.by_level) }
+        if g.shelf.recent_of != entries[at].variant { g.shelf.recent_of = entries[at].variant.clone(); g.shelf.recent = 0.0 }
+        if g.shelf.board.open && g.shelf.board.id != entries[at].variant {
+            if sliding.is_none() { g.shelf.board.fetch(q, entries[at].variant, false) }
+            else { g.shelf.board.board = .None; g.shelf.board.id = "" }
+        }
+        let visible = g.shelf.visible(entries)
+        g.shelf.reveal(entries, at, visible)
+        let buttons = g.shelf.buttons(entries, at, visible)
+        if scrolled { scrolled = false; hot = hit(buttons, page_place(g.canvas), g.mouse[0], g.mouse[1]) }
+        g.paint_browser(entries, at, hot, ed, said, visible, buttons)?
+        let act = Act.None
+        // Until there is something new to show.
+        loop {
+            let e = g.board_event(q, g.shelf.board.open && g.shelf.board.pending && sliding.is_none())?
+            let p = page_place(g.canvas)
+            if e is .Close { return .Leave }
+            if e is .Redraw { break }
+            if e is .Point { x, y } { g.mouse = [x, y] }
+            if e is .Button { x, y, .. } { g.mouse = [x, y] }
+            if e is .Drop { .. } && g.shelf.overlay == .List { return .Import { at: at } }
+            if ed.field is .Some(field) {
+                if e is .Point { .. } && !ed.dragging { continue }
+                let x = 0.0
+                let y = 0.0
+                if e is .Point { x: px, y: py } { x = (px - p.x) / p.s - EDITOR_X; y = (py - p.y) / p.s }
+                if e is .Button { x: px, y: py, .. } { x = (px - p.x) / p.s - EDITOR_X; y = (py - p.y) / p.s }
+                match ed.handle(mut g, e, x, y)? {
+                    .Still => {}
+                    .Cancelled => { ed = Editor {} }
+                    .Done => {
+                        let typed = std.num.parse_f64(ed.text.trim()) ?? 0.0
+                        if !ed.changed { ed = Editor {} }
+                        else if field == Field.Elevation {
+                            let angle = std.num.parse_f64(ed.text.trim()) ?? 31.0
+                            if angle >= -30.0 && angle <= 30.0 { entries[at].elevation = angle; ed = Editor {} }
+                            else { ed.notice = "Enter -30 to 30 degrees" }
+                        }
+                        else if field == Field.Duration {
+                            if typed >= SHORTEST && typed <= LONGEST { entries[at].duration = std.f64.round_ties_even(typed * 1000.0) / 1000.0; ed = Editor {} }
+                            else { ed.notice = "Enter 1 to 600 seconds" }
+                        }
+                        else if typed >= 0.0001 && typed <= (if field == Field.Accel { INSTANT } else { 1000.0 }) {
+                            match field {
+                                .Speed => { entries[at].speed = typed }
+                                .Accel => { entries[at].acceleration = typed }
+                                .Distance => { entries[at].distance = typed }
+                                _ => { entries[at].size = typed }
+                            }
+                            ed = Editor {}
+                        } else { ed.notice = "Enter 0.0001 to ${if field == Field.Accel { "10000" } else { "1000" }}" }
+                    }
+                }
+                break
+            }
+            if e is .Key { sym, text, ctrl, .. } {
+                if g.shelf.searching || g.shelf.overlay is .Create | .Save {
+                    let paste = if ctrl && sym == 'v' { g.paste() } else { "" }
+                    if g.shelf.searching {
+                        if sym == 0xff1b || sym == 0xff0d || sym == 0xff8d {
+                            g.shelf.searching = false
+                            if sym == 0xff1b { g.shelf.query = "" }
+                        } else {
+                            edit_name(mut g.shelf.query, sym, text, ctrl, paste)
+                            let matches = g.shelf.visible(entries)
+                            if !matches.is_empty() { at = matches[0] }
+                        }
+                    } else if sym == 0xff1b { act = .Back }
+                    else if sym == 0xff0d || sym == 0xff8d { act = .Confirm }
+                    else { edit_name(mut g.shelf.typed, sym, text, ctrl, paste); said = "" }
+                    break
+                }
+                if g.shelf.overlay != .List {
+                    if sym == 0xff1b { act = .Back; break }
+                    continue
+                }
+            }
+            if g.shelf.overlay != .List && e is .Wheel { .. } { continue }
+            match e {
+                .Point { x, y } => {
+                    if sliding is .Some(row) {
+                        if entries[at].slide(row, (x - p.x) / p.s) { break }
+                        continue
+                    }
+                    let over = hit(buttons, p, x, y)
+                    if over != hot { hot = over; break }
+                }
+                .Button { button: 1, down, x, y, .. } => {
+                    let dragged = sliding.is_some()
+                    sliding = .None
+                    if !down && dragged { break }
+                    if down {
+                        act = hit(buttons, p, x, y)
+                        if g.shelf.searching {
+                            g.shelf.searching = false
+                            if act == .None { break }
+                        }
+                    }
+                    if act is .Slide { row } {
+                        sliding = .Some(row)
+                        hot = act
+                        let _ = entries[at].slide(row, (x - p.x) / p.s)
+                    }
+                }
+                .Wheel { dy, .. } => {
+                    let x = (g.mouse[0] - p.x) / p.s
+                    if x >= 194.0 && x < 382.0 {
+                        scrolled = if g.shelf.board.open { scroll(mut g.shelf.board.scroll, dy.to_f64(), g.shelf.board.count(), BOARD_ROWS) }
+                            else if g.shelf.index.lookup(entries[at].variant) is .Some(k) { scroll(mut g.shelf.recent, dy.to_f64(), g.shelf.records[k].runs.len(), RECENT_ROWS) }
+                            else { false }
+                        if scrolled { break }
+                        continue
+                    }
+                    if dy > 0.0 { act = nearby(visible, at, false, false) }
+                    if dy < 0.0 { act = nearby(visible, at, true, false) }
+                }
+                .Key { sym, repeat: false, .. } => {
+                    act = match sym {
+                        // Back to where the browser was opened over, or on to the scenario chosen since.
+                        ESCAPE => if !g.shelf.paused.is_empty() && g.shelf.paused_key == entries[at].key { Act.Resume } else { Act.Apply }
+                        SETTINGS_KEY => Act.Open, 0xff0d | 0xff8d | 32 => Act.Apply
+                        0xff52 => nearby(visible, at, false, false), 0xff54 => nearby(visible, at, true, false)
+                        0xff51 => Act.Version { up: false }, 0xff53 => Act.Version { up: true }
+                        0xff55 => Act.Page { up: false }, 0xff56 => Act.Page { up: true }
+                        _ => Act.None
+                    }
+                    if act != Act.None { hot = .None }
+                }
+                _ => {}
+            }
+            if act != Act.None { break }
+        }
+        if act == Act.None { continue }
+        said = ""
+        hot = .None
+        if g.shelf.overlay != .List {
+            match act {
+                .Back => { g.shelf.overlay = .List }
+                .Page { up } => {
+                    let count = (g.shelf.groups.len() + GROUP_PAGE - 1) / GROUP_PAGE
+                    g.shelf.page = (g.shelf.page + (if up { 1 } else { count - 1 })) % count
+                }
+                .NewGroup => { g.shelf.overlay = .Create; g.shelf.typed = "" }
+                .RemoveGroup { n } => { g.shelf.overlay = .Delete { n: n } }
+                .Confirm if g.shelf.overlay == .Save => { return .Save { at: at } }
+                .Member | .Confirm => {
+                    try { g.shelf.change(act, entries[at].key)? } catch {
+                        Problem { message } => { said = message.clone() }
+                        std.sys.IoError { kind, .. } => { said = "Could not save groups: ${kind.message()}" }
+                    }
+                }
+                _ => {}
+            }
+            if !(act is .Filter) {
+                let matches = g.shelf.visible(entries)
+                if g.shelf.overlay == .List && !matches.contains(at) && !matches.is_empty() { at = matches[0] }
+                continue
+            }
+        }
+        match act {
+            .Resume => { return .Resume }
+            .LocalScores => { g.shelf.board.open = false }
+            .Rankings | .RefreshBoard => {
+                g.shelf.board.open = true
+                g.shelf.board.fetch(q, entries[at].variant, act == .RefreshBoard)
+            }
+            .Update => { return .Update { at: at } }
+            .Performance => { return .Performance { at: at } }
+            .Discord | .WatchOnline => { return .Online { at: at, act: act } }
+            .Groups => { g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
+            .Filter { n } => {
+                g.shelf.select(n)
+                let matches = g.shelf.visible(entries)
+                if !matches.contains(at) && !matches.is_empty() { at = matches[0] }
+            }
+            .Search => { g.shelf.searching = true }
+            .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = "" }
+            .Recent { n } => { return .Recent { at: at, n: n } }
+            .Apply if visible.is_empty() => { said = "No scenarios match this filter" }
+            .Apply => { return .Play { at: at } }
+            .Info { n } => { return .Info { at: n } }
+            .Section { n } => { at = g.shelf.turn_to(entries, at, visible, n) }
+            .ListBy { level } => {
+                g.shelf.by_level = level
+                g.shelf.open = entries[at].section(level)
+                g.look.choices[LIST_BY] = if level { 1 } else { 0 }
+            }
+            .Preview => { return .Preview { at: at } }
+            .Open => {
+                return match g.settings_menu(.None)? { .Closed => Pick.Leave, .Performance => Pick.Performance { at: at }, _ => Pick.Changed { at: at } }
+            }
+            .Pick { n } => { at = n }
+            .Page { up } => {
+                if nearby(visible, at, up, true) is .Pick { n } { at = n }
+            }
+            .Version { up } => {
+                at = next_version(entries, visible, at, up)
+            }
+            .Tuning { general } => { entries[at].general = general }
+            .WallStep { .. } | .FireMode | .Wobble => { entries[at].adjust_wall(act) }
+            .Reset => { entries[at].reset() }
+            .Speed { up } => { entries[at].speed = nudge(entries[at].speed, up) }
+            .Size { up } => { entries[at].size = nudge(entries[at].size, up) }
+            .Duration { up } => { entries[at].duration = std.f64.clamp(entries[at].duration + (if up { 5.0 } else { -5.0 }), SHORTEST, LONGEST) }
+            .Shape { up } => { entries[at].shape = (entries[at].shape + (if up { 1 } else { 3 })) % 4 }
+            .Edit { field } => { ed.start(field, digits(match field { .Speed => entries[at].speed, .Accel => entries[at].acceleration, .Distance => entries[at].distance, .Elevation => entries[at].elevation, .Duration => entries[at].duration, _ => entries[at].size }, 12)) }
+            _ => {}
+        }
+    }
+}
+
+fn nudge(v: f64, up: bool) -> f64 { std.f64.clamp(v + (if up { 5.0 } else { -5.0 }), 0.0001, 1000.0) }
+
+fn Entry.adjust_wall(mut e: Entry, act: Act) {
+    let .Some(w) = e.wall else { return }
+    match act {
+        .WallStep { row, up } => {
+            let n = if row == 0 { w.targets } else { w.hits }
+            let cap = if row == 0 { MOST_TARGETS } else { MAX_HITS }
+            let next = if up { std.num.min(n + 1, cap) } else { std.num.max(n, 2) - 1 }
+            if row == 0 { w.targets = next } else { w.hits = next }
+        }
+        .FireMode => { w.switching = !w.switching }
+        .Wobble => { w.wobble = !w.wobble }
+        _ => {}
+    }
+    e.wall = .Some(w)
+}

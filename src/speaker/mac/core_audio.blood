@@ -1,0 +1,118 @@
+/// Sound through CoreAudio's default output, which follows the player from speakers to headphones.
+///
+/// CoreAudio asks for samples from a thread of its own that must never wait, so they pass through a ring with one
+/// writer and one reader, and no locks.
+namespace speaker.mac
+
+@derive(Copy) @repr(transparent) pub struct Unit { priv raw: u64 = 0 }
+
+@derive(Copy) @repr(C) pub struct About { kind: u32 = 0x61756f75, sort: u32, maker: u32 = 0x6170706c, flags: u32 = 0, mask: u32 = 0 }
+/// 32-bit float, packed.
+@derive(Copy) @repr(C) pub struct Format { rate: f64, kind: u32 = 0x6c70636d, flags: u32 = 9, packet: u32 = 4, frames: u32 = 1, frame: u32 = 4, channels: u32 = 1, bits: u32 = 32, unused: u32 = 0 }
+@derive(Copy) @repr(C) pub struct Source { f: std.ffi.CFn<fn(std.ffi.MutPtr<Ring>, u64, u64, u32, u32, std.ffi.Ptr<Room>) -> i32>, ring: std.ffi.MutPtr<Ring> }
+/// An AudioBufferList with its one buffer.
+@derive(Copy) @repr(C) pub struct Room { count: u32, unused: u32, channels: u32, bytes: u32, samples: std.ffi.MutPtr<f32> }
+
+/// Counts of samples since the start. The game adds to `written` and `dropped`, CoreAudio to `played`. `awake` is
+/// 1 while CoreAudio is asking.
+@derive(Copy) @repr(C) pub struct Ring { written: i64 = 0, played: i64 = 0, dropped: i64 = 0, awake: i64 = 0, samples: std.ffi.MutPtr<f32> }
+
+/// More than a second, so that a preview fits.
+const SIZE: u64 = 65536
+/// How many samples CoreAudio takes at a time: under three thousandths of a second.
+const STEP: u32 = 128
+
+pub extern service Audio {
+    fn find(after: u64, what: About) -> u64 = "AudioComponentFindNext"
+    fn make(what: u64, mut out: Unit) -> i32 = "AudioComponentInstanceNew"
+    fn set_format(u: Unit, id: u32, scope: u32, element: u32, v: Format, n: u32) -> i32 = "AudioUnitSetProperty"
+    fn set_source(u: Unit, id: u32, scope: u32, element: u32, v: Source, n: u32) -> i32 = "AudioUnitSetProperty"
+    fn set_number(u: Unit, id: u32, scope: u32, element: u32, @ptr v: [u32], n: u32) -> i32 = "AudioUnitSetProperty"
+    fn prepare(u: Unit) -> i32 = "AudioUnitInitialize"
+    fn start(u: Unit) -> i32 = "AudioOutputUnitStart"
+    fn halt(u: Unit) -> i32 = "AudioOutputUnitStop"
+    fn finish(u: Unit) -> i32 = "AudioComponentInstanceDispose"
+    @c_symbol("aim_sound") fn on_need() -> std.ffi.CFn<fn(std.ffi.MutPtr<Ring>, u64, u64, u32, u32, std.ffi.Ptr<Room>) -> i32>
+    fn calloc(n: u64, size: u64) -> Option<std.ffi.MutPtr<Ring>> = "calloc"
+    fn free(p: std.ffi.MutPtr<Ring>) = "free"
+    /// Add and return the sum. Nothing before it is seen after it on another thread, or the other way round.
+    fn add(n: i64, to: u64) -> i64 = "OSAtomicAdd64Barrier"
+}
+
+// Where the counts are in a Ring.
+const WRITTEN: u64 = 0
+const PLAYED: u64 = 8
+const DROPPED: u64 = 16
+const AWAKE: u64 = 24
+
+fn count(r: std.ffi.MutPtr<Ring>, which: u64, more: i64) -> i64 needs { Audio } { Audio.add(more, r.raw() + which) }
+
+@c_fn("aim_sound") fn on_need(r: std.ffi.MutPtr<Ring>, _flags: u64, _when: u64, _bus: u32, n: u32, to: std.ffi.Ptr<Room>) -> i32 {
+    provide { Audio, std.Unsafe } { take(r, to.read().samples, n.to_u64()) }
+    0
+}
+
+/// Hand over the next `n` samples, and silence once they run out.
+fn take(r: std.ffi.MutPtr<Ring>, to: std.ffi.MutPtr<f32>, n: u64) needs { Audio, std.Unsafe } {
+    let played = count(r, PLAYED, 0)
+    let from = std.num.max(played, count(r, DROPPED, 0))
+    let ready = std.num.min((count(r, WRITTEN, 0) - from).to_u64(), n)
+    let samples = r.read().samples
+    for i in 0..n { to.write_at(i, if i < ready { samples.read_at((from.to_u64() + i) % SIZE) } else { 0.0 }) }
+    let _ = count(r, PLAYED, from - played + ready.to_i64())
+}
+
+@derive(Copy) pub struct Output { unit: Unit, ring: std.ffi.MutPtr<Ring> }
+
+/// Get ready to play, without starting. This can take a tenth of a second, and seconds when macOS has not played
+/// anything for a while. `device` is a CoreAudio device number, or 0 for whatever the player has chosen.
+pub fn Output.open(device: u32) -> Option<Output> needs { Audio, std.Unsafe } {
+    // `def ` is the default output and `ahal` any device.
+    let found = Audio.find(0, About { sort: if device == 0 { 0x64656620 } else { 0x6168616c } })
+    if found == 0 { return .None }
+    let .Some(ring) = Audio.calloc(1, std.mem.size_of<Ring>() + SIZE * 4) else { return .None }
+    ring.write(Ring { samples: std.ffi.MutPtr.from_raw<f32>(ring.raw() + std.mem.size_of<Ring>()) })
+    let u = Unit {}
+    if Audio.make(found, mut u) != 0 { Audio.free(ring); return .None }
+    let o = Output { unit: u, ring: ring }
+    if device != 0 { let _ = Audio.set_number(u, 2000, 0, 0, [device], 4) }
+    // A smaller step than the usual 512 is a favour: without it sounds are only a little later.
+    let _ = Audio.set_number(u, 0x6673697a, 0, 0, [STEP], 4)
+    let good = Audio.set_format(u, 8, 1, 0, Format { rate: speaker.RATE.to_f64() }, 40) == 0
+        && Audio.set_source(u, 23, 1, 0, Source { f: Audio.on_need(), ring: ring }, 16) == 0
+        && Audio.prepare(u) == 0
+    if good { return .Some(o) }
+    o.close()
+    .None
+}
+
+/// Start CoreAudio if it is resting, which takes about a hundredth of a second.
+pub fn Output.wake(o: Output) needs { Audio } { if count(o.ring, AWAKE, 0) == 0 && Audio.start(o.unit) == 0 { let _ = count(o.ring, AWAKE, 1) } }
+
+/// Stop CoreAudio from asking, so that an idle game sleeps.
+pub fn Output.rest(o: Output) needs { Audio } {
+    o.stop()
+    if count(o.ring, AWAKE, 0) != 0 { let _ = Audio.halt(o.unit); let _ = count(o.ring, AWAKE, -1) }
+}
+
+pub fn Output.play(o: Output, samples: [f32]) -> bool needs { Audio, std.Unsafe } {
+    let written = count(o.ring, WRITTEN, 0)
+    let gone = std.num.max(count(o.ring, PLAYED, 0), count(o.ring, DROPPED, 0))
+    if (written - gone).to_u64() + samples.len() > SIZE { return false }
+    let to = o.ring.read().samples
+    for i in 0..samples.len() { to.write_at((written.to_u64() + i) % SIZE, samples[i]) }
+    let _ = count(o.ring, WRITTEN, samples.len().to_i64())
+    true
+}
+
+/// Have CoreAudio skip everything written so far.
+pub fn Output.stop(o: Output) needs { Audio } {
+    let _ = count(o.ring, DROPPED, count(o.ring, WRITTEN, 0) - count(o.ring, DROPPED, 0))
+}
+
+/// Halting waits for the other thread to finish with the ring.
+pub fn Output.close(o: Output) needs { Audio } {
+    let _ = Audio.halt(o.unit)
+    let _ = Audio.finish(o.unit)
+    Audio.free(o.ring)
+}

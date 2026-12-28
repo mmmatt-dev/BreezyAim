@@ -1,0 +1,213 @@
+/// The `.aat` file: one run, without its scenario. All numbers are little-endian.
+///
+/// | Bytes | |
+/// |---|---|
+/// | 0 | `AAT` |
+/// | 3 | `FORMAT` |
+/// | 4 | The scenario's ID, which `runs/scenarios` has a file for |
+/// | 14 | Seed |
+/// | 22 | Sensitivity and field of view that play started with, as `f64` |
+/// | 38 | Milliseconds played, and the number of inputs |
+/// | 46 | 1 if the run was finished, plus 2 if it counts as the player's own |
+/// | 47 | Score as a percentage, as `f64` |
+/// | 55 | Length of the notes |
+/// | 59 | Notes: results, settings and how the run was played, as JSON in zstd with `NOTES_MODEL` as the dictionary |
+/// | | Inputs, from `recording.blood` |
+/// | | The start of a SHA-256 hash of everything before |
+///
+/// A server needs only the scenario, the seed, the aim and the inputs to work out the score, so those need no unpacking of
+/// anything else. `web/files.js` reads the first part too.
+namespace aim
+
+/// Change this with anything about how the rest is read, and keep a reader for the old one.
+const FORMAT: u8 = 1
+const HEAD_BYTES: u64 = 59
+const SEAL_BYTES: u64 = 8
+const MOST_NOTES: u64 = 1048576
+
+/// What decides how a scenario plays, apart from the seed and the player's aim. Runs with the same one compete with each other.
+@derive(std.Json)
+struct Scene {
+    version: u64, rate: u64, size: f64, shape: str, duration: u64
+    /// As played, with `acceleration` and `distance` already applied.
+    base: Scenario
+}
+
+/// Made from all of it but labels such as the scenario's name, so a file under its ID cannot change unnoticed.
+fn Scene.id(s: Scene) -> str { variant_key(s.version, s.base, s.rate, s.size, s.shape, s.duration) }
+
+fn id_bytes(id: str) -> [u8; 10] {
+    let out: [u8; 10] = [0; 10]
+    // An ID is the start of a hash in hex, so it always fits.
+    let _ = (try std.enc.hex_decode(id, mut out)).ok()
+    out
+}
+
+fn Rules.scene(r: Rules) -> Scene { Scene { version: r.version, rate: r.rate, size: r.size, shape: r.shape.clone(), duration: r.duration, base: r.base.clone() } }
+
+/// How a run was played, which never changes its score. Runs from before this have none.
+@derive(std.Json, Eq)
+struct Telemetry {
+    /// When it began, in UTC, and how many minutes the player's clock was ahead of that.
+    started: str, utc_offset_min: i64
+    paused_ms: u64, system: str, width: u32, height: u32, refresh_hz: f64
+    /// Over the whole run. 99% of frames took less than `frame_p99_ms` to make.
+    fps: f64, frame_p99_ms: f64
+    /// Only while the FPS meter is on, and only on Linux.
+    @std.Json(omit_empty) input_lag_ms: Option<f64> = .None
+    /// How often the mouse reported while it moved, and whether that had to be evened out to 1000 Hz.
+    mouse_hz: f64, mouse_adjusted: bool
+}
+
+@derive(std.Json)
+struct Notes {
+    kind: str, @std.Json(raw: true) look: str, summary: Summary
+    @std.Json(omit_empty) played: Option<Telemetry> = .None
+    /// What the player had set to get this scenario. It has them applied already.
+    acceleration: f64 = 100.0, distance: f64 = 100.0, elevation: f64 = 0.0
+}
+
+/// Everything about a run but its inputs. `rules` last as long as the scenario does, even if the player left early.
+struct Meta { run: str, rules: Rules, look: str, summary: Summary, kind: str, complete: bool, played: Option<Telemetry> = .None }
+
+struct Saved { meta: Meta, rules: Rules, events: Vec<Input> }
+
+fn damaged() -> Problem { Problem { message: "Damaged replay" } }
+
+fn notes_dictionary() -> std.compress.zstd.Dict { std.compress.zstd.Dict.raw_content(std.bytes.of_str(NOTES_MODEL)) }
+
+fn Look.saved(look: Look) -> str {
+    // Sensitivity and FOV belong to the rules.
+    let parts: Vec<str> = []
+    for field in look.fields() { if field.0 != "sensitivity" && field.0 != "fov" { parts.push("${std.json.encode(field.0)}:${field.1}") } }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// How the run looked when it was played. Older runs may lack newer settings.
+fn Meta.look(m: Meta) -> Look fails { Problem } {
+    let look = Look.defaults()
+    look.read(std.json.Value.parse(m.look) ?? std.json.Value.Null, false)?
+    look.sensitivity = m.rules.sensitivity
+    look.fov = m.rules.fov
+    look
+}
+
+fn write_replay(m: Meta, events: [Input]) -> std.bytes.Bytes {
+    let r = m.rules
+    let notes = Notes { kind: m.kind.clone(), look: m.look.clone(), summary: m.summary.clone(), played: m.played.clone(), acceleration: r.acceleration, distance: r.distance, elevation: r.elevation }
+    let packed = std.compress.zstd.compress_with_dict_options(std.bytes.of_str(std.json.encode(notes)), notes_dictionary(), .{ checksum: false })
+    let inputs = pack_inputs(events)
+    let file = std.bytes.Bytes.with_capacity(HEAD_BYTES + packed.len() + inputs.len() + SEAL_BYTES)
+    file.push_str("AAT")
+    file.push_byte(FORMAT)
+    file.push_bytes(id_bytes(r.scene().id()))
+    file.push_u64_le(r.seed)
+    file.push_u64_le(r.sensitivity.to_bits())
+    file.push_u64_le(r.fov.to_bits())
+    file.push_u32_le(m.summary.elapsed_ms.to_u32())
+    file.push_u32_le(events.len().to_u32())
+    file.push_byte((if m.complete { 1u8 } else { 0 }) + (if m.kind == "player" { 2 } else { 0 }))
+    file.push_u64_le(m.summary.score_pct.to_bits())
+    file.push_u32_le(packed.len().to_u32())
+    file.push_bytes(packed)
+    file.push_bytes(inputs.view_of())
+    file.push_bytes(std.crypto.sha256(file.view_of())[0..SEAL_BYTES])
+    file
+}
+
+/// The start of a replay, before anything is unpacked.
+struct Head { scene: str, seed: u64, sensitivity: f64, fov: f64, elapsed: u64, events: u64, complete: bool, notes: u64 }
+
+fn read_head(raw: [u8]) -> Head fails { Problem } {
+    if raw.len() < HEAD_BYTES || raw[0] != 'A' || raw[1] != 'A' || raw[2] != 'T' { fail damaged() }
+    if raw[3] != FORMAT { fail Problem { message: "This replay is from a newer version of BreezyAim" } }
+    Head { scene: hex(raw[4..14]), seed: std.bytes.load_u64_le(raw, 14), sensitivity: std.f64.from_bits(std.bytes.load_u64_le(raw, 22)),
+        fov: std.f64.from_bits(std.bytes.load_u64_le(raw, 30)), elapsed: std.bytes.load_u32_le(raw, 38).to_u64(), events: std.bytes.load_u32_le(raw, 42).to_u64(),
+        complete: raw[46] & 1 != 0, notes: std.bytes.load_u32_le(raw, 55).to_u64() }
+}
+
+/// The rules of a run on `s`. `check` them before any simulation.
+fn Head.rules(h: Head, s: Scene) -> Rules {
+    Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: h.scene.clone(), seed: h.seed, rate: s.rate, size: s.size,
+        duration: s.duration, sensitivity: h.sensitivity, fov: h.fov }
+}
+
+/// Without the inputs, from at least the first `HEAD_BYTES` and the notes.
+fn read_notes(run: str, raw: [u8], h: Head, s: Scene) -> Meta fails { Problem } {
+    if h.notes > MOST_NOTES || HEAD_BYTES + h.notes > raw.len() { fail damaged() }
+    let text = std.compress.zstd.decompress_with_dict(raw[HEAD_BYTES..HEAD_BYTES + h.notes], notes_dictionary(), MOST_NOTES) ?? { fail damaged() }
+    let notes = std.json.decode_bytes<Notes>(text) ?? { fail damaged() }
+    if notes.summary.elapsed_ms != h.elapsed || notes.summary.events != h.events { fail damaged() }
+    let rules = h.rules(s)
+    rules.acceleration = notes.acceleration
+    rules.distance = notes.distance
+    rules.elevation = notes.elevation
+    Meta { run: run.clone(), rules: rules, look: notes.look.clone(), summary: notes.summary.clone(), kind: notes.kind.clone(), complete: h.complete, played: notes.played.clone() }
+}
+
+/// Rules from a file, once they are safe to simulate and end when play did.
+fn Rules.played(r: Rules, elapsed: u64) -> Rules fails { Problem } {
+    if r.version < 1 || r.version > VERSION { fail Problem { message: "Unsupported simulation version" } }
+    try { r.check()? } catch { Problem { .. } => { fail damaged() } }
+    if elapsed > r.duration { fail damaged() }
+    let out = r.clone()
+    out.duration = elapsed
+    // The target still moves as in the full run, so its moves come up when they did.
+    out.whole = .Some(r.whole ?? r.duration)
+    out
+}
+
+fn open_replay(run: str, raw: [u8], h: Head, s: Scene) -> Saved fails { Problem } {
+    let end = raw.len().saturating_sub(SEAL_BYTES)
+    let start = HEAD_BYTES + h.notes
+    if start > end || std.crypto.sha256(raw[..end])[0..SEAL_BYTES] != raw[end..] { fail damaged() }
+    let meta = read_notes(run, raw, h, s)?
+    let rules = meta.rules.played(h.elapsed)?
+    let events = unpack_inputs(raw[start..end], h.events) ?? { fail damaged() }
+    Saved { meta: meta, rules: rules, events: events }
+}
+
+/// Before `FORMAT`, a replay was a line of JSON with the whole scenario in it, then the inputs and some more in zstd.
+fn is_old(raw: [u8]) -> bool { !raw.is_empty() && raw[0] == '{' }
+
+@derive(std.Json, Copy)
+struct OldExtra { bytes: u64 }
+
+@derive(std.Json)
+struct OldMeta {
+    /// Rules and the look at the time, in one object.
+    @std.Json(raw: true) config: str,
+    summary: Summary, kind: str, input_hash: str = "", complete: bool
+    /// When pictures were shown, at the end of the file. Nothing uses them any more.
+    pictures: Option<OldExtra> = .None
+}
+
+fn OldMeta.now(m: OldMeta, run: str) -> Meta fails { Problem } {
+    let rules = std.json.decode<Rules>(m.config) ?? { fail damaged() }
+    let look = Look.defaults()
+    look.read(std.json.Value.parse(m.config) ?? std.json.Value.Null, false)?
+    Meta { run: run.clone(), rules: rules, look: look.saved(), summary: m.summary.clone(), kind: m.kind.clone(), complete: m.complete }
+}
+
+fn open_old(run: str, raw: [u8]) -> Saved fails { Problem } {
+    let (saved, checksum) = unpack_old(run, raw)?
+    if hex(std.crypto.sha256(event_bytes(saved.events))) != checksum { fail Problem { message: "Input checksum mismatch" } }
+    saved
+}
+
+/// Without looking at the checksum of its inputs, which comes with it.
+fn unpack_old(run: str, raw: [u8]) -> (Saved, str) fails { Problem } {
+    let end = std.bytes.find_byte(raw, 0, raw.len(), '\n')
+    if end == raw.len() { fail damaged() }
+    let old = std.json.decode_bytes<OldMeta>(raw[0..end]) ?? { fail damaged() }
+    if old.summary.events > MAX_EVENTS { fail Problem { message: "Invalid event count" } }
+    let size = old.summary.events * EVENT_BYTES
+    let extra = if old.pictures is .Some(x) { x.bytes } else { 0 }
+    if extra >= raw.len() - end - 1 { fail damaged() }
+    let packed = std.compress.zstd.decompress(raw[end + 1..raw.len() - extra], size) ?? { fail damaged() }
+    if packed.len() != size { fail damaged() }
+    let events = unpack_events(packed)
+    let meta = old.now(run)?
+    let rules = meta.rules.played(meta.summary.elapsed_ms)?
+    (Saved { meta: meta, rules: rules, events: events }, old.input_hash.clone())
+}

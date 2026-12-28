@@ -1,0 +1,25 @@
+/// The adjustable wall for clicking and switching scenarios.
+namespace aim
+
+const MAX_HITS: u64 = 100
+
+@derive(std.Json, Eq, Copy)
+struct Wall {
+    targets: u64 = 3
+    hits: u64 = 1
+    switching: bool = false
+    wobble: bool = false
+}
+
+/// Bake the choices into ordinary rules so live play, previews and replays use the same gun and seeded movement.
+fn Wall.apply(w: Wall, mut s: Scenario) {
+    s.targets = .Some(Group { count: w.targets, ..(s.targets ?? Group {}) })
+    s.health = .Some(whole(w.hits))
+    s.weapon = .Some(Weapon { fires: if w.switching { "auto" } else { "click" }, damage: 1.0, rate: 20.0 })
+    if w.wobble {
+        for way in ["sideways", "vertical"] {
+            s.pattern.push(Track { way: way.clone(), limit: 12.0, moves: [
+                Move { name: "wobble", speed: span(24.0, 40.0), seconds: span(0.25, 0.55), accel: 240.0, turn: 1.0 }] })
+        }
+    }
+}

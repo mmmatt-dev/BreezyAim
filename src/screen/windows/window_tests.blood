@@ -1,0 +1,30 @@
+namespace screen.windows
+
+test "text goes to UTF-16 and back" {
+    for text in ["", "Aim", "Größe ❰ 狙", "\u{1f3af} target"] { assert narrow(wide(text)) == text }
+    assert wide("A") == [65u16, 0] && narrow([65u16, 0, 66]) == "A" && narrow([0xd83cu16, 65]) == "?A"
+}
+
+test "structures have the sizes that Windows expects" {
+    assert std.mem.size_of<Class>() == 80 && std.mem.size_of<Raw>() == 48 && std.mem.size_of<Message>() == 48 && std.mem.size_of<Device>() == 16
+    assert std.mem.size_of<Placement>() == 44 && std.mem.size_of<Limits>() == 40
+}
+
+test "keys have the names that the game knows" {
+    assert symbol('A', 0x1e, 'A') == 'a' && symbol(0x31, 2, '1') == '1' && symbol(0x0d, 0x1c, 13) == 0xff0d && symbol(0x0d, 0x11c, 13) == 0xff8d
+    assert symbol(0x1b, 1, 27) == 0xff1b && symbol(0x70, 0x3b, 0) == 0xffbe && symbol(0x60, 0x52, 0) == 0xffb0
+    // Two keys without a name are still two keys.
+    assert symbol(0xe9, 0x15, 0) != symbol(0xea, 0x16, 0)
+}
+
+test "messages carry signed places" {
+    let p = pair(0xfffe0003)
+    assert p.x == 3 && p.y == -2 && signed(0xffffffff) == -1
+}
+
+test "tearing is used where the driver has it, and otherwise the newest whole frame" {
+    assert pick_modes([screen.linux.FIFO, screen.linux.MAILBOX, screen.linux.IMMEDIATE]) == (screen.linux.MAILBOX, screen.linux.IMMEDIATE)
+    assert pick_modes([screen.linux.FIFO, screen.linux.MAILBOX]) == (screen.linux.MAILBOX, screen.linux.MAILBOX)
+    assert pick_modes([screen.linux.FIFO, screen.linux.IMMEDIATE]) == (screen.linux.IMMEDIATE, screen.linux.IMMEDIATE)
+    assert pick_modes([screen.linux.FIFO]) == (screen.linux.FIFO, screen.linux.FIFO)
+}

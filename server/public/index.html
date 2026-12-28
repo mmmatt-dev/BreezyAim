@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>BreezyAim, the aim trainer with full replays</title>
+<meta name="description" content="A mouse tracking trainer that saves every run as a full replay in about 9 KB, and uses next to nothing on your PC when idle. For Windows, Mac, Linux and your browser.">
+<meta property="og:title" content="BreezyAim">
+<meta property="og:description" content="A mouse tracking trainer with full replays of every run, that stays light on your PC.">
+<meta property="og:image" content="https://breezyaim.mmmattaus.workers.dev/img/browser.webp">
+<link rel="icon" href="/img/icon.png">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/home.css">
+<header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards">Leaderboards</a><a href="/download">Download</a><a href="/play/">Play in browser</a></nav></header>
+<main>
+<section id="hero">
+<canvas id="arena" aria-hidden="true"></canvas>
+<div class="pitch">
+<img src="/img/title.svg" width="420" height="96" alt="BreezyAim">
+<h1>Every run, replayed perfectly</h1>
+<p>BreezyAim is a mouse tracking trainer that saves every run as a full replay, and barely touches your PC while it waits.</p>
+<p class="actions"><a class="button big" href="/play/">Try in browser</a><a class="button big plain" href="/download">Download the game</a></p>
+</div>
+<div id="stage">
+<div id="panel" role="group" aria-label="Replay controls">
+<p>Ten seconds of a real Snapglide run, redrawn from its replay.</p>
+<input id="seek" type="range" min="0" max="9999" value="0" aria-label="Position in the replay">
+<p class="actions"><button id="play">Pause</button><button id="slow" class="plain" aria-label="Playback speed">1×</button><span class="key"><span class="on">On target</span><span class="off">Off target</span></span></p>
+</div>
+</div>
+</section>
+
+<nav class="points" aria-label="What makes BreezyAim special">
+<a href="#replays"><strong>Full replays</strong> Watch any run again at any frame rate.</a>
+<a href="#breezy"><strong>Breezy on your PC</strong> Next to no CPU or GPU use when idle.</a>
+<a href="#scenarios"><strong>Breezy Scenarios</strong> Each one trains a technique.</a>
+<a href="#tuning"><strong>Adjustable</strong> Set the exact difficulty of anything.</a>
+<a href="#seeds"><strong>Seeded runs</strong> Play the same path again.</a>
+<a href="#agents"><strong>Agent coaching</strong> Let your AI agent review your runs.</a>
+</nav>
+
+<section class="band dark" id="replays">
+<div class="words">
+<h2>Better than a video</h2>
+<p>A video keeps pictures. BreezyAim keeps your inputs, with mouse movement at 1000 Hz, and plays the whole run again from those. Every turn, hit and miss comes out exactly as it happened.</p>
+<p>So a replay isn’t stuck at the frame rate it was recorded at. Watch it at 240 FPS or more, slow it to 0.1× without it turning choppy, and zoom in without blur.</p>
+</div>
+<img class="shot" src="/img/replay-graph.webp" width="1280" height="720" loading="lazy" alt="A replay paused at 20 seconds, with a graph of the run and its best and weakest moments">
+<div class="facts">
+<div><h3>Jump to any moment</h3><p>The game works through a whole minute in about 9 ms. Click the graph and you’re at your worst moment.</p></div>
+<div><h3>Watch other players</h3><p>Open the replay behind any score on the <a href="/leaderboards">leaderboards</a> and see how they did it.</p></div>
+<div><h3>Share your own</h3><p><strong>Share replay</strong> saves a run as one small <code>.breezy</code> file. A friend with the desktop game installed can double-click it to watch.</p></div>
+</div>
+</section>
+
+<section class="band green" id="breezy">
+<div class="words">
+<h2>Why it’s called Breezy</h2>
+<p>It’s a breeze for your PC. Leave it open while you queue for another game, and it draws nothing until something changes. When you train, it goes flat out.</p>
+</div>
+<dl class="figures">
+<div><dd>0.005%</dd><dt>of one CPU core when idle</dt></div>
+<div><dd>0%</dd><dt>GPU use when idle</dt></div>
+<div><dd>35 MB</dd><dt>of RAM when idle</dt></div>
+<div><dd>40,000</dd><dt>FPS while training</dt></div>
+</dl>
+</section>
+
+<section class="band dark" id="benchmarks">
+<div class="wide"><h2>Benchmarks</h2></div>
+<figure>
+<h3>A one-minute replay is over 1,000 times smaller than 1080p video</h3>
+<dl class="bars">
+<div class=ours><dt>BreezyAim replay</dt><dd><i style="--share:0.0006"></i><span>8.9 KB</span></dd></div>
+<div><dt>Video, 720p at 30 FPS</dt><dd><i style="--share:0.2182"></i><span>3.0 MB</span></dd></div>
+<div><dt>Video, 1080p at 60 FPS</dt><dd><i style="--share:0.7461"></i><span>10.3 MB</span></dd></div>
+<div><dt>Video, 1080p at 60 FPS, higher quality</dt><dd><i style="--share:1.0000"></i><span>13.9 MB</span></dd></div>
+</dl>
+<figcaption>The same Snapglide run, saved both ways. Videos are H.264 without sound (x264 medium, CRF 28, 23 and 18).</figcaption>
+</figure>
+<figure>
+<h3>Frames are ready long before your monitor needs them</h3>
+<dl class="bars">
+<div class=ours><dt>BreezyAim has 99% of them ready within</dt><dd><i style="--share:0.0086"></i><span>0.06 ms</span></dd></div>
+<div><dt>A 360 Hz monitor needs one every</dt><dd><i style="--share:0.4006"></i><span>2.8 ms</span></dd></div>
+<div><dt>A 240 Hz monitor needs one every</dt><dd><i style="--share:0.6009"></i><span>4.2 ms</span></dd></div>
+<div><dt>A 144 Hz monitor needs one every</dt><dd><i style="--share:1.0000"></i><span>6.9 ms</span></dd></div>
+</dl>
+<figcaption>Time for each frame while training, with no FPS limit.</figcaption>
+</figure>
+<figure>
+<h3>Your mouse reaches the screen in under one refresh</h3>
+<div class="pairs">
+<dl class="bars">
+<div class=ours><dt>60 Hz</dt><dd><i style="--share:1.0000"></i><span>9.9 ms</span></dd></div>
+<div class=ours><dt>144 Hz</dt><dd><i style="--share:0.4444"></i><span>4.4 ms</span></dd></div>
+<div class=ours><dt>240 Hz</dt><dd><i style="--share:0.2929"></i><span>2.9 ms</span></dd></div>
+<div class=ours><dt>360 Hz</dt><dd><i style="--share:0.2121"></i><span>2.1 ms</span></dd></div>
+</dl>
+</div>
+<figcaption>Typical time from a mouse movement until the desktop shows it, by refresh rate. Leaves out the mouse and the monitor themselves.</figcaption>
+</figure>
+<figure>
+<h3>Idle means idle</h3>
+<dl class="bars">
+<div><dt>One CPU core</dt><dd><i style="--share:1.0000"></i><span>100%</span></dd></div>
+<div class=ours><dt>BreezyAim’s scenario list</dt><dd><i style="--share:0.0002"></i><span>0.005%</span></dd></div>
+</dl>
+<figcaption>CPU time used with the scenario list open and nothing moving. It uses 0% of the GPU too.</figcaption>
+</figure>
+<figure>
+<h3>About 50 MB of RAM, even while training</h3>
+<dl class="bars">
+<div class=ours><dt>Scenario list</dt><dd><i style="--share:0.7000"></i><span>35 MB</span></dd></div>
+<div class=ours><dt>Paused</dt><dd><i style="--share:0.7800"></i><span>39 MB</span></dd></div>
+<div class=ours><dt>Training</dt><dd><i style="--share:1.0000"></i><span>50 MB</span></dd></div>
+</dl>
+<figcaption>All the memory the game has in use, including libraries it shares with other programs. That’s about 0.3% of a PC with 16 GB. Sound adds about 5 MB, and the first start after an update about 15 MB.</figcaption>
+</figure>
+<p class="note">Measured in December 2026 with BreezyAim 0.2 on Linux, a Ryzen 7 5800X and an RTX 3080, in full screen at 1920 × 1080 on a virtual monitor. Your PC will differ. Run the game’s own <strong>Benchmark</strong> to see.</p>
+</section>
+
+<section class="band pink" id="scenarios">
+<div class="words">
+<h2>Breezy Scenarios</h2>
+<p>We design our own scenarios around one technique at a time. Each comes in Novice, Easy, Normal and Hard, with a lesson that shows you what to do in slow motion.</p>
+<p class="soon"><strong>Coming later: the Breezy Benchmark.</strong> A full set of scenarios to measure your aim and see how it improves.</p>
+</div>
+<div class="drills">
+<div><h3>Snapglide</h3><p>Snap back onto the ball after it turns, then glide with it.</p></div>
+<div><h3>Swiftglide</h3><p>Stay with a fast ball as it speeds up and slows down.</p></div>
+<div><h3>Slowglide</h3><p>Follow a small, slow ball without a shake.</p></div>
+</div>
+</section>
+
+<section class="band plum" id="tuning">
+<div class="words">
+<h2>Make it exactly hard enough</h2>
+<p>Too fast? Try 87.5% speed. Still missing? Make the target 110% of its size. You can set the speed, size, distance and acceleration of any scenario, down to the decimals.</p>
+<p>Each setup keeps its own scores, so your original record stays as it was. You can also build scenarios of your own.</p>
+</div>
+<img class="shot" src="/img/browser.webp" width="1280" height="720" loading="lazy" alt="The scenario browser, with a list of scenarios, a history of scores, and controls for speed, target size, distance and acceleration">
+</section>
+
+<section class="band dark" id="seeds">
+<div class="words">
+<h2>Play the same run again</h2>
+<p>Every run has a seed that fixes the target’s path. Choose <strong>Same seed</strong> and you face exactly the same turns, as often as you need to get that one right.</p>
+</div>
+<svg id="paths" viewBox="0 0 700 210" role="img" aria-label="Two attempts at the same seed follow one identical target path, and a new seed gives a different one"></svg>
+</section>
+
+<section class="band pink" id="agents">
+<div class="words">
+<h2>Your agent can review every run</h2>
+<p>BreezyAim works with any AI agent that supports MCP. It can read your replays, measure your turns, find your worst moments and set up the next run.</p>
+<div class="chat">
+<p class="you">Where did I lose the target in my last run?</p>
+<p class="agent">Mostly right after it turned. You were on target 21% of the time in the first 150 ms after a turn, then 66% in the next 150 ms. You only went past it on 6% of turns. Slow it to 87.5% and repeat the same seed to practise catching those turns.</p>
+</div>
+<p class="note">An example conversation. The numbers come from the run in the picture.</p>
+</div>
+<img class="shot" src="/img/technique.webp" width="1280" height="720" loading="lazy" alt="The results of a Snapglide run, with over-aiming, under-aiming, smoothness and time on target after each turn compared with the last nine runs">
+</section>
+
+<section class="band dark connect">
+<div class="words">
+<h2>Connect your agent</h2>
+<p>Add the game to your agent’s MCP settings, with the path to wherever you keep it. Then ask about your latest run.</p>
+</div>
+<pre>{
+  "mcpServers": {
+    "breezyaim": {
+      "command": "/path/to/BreezyAim",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
+</section>
+
+<section class="band green last">
+<h2>Play your first run</h2>
+<p>Play in desktop Chrome or Edge, or install the app. It runs on Windows and Linux PCs with Intel or AMD processors, and on <span class="whole">M-series</span> Macs (M1 or later, not Intel).</p>
+<p class="actions"><a class="button big ink" href="/play/">Try in browser</a><a class="button big ink" href="/download">Download the game</a></p>
+</section>
+</main>
+<script type="module" src="/home.js"></script>
+</html>

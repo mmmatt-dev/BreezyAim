@@ -1,0 +1,85 @@
+/// Replay-only feedback for continuous tracking through horizontal reversals.
+namespace aim
+
+@derive(std.Json)
+struct Transitions {
+    score: f64, measured: u64, recovered: u64, matched: u64
+    reacquisition_ms: Option<f64>, time_to_smooth_ms: Option<f64>, smoothness_ms: Option<f64>
+    wrong_turns: u64, early_pct: Option<f64>, middle_pct: Option<f64>, late_pct: Option<f64>
+}
+
+/// The crosshair must be on the ball and moving with it, within 40% of its velocity.
+fn Paths.matching(p: Paths, i: u64) -> bool {
+    if !p.on(i) { return false }
+    let x = speed_at(p.led[0], i)
+    let y = speed_at(p.led[1], i)
+    let pace = std.f64.hypot(x, y)
+    pace >= 2.0 && std.f64.hypot(speed_at(p.broad[0], i) - x, speed_at(p.broad[1], i) - y) <= 0.4 * pace
+}
+
+/// Count a possible prediction only when the player was following, then turned
+/// against a continuing sweep for 50 ms and lost contact.
+fn Paths.wrong_turns(p: Paths) -> u64 {
+    let count: u64 = 0
+    let since: u64 = 0
+    let following = false
+    for i in 1..p.samples.len() {
+        let x = speed_at(p.target[0], i)
+        let v = speed_at(p.fine[0], i)
+        if std.f64.abs(x) < 4.0 || std.f64.abs(v) < 3.0 || x * v >= 0.0 {
+            since = i + 1
+            if p.on(i) && x * v > 0.0 { following = true }
+            if !p.on(i) || std.f64.abs(x) < 4.0 { following = false }
+        } else if following && i + 1 - since >= 50 && !p.on(i) {
+            count += 1
+            following = false
+        }
+    }
+    count
+}
+
+fn Paths.transitions(p: Paths, land: Moves) -> Option<Transitions> {
+    let report = analyse_turns("", p.samples)
+    if report.measured_turns < FEWEST_MOVES { return .None }
+    let turns = horizontal_reversals(p.samples)
+    let recovered: u64 = 0
+    let matched: u64 = 0
+    let back: u64 = 0
+    let delay: u64 = 0
+    let held: u64 = 0
+    let credit: f64 = 0.0
+    for k in 0..turns.len() {
+        let at = turns[k].0
+        if !isolated_turn(turns, k, p.samples.len()) { continue }
+        let next = if k + 1 == turns.len() { p.samples.len() } else { turns[k + 1].0 }
+        // Ignore contact carried through the turn until the first loss within 150 ms.
+        let start = at
+        while start < at + 150 && p.on(start) { start += 1 }
+        if start == at + 150 { start = at }
+        let found = false
+        let streak: u64 = 0
+        let began: u64 = 0
+        for i in start..next {
+            if !found && p.on(i) { back += i - at; recovered += 1; found = true }
+            if p.matching(i) { streak += 1 } else {
+                if streak >= 60 { break }
+                streak = 0
+            }
+            if streak == 60 { began = i + 1 - 60 - at; delay += began; matched += 1 }
+        }
+        if streak >= 60 {
+            held += streak
+            // Reward the first 250 ms of smooth contact within 550 ms of the turn.
+            credit += std.num.min(streak, std.num.min(250u64, 550u64.saturating_sub(began))).to_f64() / 250.0
+        }
+    }
+    let n = report.measured_turns.to_f64()
+    let wrong = p.wrong_turns()
+    let quality = 1.0 - 0.006 * (land.over_pct ?? 0.0) - 0.002 * (land.under_pct ?? 0.0)
+    let score = std.f64.max(0.0, 100.0 * credit / n * quality - 20.0 * wrong.to_f64() / n)
+    .Some(Transitions { score: round_to(score, 1), measured: report.measured_turns, recovered: recovered, matched: matched,
+        reacquisition_ms: if recovered > 0 { .Some(round_to(back.to_f64() / recovered.to_f64(), 0)) } else { .None },
+        time_to_smooth_ms: if matched > 0 { .Some(round_to(delay.to_f64() / matched.to_f64(), 0)) } else { .None },
+        smoothness_ms: if matched > 0 { .Some(round_to(held.to_f64() / matched.to_f64(), 0)) } else { .None },
+        wrong_turns: wrong, early_pct: report.on_target_pct[1].pct, middle_pct: report.on_target_pct[2].pct, late_pct: report.on_target_pct[3].pct })
+}

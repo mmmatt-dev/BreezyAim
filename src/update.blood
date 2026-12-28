@@ -1,0 +1,264 @@
+/// Updating the game with one click. The server only passes files on: what it says is the newest version has to be signed with
+/// a key that isn't kept there, and that names the file's hash. So whoever takes over the server still can't change the game.
+///
+/// Only Windows has this so far, because the game is one file there that players download.
+namespace aim
+
+/// This version. `package.blood` has it too, for the file's properties.
+const RELEASE: str = "0.2.1"
+/// The public half of the key that signs updates: X and Y on P-256. `tools/release.py` keeps the other half.
+const UPDATE_KEY: str = "a27389004c727eff1eab37059dd023f1dd57c7031602ee7a5c4b37cdf4841418fc727ab2c0bed39f2eebc407b88f7bff76f105f1f777c4ecc59c8b6d314cd8ed"
+const UPDATE_SYSTEM: str = "windows-x64"
+/// Far more than the game needs.
+const MOST_UPDATE: u64 = 268435456
+
+struct Update { version: str, file: str, size: u64, sha256: str }
+
+fn can_update() -> bool { std.os.target() is .Windows }
+
+/// The three numbers in "1.20.3". `None` for anything else.
+fn version_numbers(text: str) -> Option<[u64; 3]> {
+    let parts = text.split(".")
+    if parts.len() != 3 { return .None }
+    let out: [u64; 3] = [0; 3]
+    for i in 0..3u64 {
+        if parts[i].is_empty() || parts[i].len() > 5 { return .None }
+        for k in 0..parts[i].len() { let c = parts[i].byte(k); if c < '0' || c > '9' { return .None } }
+        out[i] = std.num.parse_u64(parts[i]) ?? { return .None }
+    }
+    .Some(out)
+}
+
+fn newer(version: str, than: str) -> bool {
+    let .Some(a) = version_numbers(version) else { return false }
+    let .Some(b) = version_numbers(than) else { return false }
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+fn hex_digit(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+fn from_hex(text: str) -> Vec<u8> {
+    if text.len() % 2 != 0 || !all_hex(text) { return [] }
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 { out.push(hex_digit(text.byte(2 * i)) * 16 + hex_digit(text.byte(2 * i + 1))) }
+    out
+}
+
+/// What the server says is newest: `payload` is JSON of its own, kept as text because that is what was signed.
+fn read_update(raw: [u8], key: str) -> Update needs { updater.System } fails { Problem } {
+    let bad = Problem { message: "The update is not signed by BreezyAim, so it was not used" }
+    let said = std.json.Value.parse_bytes(raw) ?? { fail bad }
+    let .Some(payload) = text_arg(said, "payload") else { fail bad }
+    let signature = from_hex(text_arg(said, "signature") ?? "")
+    if !updater.signed(std.bytes.of_str(payload), signature, from_hex(key)) { fail bad }
+    read_payload(payload)?
+}
+
+fn read_payload(text: str) -> Update fails { Problem } {
+    let bad = Problem { message: "This version can't read the update. Download the game again" }
+    let said = std.json.Value.parse(text) ?? { fail bad }
+    let u = Update { version: text_arg(said, "version") ?? "", file: text_arg(said, "file") ?? "", size: whole_arg(said, "size") ?? 0, sha256: text_arg(said, "sha256") ?? "" }
+    // Signing says who made it. A build for another system is still the wrong one.
+    if text_arg(said, "system") != .Some(UPDATE_SYSTEM.clone()) || version_numbers(u.version).is_none() || u.file != "BreezyAim-${u.version}.exe" { fail bad }
+    if u.size == 0 || u.size > MOST_UPDATE || u.sha256.len() != 64 || !all_hex(u.sha256) { fail bad }
+    u
+}
+
+/// A newer version than this one, if there is one.
+fn Online.find_update(o: Online) -> Option<Update> needs { std.sys.Fs, std.sys.Process, std.sys.Random, updater.System } fails { Problem, std.sys.IoError } {
+    let u = read_update(o.send("GET", "/releases/windows.json", .None)?, UPDATE_KEY)?
+    if newer(u.version, RELEASE) { .Some(u) } else { .None }
+}
+
+/// The game's file, and where the new and the old one go beside it.
+struct Places { game: str, fresh: str, old: str }
+
+fn places(game: str) -> Places {
+    let stem = if std.text.lower(game).ends_with(".exe") { game[..game.len() - 4].clone() } else { game.clone() }
+    Places { game: game.clone(), fresh: "$stem.new.exe", old: "$stem.old.exe" }
+}
+
+fn own_places() -> Places needs { std.sys.Process } fails { Problem } {
+    places(std.sys.Process.self_path() ?? { fail Problem { message: "Can't find the game's own file" } })
+}
+
+/// Download, check and try the new version, then put it in this one's place. Until the last step nothing has changed, and if that
+/// fails this version goes back. Windows lets a running program be renamed, though not replaced.
+fn Online.install(o: Online, u: Update, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, updater.System } fails { Problem } {
+    let at = own_places()?
+    defer { let _ = (try std.sys.Fs.remove(at.fresh)).ok() }
+    o.fetch_update(u, at.fresh)?
+    let raw = std.sys.Fs.read(at.fresh) ?? { fail Problem { message: "Could not read the update" } }
+    let .Some(digest) = updater.sha256(raw) else { fail Problem { message: "Could not check the update" } }
+    if raw.len() != u.size || hex(digest) != u.sha256 { fail Problem { message: "The update arrived damaged. Try again" } }
+    // A virus scanner or a missing part of Windows can keep it from starting. Better to learn that now.
+    let cmd = std.sys.command(at.fresh)
+    std.sys.arg(mut cmd, "version")
+    cmd.timeout_ns = 30000000000
+    let said = std.sys.run_bytes(cmd, 1024) catch { std.sys.IoError { .. } => { fail Problem { message: "The new version doesn't start on this PC, so you still have ${RELEASE}" } } }
+    if !(said.status is .Code(0)) || std.text.from_utf8_lossy(said.stdout).trim() != u.version {
+        fail Problem { message: "The new version doesn't start on this PC, so you still have ${RELEASE}" }
+    }
+    if stop.load(.Acquire) { fail Problem { message: "Update cancelled" } }
+    let blocked = "Windows won't let the game change its own file. Move it to another folder, such as Downloads, and try again"
+    // One from an earlier update. It can be missing.
+    let _ = (try std.sys.Fs.remove(at.old)).ok()
+    std.sys.Fs.rename(at.game, at.old) catch { std.sys.IoError { .. } => { fail Problem { message: blocked } } }
+    std.sys.Fs.rename(at.fresh, at.game) catch { std.sys.IoError { .. } => {
+        let back = try std.sys.Fs.rename(at.old, at.game)
+        fail Problem { message: if back.is_ok() { blocked } else { "The update failed. Rename ${at.old} to ${at.game}" } }
+    } }
+}
+
+fn Online.fetch_update(o: Online, u: Update, to: str) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("curl")
+    // Give up when hardly anything has come for 20 seconds.
+    for word in ["-q", "--silent", "--show-error", "--fail", "--proto", if is_local(o.server) { "=http" } else { "=https" }, "--connect-timeout", "10", "--speed-limit", "1000",
+        "--speed-time", "20", "--max-time", "900", "--max-filesize", "${u.size}", "--output", to.clone(), "${o.server}/releases/${u.file}"] { std.sys.arg(mut cmd, word) }
+    let out = std.sys.run_bytes(cmd, 0) catch { std.sys.IoError { .. } => { fail Problem { message: "Updates need curl, which comes with Windows 10 and later" } } }
+    if out.status is .Code(0) { return }
+    // 23 is a file that can't be written.
+    if out.status is .Code(23) { fail Problem { message: "The game can't write to its own folder. Move it to another one, such as Downloads, and try again" } }
+    fail Problem { message: "Could not download the update. ${std.text.from_utf8_lossy(out.stderr).trim()}" }
+}
+
+/// Start the game again, now the new version. It doesn't belong to this one, which is about to end.
+fn start_again() needs { std.sys.Process } fails { Problem } {
+    let at = own_places()?
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true }
+    let failed = Problem { message: "Updated, but the game couldn't start again. Open it yourself" }
+    let child = std.sys.spawn_io(std.sys.command(at.game), how) catch { std.sys.IoError { .. } => { fail failed } }
+    match std.sys.IoChild.detach(move child) {
+        .Ok { .. } => {}
+        .Err { error } => { let std.sys.IoDetachError { child: kept, .. } = move error; std.sys.IoChild.abort(move kept) }
+    }
+}
+
+/// The version before is only for when this one doesn't open. Once the player has used the window it can go.
+fn forget_old() needs { std.sys.Fs, std.sys.Process } {
+    if !can_update() { return }
+    let .Some(at) = (try own_places()).ok() else { return }
+    if !((try std.sys.Fs.exists(at.old)).ok() ?? false) { return }
+    keep_registered(at.game)
+    let _ = (try std.sys.Fs.remove(at.old)).ok()
+}
+
+/// An update replaces the game but not what its installer told Windows, so let `.breezy` replays open in it too. The same as in
+/// `tools/windows/setup.iss`. A copy that was never installed stays out of the registry.
+fn keep_registered(game: str) needs { std.sys.Fs, std.sys.Process } {
+    let end = std.text.rfind(game, "\\") ?? { return }
+    if !((try std.sys.Fs.exists("${game[..end]}\\unins000.exe")).ok() ?? false) { return }
+    for entry in replay_type(game) {
+        let cmd = std.sys.command("reg.exe")
+        for word in ["add", "HKCU\\Software\\Classes\\${entry.0}", "/ve", "/d", entry.1.clone(), "/f"] { std.sys.arg(mut cmd, word) }
+        let _ = (try std.sys.run_bytes(cmd, 0)).ok()
+    }
+}
+
+/// Keys and their values.
+fn replay_type(game: str) -> [(str, str); 4] {
+    [(".breezy", "BreezyAim.Replay"), ("BreezyAim.Replay", "BreezyAim replay"), ("BreezyAim.Replay\\DefaultIcon", "$game,0")
+        ("BreezyAim.Replay\\shell\\open\\command", "\"$game\" open \"%1\"")]
+}
+
+/// `aim update`.
+fn Online.update(o: Online, check: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, updater.System } fails { Problem, std.sys.IoError } {
+    if !can_update() { fail Problem { message: "The game can only update itself on Windows so far. This is version $RELEASE" } }
+    let .Some(u) = o.find_update()? else { return "{\"version\":\"$RELEASE\",\"newest\":\"$RELEASE\",\"updated\":false}" }
+    if !check { o.install(u, std.sync.Atomic.new(false))? }
+    "{\"version\":\"$RELEASE\",\"newest\":\"${u.version}\",\"updated\":${!check}}"
+}
+
+/// Look once as the game opens. No connection, or a server without updates, is nothing to bother the player with.
+fn BoardQueue.look_for_update(q: BoardQueue, server: Result<Online, Problem>) needs { std.sys.Fs, std.sys.Process, std.sys.Random, updater.System } {
+    let found: Option<Update> = if can_update() && server is .Ok(o) { (try o.find_update()).ok() ?? .None } else { .None }
+    let _ = q.updates.try_send(move found)
+}
+
+/// The worker's answer has come. True if there is something new to show.
+fn Shelf.hear_of_update(mut s: Shelf, q: BoardQueue) -> bool {
+    let .Ok(found) = q.updates.try_recv() else { return false }
+    s.looking = false
+    s.update = found.clone()
+    s.update.is_some()
+}
+
+/// Lines of at most `most` letters, broken between words.
+fn broken(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for word in text.split(" ") {
+        let last = out.len() - 1
+        if out[last].is_empty() { out[last] = word.clone() }
+        else if out[last].len() + 1 + word.len() <= most { out[last] = "${out[last]} $word" }
+        else { out.push(word.clone()) }
+    }
+    out
+}
+
+fn Game.update_page(mut g: Game, title: str, info: str, buttons: Vec<Button>, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_page()
+    g.canvas.heading(24.0, 24.0, "Update", 1.6, g.canvas.t.main)
+    g.canvas.label_in(288.0, 113.0, title, WHITE)
+    let y: f64 = 134.0
+    for line in broken(ascii(info), 76) { g.canvas.note_in(288.0, y, line, g.canvas.t.second); y += 12.0 }
+    g.canvas.buttons(buttons, hot, .None)
+    g.show()?
+}
+
+/// The player clicked Update. When it works, the session ends and `main` starts the new version.
+fn Game.update_game(mut g: Game) needs { Stage, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, updater.System } fails { Problem } {
+    let u = g.shelf.update.clone() ?? { return }
+    let title = "Updating to ${u.version}"
+    let info = "The game opens again when it's done. Press Esc to cancel."
+    g.update_page(title, info, [], .None)?
+    let done = std.sync.Atomic.new(false)
+    let stop = std.sync.Atomic.new(false)
+    let home = g.shelf.home.clone()
+    let problem = scope {
+        let server = try Online.open(home)
+        let work = fork {
+            let said = try {
+                let .Ok(o) = server else { fail Problem { message: "Check the server's address" } }
+                o.install(u, stop)?
+                ""
+            } catch { Problem { message } => message.clone() }
+            done.store(true, .Release)
+            said
+        }
+        let pumped = try g.pump_update(done, stop, title, info)
+        let said = std.tasks.Task.join_ok(move work)
+        if pumped is .Err(e) { fail Problem { message: e.message.clone() } }
+        said
+    }
+    if problem.is_empty() { g.updated = true; g.closed = true; return }
+    if g.closed || stop.load(.Acquire) { return }
+    g.show_failed_update(problem)?
+}
+
+fn Game.pump_update(mut g: Game, done: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>, title: str, info: str) needs { Stage, std.sys.Clock } fails { Problem } {
+    errdefer { stop.store(true, .Release) }
+    while !done.load(.Acquire) && !g.desk.is_empty() {
+        g.desk[0].pump(40)?
+        while g.poll() is .Some(e) {
+            if e is .Close { g.closed = true; stop.store(true, .Release); return }
+            if e is .Key { sym: ESCAPE, .. } { stop.store(true, .Release) }
+            if e is .Redraw | .Key { g.update_page(title, if stop.load(.Acquire) { "Cancelling..." } else { info }, [], .None)? }
+        }
+        if !g.shown { g.show()? }
+    }
+}
+
+fn Game.show_failed_update(mut g: Game, problem: str) needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let buttons: Vec<Button> = [Button { act: .Back, x: 221.0, y: 201.0, w: 134.0, label: "Back" }]
+    let hot = Act.None
+    loop {
+        g.update_page("Not updated", problem, buttons, hot)?
+        match g.wait()? {
+            .Close => { g.closed = true; return }
+            .Key { sym: ESCAPE | RETURN, .. } => { return }
+            .Button { button: 1, down: true, x, y, .. } => { if hit(buttons, page_place(g.canvas), x, y) == .Back { return } }
+            .Point { x, y } => { hot = hit(buttons, page_place(g.canvas), x, y) }
+            _ => {}
+        }
+    }
+}

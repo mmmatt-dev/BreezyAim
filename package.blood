@@ -1,0 +1,43 @@
+Package {
+    name: "aim"
+    version: "0.2.1"
+    entry: "aim.main"
+    src: "src"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["calloc", "free", "memcpy", "poll", "close", "pipe", "read", "write", "mmap", "munmap", "madvise", "malloc_trim", "signal", "setenv", "unsetenv", "getrusage", "socketpair", "aim_*",
+            // Linux. "@indirect" is a call to an address, as Vulkan gives for its extensions
+            "@indirect", "open", "ioctl", "dladdr", "vk*", "wl_*", "xkb_*", "snd_pcm_*",
+            // Windows. Both systems' names for C calls are above
+            "GetModuleHandleW", "LoadLibraryW", "GetLastError", "SetProcessDpiAwarenessContext", "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW",
+            "SetWindowLongPtrW", "GetWindowLongPtrW", "ShowWindow", "SetWindowPos", "SetWindowTextW", "GetClientRect", "ClientToScreen", "ScreenToClient", "GetWindowPlacement", "SetWindowPlacement",
+            "AdjustWindowRectEx", "MonitorFromWindow", "GetMonitorInfoW", "PeekMessageW", "GetMessageW", "DispatchMessageW", "PostMessageW", "MsgWaitForMultipleObjectsEx", "LoadCursorW", "LoadIconW",
+            "SetCursor", "SetCursorPos", "ClipCursor", "SetCapture", "ReleaseCapture", "RegisterRawInputDevices", "GetRawInputData", "GetKeyState", "GetKeyboardState", "MapVirtualKeyW", "ToUnicode",
+            "OpenClipboard", "CloseClipboard", "EmptyClipboard", "GetClipboardData", "SetClipboardData", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "DragAcceptFiles", "DragQueryFileW", "DragQueryPoint",
+            "DragFinish", "EnumDisplayDevicesW", "EnumDisplaySettingsW", "CreateThread", "GetCurrentThread", "SetThreadPriority", "WaitForSingleObject", "CloseHandle", "AcquireSRWLockExclusive",
+            "ReleaseSRWLockExclusive", "QueryPerformanceCounter", "QueryPerformanceFrequency", "CoInitializeEx", "CoCreateInstance", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo",
+            "GetSystemTimes", "GlobalMemoryStatusEx", "GetActiveProcessorCount", "RegGetValueW", "BCrypt*", "GetConsoleProcessList", "FreeConsole",
+            // macOS: C calls and classes
+            "objc_*", "class_*", "object_*", "sel_*", "dispatch_*", "CG*", "Audio*", "OSAtomicAdd64Barrier", "proc_pid_rusage", "mach_*", "host_statistics64", "sysctlbyname", "NS*", "CA*", "MTL*",
+            // macOS: methods
+            "new*", "alloc", "init*", "set*", "URLFromPasteboard:", "UTF8String", "absoluteString", "activateIgnoringOtherApps:", "addItem:", "arrayWithObject:",
+            "backingScaleFactor", "bounds", "buttonNumber", "center", "characters*", "clearContents", "colorAttachments", "commandBuffer", "commit",
+            "contentView", "contents", "convertRectToScreen:", "count", "data*", "date*", "displaySyncEnabled", "distantFuture", "dragging*", "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", "drawPrimitives:*", "endEncoding",
+            "error", "finishLaunching", "frame", "generalPasteboard", "getBytes:*", "hasPreciseScrollingDeltas", "height", "hide",
+            "is*", "keyCode", "localizedDescription", "localizedName", "locationInWindow", "mainMenu", "makeKeyAndOrderFront:", "modifierFlags", "next*",
+            "objectAtIndex:", "objectAtIndexedSubscript:", "orderFrontRegardless", "maximumFramesPerSecond", "path", "performKeyEquivalent:", "presentedTime", "presentDrawable:", "registerForDraggedTypes:",
+            "renderCommandEncoderWithDescriptor:", "replaceRegion:*", "scrollingDelta*", "postEvent:atStart:", "otherEventWithType:*", "sendEvent:", "sharedApplication", "status",
+            "screen", "screens", "stringForType:", "styleMask", "texture*", "timestamp", "toggleFullScreen:", "type", "unhide", "waitUntilCompleted", "width", "window",
+            // macOS: only in tests
+            "eventWithCGEvent:", "keyEventWithType:*", "pasteboardWithUniqueName", "releaseGlobally", "file*", "URLWithString:", "performClose:"]
+        linux: Link { libs: ["vulkan", "wayland-client", "xkbcommon", "asound"] }
+        // The calls into the graphics driver are looked up when first made, so that the game can say if there is none.
+        windows: Link {
+            libs: ["vulkan-1", "user32", "shell32", "ole32", "advapi32", "bcrypt", "delayimp"], lib_dirs: ["build/windows/lib"], c_sources: ["tools/windows/absent.c"]
+            ld_flags: ["-Wl,/DELAYLOAD:vulkan-1.dll"]
+        }
+        macos: Link { frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "AudioToolbox", "Foundation"] }
+    }
+    windows: Windows { icon: "assets/icon.ico", product: "BreezyAim", description: "BreezyAim" }
+    toolchain: "0.0.26"
+}

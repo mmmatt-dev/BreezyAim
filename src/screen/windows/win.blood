@@ -1,0 +1,145 @@
+/// The parts of Win32 this window uses. Signatures are copied from Microsoft's headers by hand, and nothing checks them.
+/// Text is UTF-16, and `wide` makes it.
+namespace screen.windows
+
+/// A window. Blood stops the program if one comes back null, so calls that can do that say `Option`.
+@derive(Copy) @repr(transparent) pub struct Hwnd { priv raw: u64 }
+
+@derive(Copy) @repr(C) pub struct Point { x: i32 = 0, y: i32 = 0 }
+@derive(Copy) @repr(C) pub struct Box { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+@derive(Copy) @repr(C) pub struct Message { window: u64 = 0, kind: u32 = 0, w: u64 = 0, l: i64 = 0, time: u32 = 0, at: Point = Point {}, unused: u32 = 0 }
+@repr(C) pub struct Class {
+    size: u32 = 80, style: u32 = 0, answer: std.ffi.CFn<fn(Hwnd, u32, u64, i64) -> i64>, class_extra: i32 = 0, window_extra: i32 = 0
+    program: u64, icon: u64 = 0, cursor: u64 = 0, brush: u64 = 0, menu: u64 = 0, name: u64, small_icon: u64 = 0
+}
+/// RAWINPUTDEVICE. Usage 2 of page 1 is a mouse.
+@derive(Copy) @repr(C) pub struct Device { page: u16 = 1, usage: u16 = 2, flags: u32, target: u64 }
+/// RAWINPUT for a mouse.
+@derive(Copy) @repr(C) pub struct Raw {
+    kind: u32 = 0, size: u32 = 0, device: u64 = 0, w: u64 = 0
+    flags: u16 = 0, unused: u16 = 0, buttons: u16 = 0, turn: i16 = 0, state: u32 = 0, dx: i32 = 0, dy: i32 = 0, extra: u32 = 0
+}
+/// WINDOWPLACEMENT.
+@derive(Copy) @repr(C) pub struct Placement { size: u32 = 44, flags: u32 = 0, show: u32 = 0, least: Point = Point {}, most: Point = Point {}, normal: Box = Box {} }
+/// MINMAXINFO.
+@derive(Copy) @repr(C) pub struct Limits { unused: Point = Point {}, full: Point = Point {}, place: Point = Point {}, least: Point = Point {}, most: Point = Point {} }
+
+pub extern service Win {
+    fn program(name: u64) -> u64 = "GetModuleHandleW"
+    fn load(@ptr name: [u16]) -> u64 = "LoadLibraryW"
+    fn error() -> u32 = "GetLastError"
+    fn set_dpi_awareness(kind: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn terminal(@ptr mut out: [u32], room: u32) -> u32 = "GetConsoleProcessList"
+    fn leave_terminal() -> i32 = "FreeConsole"
+    fn say(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+
+    fn new_class(c: Class) -> u16 = "RegisterClassExW"
+    fn new_window(extra: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: i64, menu: u64, program: u64, given: u64) -> Option<Hwnd> = "CreateWindowExW"
+    fn destroy(w: Hwnd) -> i32 = "DestroyWindow"
+    fn usual(w: Hwnd, kind: u32, a: u64, b: i64) -> i64 = "DefWindowProcW"
+    @c_symbol("aim_win_answer") fn on_message() -> std.ffi.CFn<fn(Hwnd, u32, u64, i64) -> i64>
+    fn set_extra(w: Hwnd, index: i32, v: u64) -> u64 = "SetWindowLongPtrW"
+    fn extra(w: Hwnd, index: i32) -> u64 = "GetWindowLongPtrW"
+    fn show(w: Hwnd, how: i32) -> i32 = "ShowWindow"
+    fn move_to(w: Hwnd, after: i64, x: i32, y: i32, wide: i32, high: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn set_title(w: Hwnd, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn inside(w: Hwnd, mut out: Box) -> i32 = "GetClientRect"
+    fn to_screen(w: Hwnd, mut p: Point) -> i32 = "ClientToScreen"
+    fn to_client(w: Hwnd, mut p: Point) -> i32 = "ScreenToClient"
+    fn placement(w: Hwnd, mut out: Placement) -> i32 = "GetWindowPlacement"
+    fn place(w: Hwnd, p: Placement) -> i32 = "SetWindowPlacement"
+    fn grow(mut b: Box, style: u32, menu: i32, extra: u32) -> i32 = "AdjustWindowRectEx"
+    fn monitor_of(w: Hwnd, otherwise: u32) -> u64 = "MonitorFromWindow"
+    fn about_monitor(m: u64, @ptr mut out: [u32]) -> i32 = "GetMonitorInfoW"
+
+    fn peek(mut m: Message, w: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
+    fn wait_message(mut m: Message, w: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    fn send(m: Message) -> i64 = "DispatchMessageW"
+    fn post(w: u64, kind: u32, a: u64, b: i64) -> i32 = "PostMessageW"
+    fn wait_input(n: u32, handles: u64, ms: u32, wake: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+
+    fn cursor(program: u64, name: u64) -> u64 = "LoadCursorW"
+    fn icon(program: u64, name: u64) -> u64 = "LoadIconW"
+    fn set_cursor(c: u64) -> u64 = "SetCursor"
+    fn put_pointer(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn hold_pointer(b: Option<std.ffi.Ptr<Box>>) -> i32 = "ClipCursor"
+    fn follow(w: Hwnd) -> u64 = "SetCapture"
+    fn unfollow() -> i32 = "ReleaseCapture"
+    fn listen(d: Device, n: u32, size: u32) -> i32 = "RegisterRawInputDevices"
+    fn raw(from: i64, what: u32, mut out: Raw, mut size: u32, head: u32) -> u32 = "GetRawInputData"
+
+    fn key_state(key: i32) -> i16 = "GetKeyState"
+    fn all_keys(@ptr mut out: [u8]) -> i32 = "GetKeyboardState"
+    fn key_means(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    fn typed(key: u32, scan: u32, @ptr keys: [u8], @ptr mut out: [u16], n: i32, flags: u32) -> i32 = "ToUnicode"
+
+    fn open_clipboard(w: Hwnd) -> i32 = "OpenClipboard"
+    fn close_clipboard() -> i32 = "CloseClipboard"
+    fn empty_clipboard() -> i32 = "EmptyClipboard"
+    fn clipboard(format: u32) -> u64 = "GetClipboardData"
+    fn set_clipboard(format: u32, memory: u64) -> u64 = "SetClipboardData"
+    fn allocate(flags: u32, n: u64) -> u64 = "GlobalAlloc"
+    fn lock(memory: u64) -> Option<std.ffi.MutPtr<u16>> = "GlobalLock"
+    fn unlock(memory: u64) -> i32 = "GlobalUnlock"
+    fn take_drops(w: Hwnd, yes: i32) = "DragAcceptFiles"
+    fn dropped(drop: u64, n: u32, @ptr mut out: [u16], room: u32) -> u32 = "DragQueryFileW"
+    fn dropped_at(drop: u64, mut p: Point) -> i32 = "DragQueryPoint"
+    fn finish_drop(drop: u64) = "DragFinish"
+
+    fn adapter(name: u64, n: u32, @ptr mut out: [u32], flags: u32) -> i32 = "EnumDisplayDevicesW"
+    fn display(@ptr name: [u16], mode: u32, @ptr mut out: [u32]) -> i32 = "EnumDisplaySettingsW"
+
+    // The mouse has a thread of its own, and `Ring.lock` guards what it shares with the game's.
+    fn thread(security: u64, stack: u64, body: std.ffi.CFn<fn(std.ffi.MutPtr<Ring>) -> u32>, ring: std.ffi.MutPtr<Ring>, flags: u32, id: u64) -> u64 = "CreateThread"
+    @c_symbol("aim_win_mouse") fn on_mouse() -> std.ffi.CFn<fn(std.ffi.MutPtr<Ring>) -> u32>
+    fn this_thread() -> i64 = "GetCurrentThread"
+    fn set_priority(thread: i64, level: i32) -> i32 = "SetThreadPriority"
+    fn wait_for(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn take(lock: u64) = "AcquireSRWLockExclusive"
+    fn give(lock: u64) = "ReleaseSRWLockExclusive"
+    fn ticks(mut out: i64) -> i32 = "QueryPerformanceCounter"
+    fn tick_rate(mut out: i64) -> i32 = "QueryPerformanceFrequency"
+}
+
+/// UTF-16 with a zero at the end.
+pub fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in text.chars() {
+        if c < 0x10000 { out.push(c.to_u16()) } else {
+            let rest = c - 0x10000
+            out.push((0xd800 + (rest >> 10)).to_u16())
+            out.push((0xdc00 + (rest & 0x3ff)).to_u16())
+        }
+    }
+    out.push(0)
+    out
+}
+
+/// Up to the first zero. Half a pair becomes a question mark.
+pub fn narrow(from: [u16]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < from.len() && from[i] != 0 {
+        let c = from[i].to_u32()
+        i += 1
+        if c >= 0xd800 && c < 0xe000 {
+            let next = if i < from.len() { from[i].to_u32() } else { 0 }
+            if c < 0xdc00 && next >= 0xdc00 && next < 0xe000 { c = 0x10000 + ((c - 0xd800) << 10) + (next - 0xdc00); i += 1 } else { c = '?' }
+        }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// Tell the player in a box of its own, for when there is no terminal to print to.
+pub fn complain(message: str) needs { Win } { let _ = Win.say(0, wide(message), wide("BreezyAim"), 0x10) }
+
+/// Whether nobody would see what we print, because the game was opened from its icon. Older versions of Windows give it a terminal
+/// of its own even so, which this closes. Newer ones ask the program's manifest and don't.
+pub fn opened_alone() -> bool needs { Win } {
+    let others: [u32; 2] = [0; 2]
+    let n = Win.terminal(mut others, 2)
+    if n == 1 { let _ = Win.leave_terminal() }
+    n < 2
+}

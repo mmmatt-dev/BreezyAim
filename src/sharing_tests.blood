@@ -1,0 +1,268 @@
+/// Sharing a run as a file, and opening one from a stranger.
+namespace aim
+
+priv const SAMPLES: [str; 3] = ["20261227T173837594795Z-e1b4cd", "20261227T170157814254Z-d446aa", "20261227T170028146720Z-8596c2"]
+
+priv fn holds(raw: [u8], text: str) -> bool { std.text.from_utf8_lossy(raw).contains(text) }
+
+/// A file with these parts, in order but for what they say.
+priv fn packed_up(scene: [u8], replay: [u8]) -> Vec<u8> {
+    let packed = std.compress.zstd.compress(scene)
+    let out = std.bytes.Bytes.new()
+    out.push_str("BZY")
+    out.push_byte(SHARED_FORMAT)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_bytes(packed)
+    out.push_bytes(replay)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The replay in a shared file.
+priv fn replay_in(raw: [u8]) -> Vec<u8> { raw[SHARED_HEAD + std.bytes.load_u32_le(raw, 4).to_u64()..].to_vec() }
+
+/// The same bytes with the seal that belongs to them.
+priv fn sealed(raw: [u8]) -> Vec<u8> {
+    let out = raw[..raw.len() - SEAL_BYTES].to_vec()
+    for b in std.crypto.sha256(out)[0..SEAL_BYTES] { out.push(b) }
+    out
+}
+
+/// Everything that the game and its commands do with a run they were given.
+priv fn use_everything(s: Saved) fails { Problem } {
+    s.replay(0, 0)?
+    let _ = std.json.encode(s.verified())
+    let _ = std.json.encode(s.review()?)
+    let _ = std.json.encode(find_moments(s, 5)?)
+    let _ = std.json.encode(query_window(s, 0, std.num.min(100u64, s.rules.duration), 10, true)?)
+    s.meta.look()?
+    let c = s.rules.engine()
+    let index = ReplayIndex.new(c, s.events)
+    let shown = Run.new(c)
+    for part in 0..=10u64 { let _ = index.seek(mut shown, c, s.events, c.duration * MS * part / 10) }
+}
+
+test "a shared run plays exactly the same without the scenario, and says nothing about the player's computer" {
+    provide { std.sys.Host } {
+        let runs = Runs { folder: "tests/runs" }
+        for id in SAMPLES {
+            let mine = runs.load(id)?
+            mine.meta.look = "{\"wall_image\":\"/home/someone/wall.png\"}"
+            let raw = mine.shared()?
+            let theirs = open_shared("theirs", raw)?
+            assert theirs.meta.run == "theirs" && theirs.meta.summary == mine.meta.summary && theirs.rules.variant == mine.meta.rules.scene().id()
+            assert event_bytes(theirs.events).view_of() == event_bytes(mine.events).view_of()
+            assert theirs.meta.look == "{}" && theirs.meta.played.is_none() && theirs.meta.kind == mine.meta.kind && theirs.meta.complete == mine.meta.complete
+            use_everything(theirs)?
+            for secret in [id.clone(), id[..15].clone(), "someone"] { assert !holds(raw, secret) && !std.json.encode(theirs.verified()).contains(secret) }
+            assert !theirs.file_stem().contains(id[..8])
+            // A second copy is the same file, so sharing twice leaves one.
+            assert mine.shared()?.view_of() == raw.view_of()
+        }
+    }
+}
+
+test "what a player wrote about their own scenario isn't shared, but its name is" {
+    let own = Scenario { name: "Late night warmup", id: .Some("warmup-1234"), source: "custom", about: .Some(About { description: "Private words" }), ..fixture("Orbit")? }
+    let rules = make_rules(own, Setup { duration: .Some(1.0) }, 7, Look.defaults())?
+    let run = simulate(rules, hold(900))
+    let s = Saved { meta: Meta { run: "", rules: rules.clone(), look: "{}", summary: summarise(run.score), kind: "player", complete: true }, rules: rules.clone(), events: hold(900) }
+    let theirs = open_shared("", s.shared()?)?
+    assert theirs.meta.rules.base.about.is_none() && theirs.meta.rules.base.name == "Late night warmup"
+    assert theirs.meta.rules.scene().id() == rules.scene().id() && theirs.file_stem().starts_with("late-night-warmup-")
+}
+
+/// A run on `scene` that someone made up, with results that are right for it.
+priv fn made_up(scene: Scene, sensitivity: f64, fov: f64, events: [Input], kind: str) -> Vec<u8> {
+    let rules = Rules { base: scene.base.clone(), shape: scene.shape.clone(), version: scene.version, variant: "", seed: 5, rate: scene.rate, size: scene.size, duration: scene.duration, sensitivity: sensitivity, fov: fov }
+    let score = simulate(rules, events).score
+    let meta = Meta { run: "", rules: rules, look: "{\"wall_image\":\"\\\\\\\\elsewhere\\\\share\\\\x.png\"}", summary: summarise(score), kind: kind.clone(), complete: true }
+    packed_up(std.bytes.of_str(std.json.encode(scene)), write_replay(meta, events))
+}
+
+priv fn rejects(raw: [u8]) -> bool { (try open_shared("", raw)).is_err() }
+
+test "a made-up file can't claim a better score, bring paths, or pass off an aimbot" {
+    provide { std.sys.Host } {
+        let mine = Runs { folder: "tests/runs" }.load(SAMPLES[0])?
+        let scene = mine.meta.rules.scene()
+        let text = std.bytes.of_str(std.json.encode(scene))
+        let better = Meta { summary: Summary { score_pct: 99.5, ..mine.meta.summary.clone() }, ..mine.meta.clone() }
+        assert !rejects(packed_up(text, write_replay(mine.meta, mine.events))) && rejects(packed_up(text, write_replay(better, mine.events)))
+        // Another scenario than the one that was played.
+        assert rejects(packed_up(std.bytes.of_str(std.json.encode(Scene { size: scene.size * 2.0, ..scene.clone() })), write_replay(mine.meta, mine.events)))
+        for bad in ["", "BZY", "AAT", "nonsense nonsense"] { assert rejects(std.bytes.of_str(bad)) }
+
+        let short = orbit(7, Setup { duration: .Some(1.0) })?.scene()
+        let good = made_up(short, 0.05, 103.0, hold(900), "player")
+        let opened = open_shared("", good)?
+        assert opened.meta.look == "{}" && opened.meta.kind == "player" && opened.meta.complete
+        let bot = hold(900)
+        bot.push(Input { timestamp: 950 * MS, apply: 950 * MS, dx: 0.0, dy: 0.0, button: AIM_BOT, down: 1 })
+        assert open_shared("", made_up(short, 0.05, 103.0, bot, "player"))?.meta.kind == "aimbot"
+        assert rejects(made_up(short, 0.05, 103.0, hold(900), "leaderboard"))
+        let newer = good.clone()
+        newer[3] = SHARED_FORMAT + 1
+        assert (try open_shared("", newer)).err() is .Some(Problem { message }) && message.contains("newer version")
+
+        // Names go in the window's title.
+        let named = short.clone()
+        named.base.id = .Some("x")
+        for _ in 0..5000u64 { named.base.name.push("é\n") }
+        let name = open_shared("", made_up(named, 0.05, 103.0, hold(900), "player"))?.rules.base.name
+        assert name.char_count() <= 100 && !name.contains("\n") && name.starts_with("Orbité")
+    }
+}
+
+test "inputs that the game could not have written are refused" {
+    let scene = orbit(7, Setup { duration: .Some(1.0) })?.scene()
+    let at = 500 * MS
+    let nan = std.f32.from_bits(0x7fc00000)
+    for e in [
+        Input { timestamp: at, apply: at, dx: nan, dy: 0.0, button: 0, down: 0 }, Input { timestamp: at, apply: at, dx: 0.0, dy: 3e38, button: 0, down: 0 }
+        Input { timestamp: at + 1, apply: at, dx: 0.0, dy: 0.0, button: 0, down: 0 }, setting_at(at, AIM_SENS, 1e300), setting_at(at, AIM_SENS, 0.0), setting_at(at, AIM_FOV, 180.0)
+        setting_at(at, AIM_FOV, std.f64.from_bits(0x7ff8000000000000)), setting_at(at, AIM_DPI, -1.0), setting_at(at, AIM_UNIT, 1000.0), setting_at(at, AIM_UNIT, -1.0)
+    ] { assert !sane([e]) }
+    for e in [setting_at(at, AIM_SENS, 0.05), setting_at(at, AIM_FOV, 103.0), setting_at(at, AIM_DPI, 800.0), setting_at(at, AIM_UNIT, 0.0)] {
+        use_everything(open_shared("", made_up(scene, 0.05, 103.0, [e], "player"))?)?
+    }
+    let early = Input { timestamp: 0, apply: 0, dx: 1.0, dy: 0.0, button: 0, down: 0 }
+    assert !sane([Input { timestamp: at, apply: at, ..early }, early])
+    let wrong: [(f64, f64); 5] = [(0.0, 103.0), (0.05, 0.0), (0.05, 180.0), (std.f64.from_bits(0x7ff8000000000000), 103.0), (0.05, std.f64.from_bits(0x7ff0000000000000))]
+    for aim in wrong {
+        assert rejects(made_up(scene, aim.0, aim.1, [], "player"))
+    }
+}
+
+/// Damage without a seal to give it away, in every part of the file.
+test "damaged files are refused or play, and never crash the game" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.tape.fresh(seed)
+        let mine = Runs { folder: "tests/runs" }.load(SAMPLES[t.pick(3)])?
+        let raw = mine.shared()?
+        let scene = std.bytes.of_str(std.json.encode(mine.meta.rules.scene()))
+        let replay = replay_in(raw)
+        for _ in 0..40u64 {
+            let bad = raw.view_of().to_vec()
+            let at = t.uint_span(0, bad.len() - 1)
+            bad[at] = bad[at] ^ t.uint_span(1, 255).to_u8()
+            assert rejects(bad) && rejects(raw.view_of()[..at])
+            let part = replay.clone()
+            // Half of them in the first part, where every byte means something.
+            let spot = t.uint_span(0, if t.pick(2) == 0 { HEAD_BYTES } else { part.len() - SEAL_BYTES - 1 })
+            part[spot] = part[spot] ^ t.uint_span(1, 255).to_u8()
+            if (try open_shared("", packed_up(scene, sealed(part)))).ok() is .Some(s) { use_everything(s)? }
+        }
+    }
+}
+
+test "scenarios with absurd numbers are refused or play, and never crash the game" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let names = ["Orbit", "Long Sweep", "Pinpoint Switch", "Reflex Draft"]
+    let absurd = ["0", "-1", "1e300", "-1e300", "1e-300", "0.000001", "100000", "18446744073709551615", "1e999", "null", "[]", "\"x\""]
+    let opened: u64 = 0
+    for _ in 0..60u64 {
+        let scene = make_rules(fixture(names[t.pick(4)])?, Setup { duration: .Some(1.0) }, 7, Look.defaults())?.scene()
+        let text = std.json.encode(scene)
+        // Swap one number.
+        let starts: Vec<u64> = []
+        for i in 1..text.len() { if text.byte(i - 1) == ':' && (text.byte(i) >= '0' && text.byte(i) <= '9' || text.byte(i) == '-') { starts.push(i) } }
+        let from = starts[t.pick(starts.len())]
+        let end = from
+        while end < text.len() && text.byte(end) != ',' && text.byte(end) != '}' && text.byte(end) != ']' { end += 1 }
+        let odd = "${text[..from]}${absurd[t.pick(absurd.len())]}${text[end..]}"
+        // With an ID and results that fit it, as someone who meant it would send.
+        let theirs = std.json.decode<Scene>(odd) ?? { continue }
+        let head = Head { scene: "", seed: 5, sensitivity: 0.05, fov: 103.0, elapsed: 0, events: 0, complete: true, notes: 0 }
+        if (try head.check(theirs)).is_err() || theirs.version > VERSION || theirs.duration > 600000 { continue }
+        if (try open_shared("", made_up(theirs, 0.05, 103.0, hold(900), "player"))).ok() is .Some(s) { use_everything(s)?; opened += 1 }
+    }
+    assert opened > 0
+}
+
+test "a scenario that unpacks to far too much, or nests far too deep, is refused" {
+    let raw = made_up(orbit(7, Setup { duration: .Some(1.0) })?.scene(), 0.05, 103.0, [], "player")
+    assert rejects(packed_up(Vec.filled<u8>(MOST_SCENE * 40, 32), replay_in(raw)))
+    let deep = "{\"version\":1,\"more\":"
+    for _ in 0..500000u64 { deep.push("[") }
+    assert rejects(packed_up(std.bytes.of_str(deep), replay_in(raw)))
+}
+
+test "sharing twice keeps one file, and nothing opened from one becomes the player's own" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("sharing")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let friend = "$home/a friend"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_HOME", home.clone())]) ?? std.sys.EnvMap.empty()) } {
+            let row = played_in(home, "player")?
+            let args = std.json.Value.parse("{\"run\":\"latest\"}") ?? std.json.Value.Null
+            let first = call(home, "share", args)?
+            assert first == call(home, "share", args)? && std.sys.Fs.list("$home/shared")?.len() == 1
+            let file = "$home/shared/${std.sys.Fs.list("$home/shared")?[0].name}"
+            assert first == .Some("{\"path\":${std.json.encode(file)}}") && file.ends_with(SHARED)
+            // Another run with the same score gets a name of its own.
+            played_in(home, "player")?
+            call(home, "share", args)?
+            assert std.sys.Fs.list("$home/shared")?.len() == 1 || std.sys.Fs.exists(file.replace(SHARED, "-2$SHARED"))?
+
+            let theirs = std.json.Value.parse("{\"run\":${std.json.encode(file)}}") ?? std.json.Value.Null
+            for name in ["summary", "moments", "turns", "technique"] { assert call(friend, name, theirs)?.is_some() }
+            assert (call(friend, "summary", theirs)? ?? "").contains(row.digest)
+            // Whatever counts a run as the player's own only takes saved ones.
+            for name in ["scorecard", "share"] { let got: Option<Option<str>> = try call(friend, name, theirs); assert got.is_none() }
+            let loaded: Option<Saved> = try Runs { folder: "$friend/runs" }.load(file)
+            assert loaded.is_none()
+            assert Runs.open(friend)?.rows.is_empty() && !std.sys.Fs.exists("$friend/runs")? && !std.sys.Fs.exists("$friend/scenarios")?
+            for bad in ["$home/shared", "$home/none$SHARED", "$home/runs/${row.run}.aat"] { assert (try read_shared(bad)).is_err() }
+            let newest = Runs.open(home)?.load("latest")?
+            let odd: Option<str> = try share_run(home, newest, .Some("$home/run.exe"))
+            assert odd.is_none() && !std.sys.Fs.exists("$home/run.exe")?
+        }
+    }
+}
+
+test "shared files go to the player's downloads, whatever those are called" {
+    provide { std.sys.Host } {
+        let person = fresh("downloads")?
+        defer { let _ = (try std.sys.Fs.remove_tree(person)).ok() }
+        let env = std.sys.EnvMap.from([("HOME", person.clone()), ("USERPROFILE", person.clone())]) ?? std.sys.EnvMap.empty()
+        provide { std.sys.Env.Fixed(env) } {
+            assert share_folder("/library") == "/library/shared"
+            std.sys.Fs.make_dir_all("$person/Downloads")?
+            assert share_folder("/library") == "$person/Downloads/$SHARE_FOLDER"
+        }
+    }
+    assert named_downloads("# note\nXDG_DESKTOP_DIR=\"/d\"\nXDG_DOWNLOAD_DIR=\"$$HOME/Mes fichiers\"\n", "/home/a") == .Some("/home/a/Mes fichiers")
+    assert named_downloads("", "/home/a").is_none()
+}
+
+test "a shared replay opens from the scorecard's button, the desktop and a drop on the list" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let home = fresh("open shared")?
+            defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+            let row = played_in(home, "player")?
+            let runs = Runs.open(home)?
+            let saved = runs.load(row.run)?
+            let g = Game.open(plain_look())?
+            g.shelf.home = home.clone()
+            // Share, then leave the scorecard.
+            let q = BoardQueue.new()
+            defer { BoardQueue.release(move q) }
+            g.typed = [tap(24.0 + 2.0 * 305.0, 24.0 + 2.0 * 320.0), key(ESCAPE)]
+            assert g.scorecard_with(runs, results(runs, saved.meta.row(), saved.replay(0, 0)?, entry("A", 0)), false, q)? is .Library
+            assert g.typed.is_empty() && std.sys.Fs.list("$home/shared")?.len() == 1
+            let file = "$home/shared/${std.sys.Fs.list("$home/shared")?[0].name}"
+
+            let friend = "$home/friend"
+            for from in [file.clone(), "file://${file.replace(" ", "%20")}"] {
+                g.live = [key(ESCAPE)]
+                g.watch_from(friend, from)?
+            }
+            assert (try g.watch_from(friend, "$home/nothing$SHARED")).is_err() && (try g.watch_from(friend, "breezyaim://x$SHARED")).is_err()
+            g.clip = file.clone()
+            g.typed = [.Drop { x: 100.0, y: 100.0 }, key(ESCAPE), .Close]
+            assert play_session(mut g, friend, Launch { setup: Setup {}, look: plain_look() })?.is_none()
+            assert Runs.open(friend)?.rows.is_empty() && library(friend)?.len() == breezy_bench().len()
+        }
+    } }
+}

@@ -1,0 +1,143 @@
+/// The game in a browser tab: `play_session` over files, a clock and randomness that the page provides.
+namespace aim
+
+/// `web/files.js` and `web/window.js` answer these. The ones that touch files suspend while the browser stores or
+/// finds them.
+shareable extern service Browser {
+    fn now() -> f64 = "aim_web_now"
+    fn sleep(ms: f64) = "aim_web_sleep"
+    /// Milliseconds since 1970.
+    fn wall() -> f64 = "aim_web_wall"
+    /// Seconds to add to UTC for the player's own time, at a time in milliseconds since 1970.
+    fn zone(ms: f64) -> f64 = "aim_web_zone"
+    fn random(mut out: [u8]) = "aim_web_random"
+    fn log(line: [u8]) = "aim_web_log"
+    /// Find a saved file. Its size, or -1. `take` then copies it out.
+    fn find(path: [u8]) -> f64 = "aim_web_find"
+    fn take(mut out: [u8]) = "aim_web_take"
+    fn store(path: [u8], bytes: [u8]) = "aim_web_store"
+    fn erase(path: [u8]) = "aim_web_erase"
+    /// Every saved path, one to a line, for `take`. How many bytes that is.
+    fn paths() -> u32 = "aim_web_paths"
+}
+
+const WEB_HOME: str = "/aim"
+
+layer PageClock: std.sys.Clock needs { Browser } {
+    fn now() -> u64 { Browser.now().to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Browser.wall().to_i64() * 1000000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 { Browser.zone((t.ns / 1000000).to_f64()).to_i64() }
+    fn sleep(d: std.time.Duration) { Browser.sleep(d.ns.to_f64() / 1000000.0) }
+}
+
+layer PageRandom: std.sys.Random needs { Browser } {
+    fn bytes(n: u64) -> Vec<u8> {
+        let out = Vec.filled<u8>(n, 0)
+        Browser.random(mut out)
+        out
+    }
+}
+
+layer PageEnv: std.sys.Env {
+    fn var(name: str) -> Option<str> { if name == "AIM_HOME" { .Some(WEB_HOME.clone()) } else { .None } }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str { "browser" }
+}
+
+layer PageStdio: std.sys.Stdio needs { Browser } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 { 0 }
+    fn write_out(bytes: [u8]) { Browser.log(bytes) }
+    fn write_err_bytes(bytes: [u8]) { Browser.log(bytes) }
+    fn eprintln(s: str) { Browser.log(std.bytes.of_str(s)) }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// A page has no other programs to start. Only the benchmark would, and nothing here leads to it.
+layer PageProcess: std.sys.Process {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "" } }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "" } }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+fn saved(path: str) -> Vec<u8> needs { Browser } fails { std.sys.IoError } {
+    let size = Browser.find(std.bytes.of_str(path))
+    if size < 0.0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+    let out = Vec.filled<u8>(size.to_u64(), 0)
+    Browser.take(mut out)
+    out
+}
+
+/// Files in memory that the browser also keeps. Runs stay out of memory, as there can be thousands: only their
+/// names are here, and `read` fetches the run asked for.
+layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { saved(path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .Read && path.ends_with(".aat") { std.sys.Fs.write(path, saved(path)?)? }
+        std.sys.Fs.open(path, how)?
+    }
+    /// How `write_atomic` ends, so this is where a file is really saved.
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let path = to.display_safe()
+        let bytes = std.sys.Fs.read(from.display_safe())?
+        Browser.store(std.bytes.of_str(path), bytes)
+        std.sys.Fs.rename_os(from, to)?
+        if path.ends_with(".aat") { std.sys.Fs.write(path, [])? }
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.remove(path)?
+        Browser.erase(std.bytes.of_str(path))
+    }
+    ..
+}
+
+/// Bring what the browser has kept into memory, and import the scenarios left in the inbox by the files page.
+fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$WEB_HOME/runs")?
+    let bytes = Vec.filled<u8>(Browser.paths().to_u64(), 0)
+    Browser.take(mut bytes)
+    for path in std.text.from_utf8_lossy(bytes).lines() {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? WEB_HOME)?
+        std.sys.Fs.write(path, if path.ends_with(".aat") { [] } else { saved(path)? })?
+    }
+}
+
+fn web_session() needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let inbox = "$WEB_HOME/inbox"
+    if std.sys.Fs.exists(inbox)? {
+        for file in std.sys.Fs.list(inbox)? {
+            let path = "$inbox/${file.name}"
+            // One bad file must not keep the game from starting.
+            try { let _ = import_scenario(WEB_HOME, path)? } catch {
+                Problem { message } => { std.sys.Stdio.eprintln(message) }
+                _ => ?
+            }
+            std.sys.Fs.remove(path)?
+        }
+    }
+    let look = read_settings(WEB_HOME)?
+    let g = Game.open(look)?
+    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look })?
+    Game.close(move g)?
+}
+
+/// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
+@export("aim_web_run") pub fn web_run() -> i32 {
+    provide { std.Unsafe } {
+        provide { Browser, std.sys.MemFs, std.tasks.PoolTasks, PageClock, PageRandom, PageEnv, PageStdio, PageProcess, screen.System, speaker.System, meter.System, updater.System } {
+            try {
+                unpack_home()?
+                provide { PageFs } { web_session()? }
+                1
+            } catch {
+                Problem { message } => { std.sys.Stdio.eprintln(message); 0 }
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 0 }
+            }
+        }
+    }
+}

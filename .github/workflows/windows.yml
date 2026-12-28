@@ -1,0 +1,81 @@
+name: Windows
+
+# Only runs when someone starts it, with `gh workflow run windows.yml --ref BRANCH`, or for a nightly release. A minute on this Blacksmith machine uses 4 of the 3,000
+# free ones we get each billing period.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Build as this version instead of the one in the source
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: blacksmith-4vcpu-windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python tools/ci_blood.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+      - name: Set up the Visual Studio tools
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | Where-Object { $_ -match '^(INCLUDE|LIB|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion)=' } | ForEach-Object { $_ >> $env:GITHUB_ENV }
+      - name: Versions
+        run: blood --version; clang --version; lld-link --version; python --version
+      - name: Fetch packages
+        run: blood pkg fetch
+      - name: Compiled parts of earlier versions
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/breezyaim/windows-objects
+          # A cache can't be changed once it is saved, so each version saves its own and starts from the newest.
+          key: windows-objects-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: windows-objects-
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $as = if ($env:VERSION) { '--release', $env:VERSION } else { @() }
+          python tools/windows.py --jobs 4 @as
+      - name: Replays and updates
+        env:
+          PYTHONUTF8: 1
+        run: python tests/windows.py --built
+      - name: Test
+        # Only what differs on Windows. The rest of the tests run on our own computers.
+        run: blood test src/update_tests.blood src/screen/windows/window_tests.blood 'aim.video presets and benchmark measurements'
+      - name: Pack for players
+        env:
+          PYTHONUTF8: 1
+        run: |
+          python tools/package.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/package.py
+      - name: Pack
+        run: |
+          New-Item build/windows/pack -ItemType Directory
+          Copy-Item build/windows/BreezyAim.exe, tools/windows/Benchmark.cmd, build/package/BreezyAim-Setup-*.exe build/windows/pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BreezyAim-windows
+          path: build/windows/pack
+          if-no-files-found: error

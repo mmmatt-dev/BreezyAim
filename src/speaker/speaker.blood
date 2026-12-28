@@ -1,0 +1,54 @@
+/// Where sounds go: ALSA on Linux, CoreAudio on macOS, WASAPI on Windows and Web Audio in a browser. Mono, and sounds queue one after another.
+namespace speaker
+
+pub const RATE: u64 = 48000
+
+pub bundle System = { linux.Alsa, mac.Audio, windows.Wasapi, web.Audio }
+
+/// A list of one for the system it is built for, as in `screen.Window`. None when silent on macOS and Windows,
+/// and never one in a browser, whose page keeps it.
+pub struct Speaker { linux: Vec<linux.Output> = [], mac: Vec<mac.Output> = [], windows: Vec<windows.Output> = [] }
+
+/// `None` when there is nothing to play on. `AIM_SOUND=null` plays silently.
+pub fn Speaker.open() -> Option<Speaker> needs { System, std.Unsafe, std.sys.Env } {
+    if std.os.target() is .Wasm { return if web.Audio.open() != 0 { .Some(Speaker {}) } else { .None } }
+    let silent = (std.sys.Env.var("AIM_SOUND") ?? "") == "null"
+    if std.os.target() is .MacOs {
+        if silent { return .Some(Speaker {}) }
+        let .Some(o) = mac.Output.open(0) else { return .None }
+        .Some(Speaker { mac: [o] })
+    } else if std.os.target() is .Windows {
+        if silent { return .Some(Speaker {}) }
+        let .Some(o) = windows.Output.open() else { return .None }
+        .Some(Speaker { windows: [o] })
+    } else {
+        let .Some(o) = linux.Output.open(silent) else { return .None }
+        .Some(Speaker { linux: [move o] })
+    }
+}
+
+/// Be ready to play at once.
+pub fn Speaker.wake(s: Speaker) needs { System } { if std.os.target() is .Wasm { web.Audio.wake() } else if std.os.target() is .MacOs { for o in s.mac { o.wake() } } }
+
+/// Use no power until `wake`. False when the device has to be closed for that, as on Linux, where other programs
+/// may be waiting for it and opening it again is quick, and on Windows, where that also finds newly chosen headphones.
+pub fn Speaker.rest(s: Speaker) -> bool needs { System } {
+    if std.os.target() is .Wasm { web.Audio.rest(); true } else if std.os.target() is .MacOs { for o in s.mac { o.rest() }; true } else { false }
+}
+
+/// Play after whatever is queued already. False when there is no room for it.
+pub fn Speaker.play(s: Speaker, samples: [f32]) -> bool needs { System, std.Unsafe } {
+    if std.os.target() is .Wasm { web.Audio.play(samples); true } else if std.os.target() is .MacOs { s.mac.is_empty() || s.mac[0].play(samples) } else if std.os.target() is .Windows { s.windows.is_empty() || s.windows[0].play(samples) } else { s.linux[0].play(samples) }
+}
+
+/// Call once a frame. ALSA stops when it runs out of sound, and the others do not.
+pub fn Speaker.tend(s: Speaker) needs { System } { if std.os.target() is .Linux { s.linux[0].tend() } }
+
+/// Drop what is queued.
+pub fn Speaker.stop(s: Speaker) needs { System, std.Unsafe } {
+    if std.os.target() is .Wasm { web.Audio.stop() } else if std.os.target() is .MacOs { for o in s.mac { o.stop() } } else if std.os.target() is .Windows { for o in s.windows { o.stop() } } else { s.linux[0].stop() }
+}
+
+pub fn Speaker.close(s: Speaker) needs { System, std.Unsafe } {
+    if std.os.target() is .Wasm { web.Audio.rest() } else if std.os.target() is .MacOs { for o in s.mac { o.close() } } else if std.os.target() is .Windows { for o in s.windows { o.close() } } else { s.linux[0].close() }
+}

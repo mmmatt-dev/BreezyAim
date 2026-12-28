@@ -1,0 +1,95 @@
+/// What a desktop session asks the server: one worker reads scores, another submits runs and a third looks for a new version once.
+/// None of them touches the game or window.
+namespace aim
+
+struct BoardQuery { ticket: u64, id: str, published: Option<Vec<str>> }
+struct BoardReply {
+    ticket: u64, ids: Vec<str> = [], board: Option<Board> = .None, error: str = ""
+}
+struct BoardQueue {
+    requests: std.sync.Channel<BoardQuery>, replies: std.sync.Channel<BoardReply>
+    jobs: std.sync.Channel<PostJob>, posts: std.sync.Channel<PostReply>
+    updates: std.sync.Channel<Option<Update>>
+}
+
+fn BoardQueue.new() -> BoardQueue {
+    BoardQueue { requests: std.sync.Channel.new(0), replies: std.sync.Channel.new(0), jobs: std.sync.Channel.new(0), posts: std.sync.Channel.new(0), updates: std.sync.Channel.new(0) }
+}
+
+fn BoardQueue.release(move q: BoardQueue) {
+    let BoardQueue { requests, replies, jobs, posts, updates } = move q
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move posts)
+    std.sync.Channel.release(move updates)
+}
+
+fn BoardQueue.serve(q: BoardQueue, server: Result<Online, Problem>) needs { std.sys.Process, std.sys.Random, std.sys.Fs } {
+    loop {
+        let query = q.requests.recv() ?? { return }
+        // Skip intermediate selections when the player moves quickly through the list.
+        while q.requests.try_recv() is .Ok(next) { query = next.clone() }
+        if q.requests.is_closed() { return }
+        let reply = try {
+            let .Ok(o) = server else { fail Problem { message: "Check the leaderboard server address." } }
+            let ids = query.published ?? o.published()?
+            let board: Option<Board> = if ids.contains(query.id) {
+                .Some(read_board(o.send("GET", "/api/boards/${query.id}", .None)?, query.id)?)
+            } else { .None }
+            BoardReply { ticket: query.ticket, ids: ids, board: board }
+        } catch {
+            Problem { message } => BoardReply { ticket: query.ticket, error: message.clone() }
+            std.sys.IoError { kind, .. } => BoardReply { ticket: query.ticket, error: kind.message().clone() }
+        }
+        let _ = q.replies.try_send(move reply)
+    }
+}
+
+fn Rankings.fetch(mut r: Rankings, q: BoardQueue, id: str, refresh: bool) needs { std.sys.Clock } {
+    if r.pending && r.id == id { return }
+    r.ticket += 1
+    r.notice = ""
+    r.unavailable = false
+    if r.id != id { r.id = id.clone(); r.board = .None; r.scroll = 0.0 }
+    r.pending = false
+    if r.published is .Some(ids) && !ids.contains(id) {
+        if !refresh { return }
+        // It may have been published since.
+        r.published = .None
+    }
+    if !refresh && r.kept.get_view(id) is .Some(k) && std.sys.Clock.now() - k.at < KEEP_BOARD { r.board = .Some(k.board.clone()); return }
+    r.pending = true
+    let _ = q.requests.try_send(BoardQuery { ticket: r.ticket, id: id.clone(), published: r.published.clone() })
+}
+
+fn Rankings.receive(mut r: Rankings, q: BoardQueue) -> bool needs { std.sys.Clock } {
+    while q.replies.try_recv() is .Ok(reply) {
+        if reply.ticket != r.ticket { continue }
+        r.pending = false
+        if !reply.error.is_empty() {
+            r.unavailable = true
+            r.notice = reply.error.clone()
+        } else {
+            r.published = .Some(reply.ids.clone())
+            r.board = reply.board.clone()
+            if reply.board is .Some(b) { r.kept.insert(b.id.clone(), KeptBoard { at: std.sys.Clock.now(), board: b.clone() }) }
+        }
+        return true
+    }
+    false
+}
+
+/// Only wake on a timer while the player can see that something is on its way.
+fn Game.board_event(mut g: Game, q: BoardQueue, waiting: bool) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    if g.shelf.board.collect(q) { return .Redraw }
+    loop {
+        if g.shelf.board.receive(q) || g.shelf.board.collect(q) || g.shelf.hear_of_update(q) { return .Redraw }
+        if !waiting && !g.shelf.looking { return g.wait()? }
+        if g.desk.is_empty() { return g.wait()? }
+        if g.poll() is .Some(e) { return e }
+        if !g.shown { g.show()? }
+        g.settle()
+        g.desk[0].pump(if waiting { 16 } else { 100 })?
+    }
+}

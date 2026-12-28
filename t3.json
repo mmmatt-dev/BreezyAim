@@ -1,0 +1,31 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "iconPath": "assets/icon.png",
+  "scripts": [
+    {
+      "name": "Play",
+      "command": "blood pkg fetch && blood build -o aim && exec ./aim",
+      "icon": "play"
+    },
+    {
+      "name": "Play in browser",
+      "command": "python3 tools/web.py",
+      "icon": "play"
+    },
+    {
+      "name": "Play in Wine",
+      "command": "python3 tools/wine.py",
+      "icon": "play"
+    },
+    {
+      "name": "Try an update in Wine",
+      "command": "python3 tools/wine.py --update",
+      "icon": "play"
+    },
+    {
+      "name": "Release nightly now",
+      "command": "run=$(gh workflow run nightly.yml --ref main) && gh run watch \"${run##*/}\" --exit-status",
+      "icon": "build"
+    }
+  ]
+}

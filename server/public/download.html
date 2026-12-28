@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Download BreezyAim</title>
+<link rel="icon" href="/img/icon.png">
+<link rel="stylesheet" href="/style.css">
+<header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards">Leaderboards</a><a href="/download" aria-current="page">Download</a><a href="/play/">Play in browser</a></nav></header>
+<main>
+<h1>Download BreezyAim</h1>
+<p>BreezyAim is a mouse tracking trainer. Keep your crosshair on a moving target and hold fire. The more time you spend hitting it, the higher your score.</p>
+<p>You can also <a href="/play/">play in your browser</a> with a desktop version of Chrome or Edge. The downloads show your mouse movement sooner and can submit scores to the leaderboards.</p>
+<noscript><p>Turn on JavaScript to see the downloads.</p></noscript>
+<section data-system="windows" data-notes="windows-setup windows">
+<h2>Windows <small>Intel or AMD (x86-64)</small></h2>
+<p role="status">Looking for the latest version…</p>
+<div hidden>
+<p class="download"><a class="button">Download for Windows</a> <span></span></p>
+<p>Open the file and follow the steps. BreezyAim goes in your Start menu, and you don’t need to be an administrator.</p>
+<p>Windows may warn you about the game because it isn’t code signed. If you’re happy to run it, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+<p>The game looks for a newer version when it opens, and updates itself when you choose <strong>Update</strong> in the scenario browser.</p>
+</div>
+<p>You need Windows 10 or later, a 64-bit Intel or AMD processor from about 2015 or later, and a graphics driver with Vulkan 1.3. This version is new and has had little testing on real PCs, so you may run into problems.</p>
+</section>
+<section data-system="mac" data-notes="mac">
+<h2>Mac <small>M-series only (M1 or later), not Intel</small></h2>
+<p role="status">Looking for the latest version…</p>
+<div hidden>
+<p class="download"><a class="button">Download for Mac</a> <span></span></p>
+<p>Open the file, then drag BreezyAim onto the Applications folder beside it.</p>
+<p>macOS blocks the game the first time because Apple hasn’t checked it. If you’re happy to run it, try to open it from Applications once, then go to <strong>System Settings</strong> › <strong>Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong>.</p>
+<p>The game can’t update itself here yet. Install it again to get a newer version. Your runs and settings are kept.</p>
+</div>
+<p>You need a Mac with an Apple M-series chip (ARM), such as an M1, M2, M3 or M4, and macOS 15 or later. It won’t run on Intel Macs. To check yours, open the Apple menu and choose <strong>About This Mac</strong>: the chip should start with “Apple M”.</p>
+</section>
+<section data-system="linux" data-notes="linux">
+<h2>Linux <small>Intel or AMD (x86-64)</small></h2>
+<p role="status">Looking for the latest version…</p>
+<div hidden>
+<p class="download"><a class="button">Download for Linux</a> <span></span></p>
+<p>Unpack it and run <code>sh install.sh</code> in its folder. BreezyAim then shows up with your other apps. Or do it all from a terminal:</p>
+<pre>curl -fsSL https://breezyaim.mmmattaus.workers.dev/install.sh | sh</pre>
+<p>Both install it only for you, without root. The game can’t update itself here yet, so do the same again to get a newer version. Your runs and settings are kept. To uninstall it, run <code>sh install.sh --uninstall</code>.</p>
+</div>
+<p>You need a 64-bit Intel or AMD processor from about 2015 or later, a Wayland desktop and a graphics driver with Vulkan 1.3. Your system needs glibc 2.38 or later, which Ubuntu has had since 24.04.</p>
+</section>
+<section>
+<h2>Replays</h2>
+<p>Once the game is installed, <strong>Watch</strong> on the <a href="/leaderboards">leaderboards</a> opens a replay in it.</p>
+</section>
+</main>
+<script type="module" src="/download.js"></script>
+</html>

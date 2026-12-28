@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>BreezyAim / Files</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<main class="card">
+    <h1>Your files</h1>
+    <p>Runs are saved in this browser, and nothing is uploaded. To let an agent look at them, download them and unpack them into the desktop game's <code>runs</code> folder.</p>
+    <div class="row">
+        <a class="button" href="./">Play</a>
+        <a id="site" class="button" href="../leaderboards" hidden>Leaderboards</a>
+        <button id="all" disabled>Download all runs</button>
+        <button id="add">Add files</button>
+        <input id="pick" type="file" multiple accept=".json,.aat,.tar" hidden>
+    </div>
+    <p id="said" class="quiet" role="status">You can add scenarios (.json) and BreezyAim runs (.aat or .tar).</p>
+    <div class="scroll"><table id="runs" hidden>
+        <thead><tr><th>Played</th><th>Scenario</th><th>Score</th><th><span hidden>Download</span></th></tr></thead>
+        <tbody></tbody>
+    </table></div>
+</main>
+<script type="module" src="shelf.js"></script>
+</html>

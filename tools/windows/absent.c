@@ -1,0 +1,7 @@
+/* Calls that only a Mac, Linux or a browser has. The code that makes them never runs on Windows, but unlike other linkers
+   Microsoft's wants every name in the program to lead somewhere. Any missing name that is not here still stops the build. */
+void aim_absent(void) { __builtin_trap(); }
+#define ABSENT(name) __pragma(comment(linker, "/alternatename:" #name "=aim_absent"))
+ABSENT(aim_web_erase) ABSENT(aim_web_find) ABSENT(aim_web_log) ABSENT(aim_web_now) ABSENT(aim_web_paths) ABSENT(aim_web_random)
+ABSENT(aim_web_sleep) ABSENT(aim_web_store) ABSENT(aim_web_take) ABSENT(aim_web_wall) ABSENT(aim_web_zone)
+ABSENT(object_getIndexedIvars) ABSENT(OSAtomicAdd64Barrier)

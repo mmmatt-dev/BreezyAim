@@ -1,0 +1,140 @@
+/// Small benchmarks for `blood bench`. They open no window and need no saved run, so they suit quick before
+/// and after comparisons. `./aim bench` measures the real thing.
+namespace aim
+
+const BENCH_FRAMES: u64 = 64
+
+/// A 1080p run on Orbit, with one texture on every surface.
+priv fn bench_game(texture: u32, scale: u32) -> Game {
+    let look = Look.defaults()
+    for at in [WALLS, FLOOR, CEILING] { look.choices[at] = texture }
+    look.choices[SCALE] = scale
+    Game { look: look.clone(), defaults: Look.defaults(), mode: MODE_PLAY, duration: 60000, desk: [], canvas: Canvas.new(), sound: Sound {}, pace: Pace { text: "400 FPS  P99 2.51 MS" }, images: ["", "", ""] }
+}
+
+priv fn bench_config() -> Config {
+    Config { seed: 42, duration: 60000, rate: 1000000, radius: 25.0, speed: 650.0, accel: 2000.0, near: 700.0, far: 1100.0,
+        lr_min: 0.75, lr_max: 1.3, fb_min: 0.4, fb_max: 1.2, gravity: 200.0, jump: 270.0, chance: 0.2, interval: 0.5, height: 48.0,
+        sensitivity: 0.05, fov: 103.0, shape: 0, switch_ms: 0 }
+}
+
+/// `BENCH_FRAMES` whole frames looking all the way round, up and down.
+fn bench_frames(mut b: std.perf.Bencher, texture: u32, scale: u32) -> u64 {
+    let g = bench_game(texture, scale)
+    let run = Run.new(bench_config())
+    run.advance(bench_config(), [], 2345)
+    while b.step() {
+        for i in 0..BENCH_FRAMES {
+            run.aim.yaw = wrap(i.to_f64() * 0.1)
+            run.aim.pitch = 0.6 * std.f64.sin(i.to_f64() * 0.37)
+            g.canvas.start(1920, 1080)
+            g.draw_run(run)
+        }
+    }
+    g.canvas.out.len().black_box()
+}
+
+pub fn bench_frames_grid(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 0, 0) }
+pub fn bench_frames_tiles(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 1, 0) }
+pub fn bench_frames_tiles_fine(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 1, 2) }
+pub fn bench_frames_plain(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 2, 0) }
+pub fn bench_frames_brick_fine(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 3, 2) }
+pub fn bench_frames_diamonds_fine(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 5, 2) }
+
+/// The same picture again, as when frames come faster than the mouse and the 1 ms steps.
+pub fn bench_frames_still(mut b: std.perf.Bencher) -> u64 {
+    let g = bench_game(1, 0)
+    let run = Run.new(bench_config())
+    while b.step() {
+        for _ in 0..BENCH_FRAMES {
+            g.canvas.start(1920, 1080)
+            g.draw_run(run)
+        }
+    }
+    g.canvas.out.len().black_box()
+}
+
+/// A minute of a 1 kHz mouse that never lines up with the simulation's steps.
+fn bench_mouse() -> Vec<Input> {
+    let out = Vec.with_capacity<Input>(60000)
+    for i in 0..59999u64 {
+        let at = i * MS + 313000 + i % 7 * 1000
+        let along = std.f64.sin(i.to_f64() * 0.003)
+        out.push(Input { timestamp: at, apply: at, dx: (3.0 * along).to_f32(), dy: along.to_f32(), button: 0, down: 0 })
+    }
+    out
+}
+
+/// The same as whole counts on a steady beat, as real mice send them.
+fn bench_counts() -> Vec<Input> {
+    let out = Vec.with_capacity<Input>(60000)
+    let at = [0.0f64, 0.0]
+    for i in 0..59999u64 {
+        let along = std.f64.sin(i.to_f64() * 0.003)
+        let next = [at[0] + 3.0 * along, at[1] + along]
+        let dx = std.f64.floor(next[0]) - std.f64.floor(at[0])
+        let dy = std.f64.floor(next[1]) - std.f64.floor(at[1])
+        at = next
+        if dx != 0.0 || dy != 0.0 { out.push(Input { timestamp: i * MS + 313000, apply: i * MS + 313000, dx: dx.to_f32(), dy: dy.to_f32(), button: 0, down: 0 }) }
+    }
+    out
+}
+
+pub fn bench_simulate_minute(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_config()
+    let events = bench_mouse()
+    let out: u64 = 0
+    while b.step() {
+        let run = Run.new(c)
+        run.advance(c, events, c.duration)
+        out = run.score.digest
+    }
+    out.black_box()
+}
+
+pub fn bench_checksum_minute(mut b: std.perf.Bencher) -> u64 {
+    let events = bench_mouse()
+    let out: u64 = 0
+    while b.step() { out = std.crypto.sha256(event_bytes(events))[0].to_u64() }
+    out.black_box()
+}
+
+pub fn bench_compress_minute(mut b: std.perf.Bencher) -> u64 {
+    let events = bench_counts()
+    let out: u64 = 0
+    while b.step() { out = pack_inputs(events).len() }
+    out.black_box()
+}
+
+pub fn bench_unpack_minute(mut b: std.perf.Bencher) -> u64 {
+    let events = bench_counts()
+    let packed = pack_inputs(events)
+    let out: u64 = 0
+    while b.step() { if unpack_inputs(packed, events.len()) is .Some(r) { out = r.len() } }
+    out.black_box()
+}
+
+/// Bringing the picture from what is scored to the present, once a frame.
+pub fn bench_look_ahead(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_config()
+    let events = bench_mouse()
+    let run = Run.new(c)
+    let shown = Run.new(c)
+    run.advance(c, events, 30000)
+    while b.step() { shown.look_ahead(run, c, events, (30000 + SETTLE) * MS + MS / 2) }
+    shown.score.digest.black_box()
+}
+
+/// Alternate between distant points just before a checkpoint (99 ticks to rebuild).
+pub fn bench_replay_seek(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_config()
+    let events = bench_mouse()
+    let index = ReplayIndex.new(c, events)
+    let shown = Run.new(c)
+    let at: u64 = 99
+    while b.step() {
+        index.seek(mut shown, c, events, at * MS)
+        at = 60098 - at
+    }
+    shown.score.digest.black_box()
+}

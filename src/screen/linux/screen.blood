@@ -1,0 +1,565 @@
+/// Presenting to a window: the images, from a swapchain or our own, and the frames in flight.
+namespace screen.linux
+
+/// Two: one the GPU draws while the CPU fills the other. More only adds delay between mouse and screen.
+pub const FRAMES: u64 = 2
+/// How long after plain VSync our own images may have the window's surface.
+const SETTLED: u64 = 250000000
+
+/// Everything that depends on the window's size. Each image and frame pair has its own finished commands, and with our own
+/// images a second set of them for pictures that the room covers.
+struct Chain {
+    /// Null when the images are our own.
+    swapchain: Swapchain, mode: u32, size: Extent, asked: Extent, images: Vec<Image>, views: Vec<ImageView>
+    /// One per image, not per frame: only the image coming back proves its last present is done with it.
+    drawn: Vec<Semaphore>
+    /// The colour the commands start each picture with.
+    back: u32, commands: Vec<u64>, submits: Vec<Submit>, presents: Vec<PresentInfo>
+    /// Holds what `submits` and `presents` point at.
+    block: screen.Block
+}
+
+/// Whose turn it is to have the window's surface, a swapchain or our own images.
+///
+/// The desktop lets plain VSync's frames through one by one, by an object that goes with the last swapchain. On Hyprland any
+/// still queued then hold up all of ours for seconds, and any that tear for good. So a swapchain that waits for nothing and
+/// does not tear comes in between, until they have been shown.
+@derive(Copy) struct Turns {
+    /// When the last frames of plain VSync are sure to be through, and whether something else is to follow then.
+    settled: u64 = 0, soon: bool = false
+}
+
+/// Whether images of our own or ones that tear, if `wanted`, still have to wait after images shown in mode `last`.
+fn Turns.wait(mut t: Turns, wanted: bool, last: u32, now: u64) -> bool {
+    if last == FIFO { t.settled = now + SETTLED }
+    t.soon = wanted && now < t.settled
+    t.soon
+}
+
+/// A frame of our own that the desktop has yet to get: its image, the frame in flight it is and what to remember it by.
+@derive(Copy) struct Late { image: u64, frame: u64, sight: Option<Sight> }
+
+/// How many frames have come this far, when the last one did and when that had looked for input.
+@derive(Copy) pub struct Given { frames: u64 = 0, at: u64 = 0, read: u64 = 0 }
+
+pub struct Screen {
+    gpu: Gpu, paint: Paint, chain: Chain, format: SurfaceFormat, mode: u32
+    /// The mode that never waits for the screen, if there is one.
+    fast: u32
+    /// The one that can also tear, or `fast`.
+    torn: u32
+    buffers: Vec<Mapped>, bodies: Vec<std.ffi.MutPtr<u8>>, fences: Vec<Fence>
+    /// Whether each frame's fence says when it is finished, or its mark.
+    fenced: [bool; 2] = [true; 2]
+    /// One when marks and our own images allow sending frames early.
+    ahead: Vec<Ahead>
+    /// The picture each buffer holds, or 0.
+    holds: Vec<u64>
+    /// Signals once the desktop has let go of the image we took. `taken` is set until it has.
+    free: Vec<Fence>, taken: bool = false
+    frame: u64 = 0, image: u32 = 0, stale: bool = false, pub held: bool = false
+    /// One when we can share our own images with the desktop, and whether not to. Frames that come `apart` leave the GPU at a
+    /// low clock, and then it draws them sooner in the driver's images, which it can compress.
+    share: Vec<Share>, apart: bool = false
+    /// Set once something went wrong with them, to have the swapchain from then on.
+    refused: bool = false
+    turns: Turns = Turns {}
+    /// One if the GPU goes to sleep when we don't keep it busy.
+    pub awake: Vec<Awake>
+    /// How long we have waited in all for an image or for a frame's time, with nothing left to do.
+    pub waited: u64 = 0
+    /// The last frame, if the GPU may still be drawing it, the last one the desktop got and the last one finished.
+    pub late: Option<Late> = .None, pub given: Given = Given {}, pub done: Given = Given {}
+    /// The newest finished frame, while it is held back until just before a refresh.
+    kept: Option<Late> = .None
+}
+
+fn Gpu.semaphore(g: Gpu) -> Semaphore needs { Vk } fails { screen.Broken } {
+    let out: Option<Semaphore> = .None
+    made(Vk.create_semaphore(g.device, SemaphoreInfo {}, .None, mut out), move out, "vkCreateSemaphore")?
+}
+
+/// `flags` is 1 for one that starts signalled.
+fn Gpu.fence(g: Gpu, flags: u32) -> Fence needs { Vk } fails { screen.Broken } {
+    let out: Option<Fence> = .None
+    made(Vk.create_fence(g.device, FenceInfo { flags: flags }, .None, mut out), move out, "vkCreateFence")?
+}
+
+/// The colour format to draw in. The scene's colours are already display values, so the screen must not convert them again.
+///
+/// Desktops have their own pictures in BGRA8. For one in another order to go straight to the screen, Hyprland 0.57 has to
+/// change the monitor's mode, and once more when a notification comes up. Each time it stands still for a few refreshes.
+fn choose(formats: [SurfaceFormat]) -> Option<SurfaceFormat> {
+    for wanted in [BGRA8, RGBA8] { for f in formats { if f.space == 0 && f.format == wanted { return .Some(f) } } }
+    .None
+}
+
+pub fn Screen.open(move gpu: Gpu, move ties: Ties, w: u32, h: u32, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { Showing, std.Unsafe } fails { screen.Broken } {
+    let count: u32 = 64
+    let formats: [SurfaceFormat; 64] = [SurfaceFormat {}; 64]
+    ok(Vk.surface_formats(gpu.physical, gpu.surface, mut count, mut formats), "vkGetPhysicalDeviceSurfaceFormatsKHR")?
+    let .Some(chosen) = choose(formats[0..count.to_u64()]) else { fail screen.Broken { what: "the screen takes no plain 8-bit colour format", code: 0 } }
+    let modes: [u32; 16] = [99; 16]
+    count = 16
+    ok(Vk.present_modes(gpu.physical, gpu.surface, mut count, mut modes), "vkGetPhysicalDeviceSurfacePresentModesKHR")?
+    // Mailbox shows the newest frame without tearing or waiting. Every driver has fifo, which waits, and only the
+    // player can ask for tearing.
+    let mode = FIFO
+    let torn = FIFO
+    for m in modes { if m == MAILBOX { mode = m } }
+    for m in modes { if m == IMMEDIATE { torn = m } }
+    if torn == FIFO { torn = mode }
+
+    let paint = Paint.new(mut gpu, sheet_w, sheet_h, sheet, chosen.format)?
+    let buffers: Vec<Mapped> = []
+    let bodies: Vec<std.ffi.MutPtr<u8>> = []
+    let fences: Vec<Fence> = []
+    for _ in 0..FRAMES {
+        let b = gpu.frame()?
+        buffers.push(b)
+        bodies.push(b.at.add(HEAD))
+        // Signalled, so the first wait passes.
+        fences.push(gpu.fence(1)?)
+    }
+    let free: Vec<Fence> = [gpu.fence(0)?]
+    // An empty list selects the swapchain when sharing is unavailable.
+    let share: Vec<Share> = if gpu.node.is_some() && mode == MAILBOX {
+        try { [Share.open(mut gpu, move ties, chosen)?] } catch { screen.Broken { .. } => [] }
+    } else { [] }
+    let awake: Vec<Awake> = []
+    if gpu.sleeps { awake.push(Awake.open(gpu)?) }
+    let ahead: Vec<Ahead> = []
+    if !share.is_empty() && paint.marks.is_some() { ahead.push(Ahead.open(gpu)?) }
+    // `begin` makes the first images.
+    Screen { gpu: move gpu, paint: move paint, chain: Chain.none()?, stale: true, format: chosen, mode: mode, fast: mode, torn: torn, buffers: move buffers, bodies: move bodies, fences: move fences, free: move free, holds: Vec.filled<u64>(FRAMES, 0), share: move share, awake: move awake, ahead: move ahead }
+}
+
+fn Chain.new(g: Gpu, paint: Paint, buffers: [Mapped], format: SurfaceFormat, mode: u32, w: u32, h: u32, back: u32, old: Swapchain, ours: bool, mut share: Vec<Share>) -> Chain needs { Showing, std.Unsafe } fails { screen.Broken } {
+    let caps = SurfaceCaps {}
+    ok(Vk.surface_caps(g.physical, g.surface, mut caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
+    // On Wayland the window takes the size we draw at.
+    let size = Extent { w: std.num.clamp(w, caps.min.w, caps.max.w), h: std.num.clamp(h, caps.min.h, caps.max.h) }
+    let c = Chain { swapchain: Swapchain {}, mode: mode, size: size, asked: Extent { w: w, h: h }, images: [], views: [], drawn: [], back: back, commands: [], submits: [], presents: [], block: screen.Block.new(16384)? }
+    // Whatever is made before something fails.
+    errdefer Chain.close(move c, g)
+    let count: u32 = 16
+    let all: [u64; 16] = [0; 16]
+    if ours {
+        share[0].make(g, mut c.block, size)?
+        count = SHARED.to_u32()
+        for i in 0..SHARED { all[i] = share[0].images[i].image.raw }
+    } else {
+        // One on screen, one queued behind it, one per frame in flight, and two so that one is always free. Mailbox shows
+        // the newest frame however many there are, so these add no delay.
+        let images = std.num.max(caps.min_images, 4 + FRAMES.to_u32())
+        if caps.max_images != 0 { images = std.num.min(images, caps.max_images) }
+        let out: Option<Swapchain> = .None
+        c.swapchain = made(Vk.create_swapchain(g.device, SwapchainInfo {
+            surface: g.surface, min_images: images, format: format.format, space: format.space, size: size, transform: caps.transform, mode: mode, old: old
+        }, .None, mut out), move out, "vkCreateSwapchainKHR")?
+        ok(Vk.swapchain_images(g.device, c.swapchain, mut count, mut all), "vkGetSwapchainImagesKHR")?
+    }
+    let n = count.to_u64()
+    let chains = c.block.put(c.swapchain)
+    c.commands = Vec.filled<u64>(n * each(ours), 0)
+    ok(Vk.alloc_commands(g.device, CommandsInfo { pool: g.pool, count: c.commands.len().to_u32() }, mut c.commands), "vkAllocateCommandBuffers")?
+    for i in 0..n {
+        let image = Image { raw: all[i] }
+        c.images.push(image)
+        c.views.push(g.view(image, format.format)?)
+        c.drawn.push(g.semaphore()?)
+        let drawn = c.block.put(c.drawn[i])
+        c.presents.push(PresentInfo { waits: drawn, chains: chains, images: c.block.put(i.to_u32()) })
+        for f in 0..each(ours) {
+            let cmd = Commands { raw: c.commands[i * each(ours) + f] }
+            c.submits.push(Submit { wait_count: 0, waits: std.ffi.Ptr.null<Semaphore>(), stages: std.ffi.Ptr.null<u32>(), commands: c.block.put(cmd), signal_count: if ours { 0 } else { 1 }, signals: drawn })
+        }
+    }
+    c.record(paint, buffers)?
+    c
+}
+
+/// How many finished commands an image has.
+fn each(ours: bool) -> u64 { if ours { 2 * FRAMES } else { FRAMES } }
+
+/// Record the commands for every pair of image and frame. Only while the GPU runs none of them.
+fn Chain.record(c: Chain, paint: Paint, buffers: [Mapped]) needs { Vk, Found, screen.C, std.Unsafe } fails { screen.Broken } {
+    let then = if c.swapchain.raw == 0 { LAYOUT_GENERAL } else { LAYOUT_PRESENT }
+    let scratch = screen.Block.new(4096)?
+    defer screen.Block.free(move scratch)
+    let n = each(c.swapchain.raw == 0)
+    for i in 0..c.images.len() {
+        for f in 0..n {
+            let cmd = Commands { raw: c.commands[i * n + f] }
+            ok(Vk.begin(cmd, BeginInfo {}), "vkBeginCommandBuffer")?
+            // The CPU may fill in the frame after it was sent.
+            if n != FRAMES { Vk.wait_for(cmd, STAGE_HOST, STAGE_INDIRECT | STAGE_VERTICES, 0, 1, MemoryBarrier { src: WRITE_HOST, dst: READ_INDIRECT | READ_VERTICES }, 0, .None, 0, .None) }
+            paint.record(mut scratch, cmd, c.images[i], c.views[i], c.size, c.back, f >= FRAMES, buffers[f % FRAMES], STAGE_BOTTOM, 0, then)
+            // After a barrier that has the GPU finish the picture first.
+            if n != FRAMES && paint.marks is .Some(m) { m.record(cmd, f % FRAMES) }
+            ok(Vk.end(cmd), "vkEndCommandBuffer")?
+        }
+    }
+}
+
+/// Holds the place of one while the next is made.
+fn Chain.none() -> Chain needs { screen.C } fails { screen.Broken } {
+    Chain { swapchain: Swapchain {}, mode: MAILBOX, size: Extent {}, asked: Extent {}, images: [], views: [], drawn: [], back: 0, commands: [], submits: [], presents: [], block: screen.Block.new(16)? }
+}
+
+/// Call only when the device is idle. Vulkan 1.3 alone cannot say when the screen is done with the last
+/// images; idle is the usual answer, and VK_EXT_swapchain_maintenance1's present fences the exact one.
+fn Chain.close(move c: Chain, g: Gpu) needs { Vk, screen.C } {
+    for v in c.views { Vk.destroy_view(g.device, v, .None) }
+    for s in c.drawn { Vk.destroy_semaphore(g.device, s, .None) }
+    if !c.commands.is_empty() { Vk.free_commands(g.device, g.pool, c.commands.len().to_u32(), c.commands) }
+    if c.swapchain.raw != 0 { Vk.destroy_swapchain(g.device, c.swapchain, .None) }
+    let Chain { block, .. } = move c
+    screen.Block.free(move block)
+}
+
+/// Whether the images are our own.
+/// The graphics card, and the way it shows frames. "shared" is without a swapchain, see share.blood.
+pub fn Screen.about(s: Screen) -> (str, str) {
+    (s.gpu.name.clone(), if s.shares() { "shared" } else if s.chain.mode == FIFO { "fifo" } else if s.chain.mode == MAILBOX { "mailbox" } else { "immediate" })
+}
+
+pub fn Screen.shares(s: Screen) -> bool { s.chain.swapchain.raw == 0 }
+
+pub fn Screen.width(s: Screen) -> u32 { s.chain.size.w }
+pub fn Screen.height(s: Screen) -> u32 { s.chain.size.h }
+
+/// Wait for the screen between frames, or not, and then allow tearing or not. `apart` when frames do not follow
+/// each other at once, but wait for a refresh or an FPS limit. Changes with the next frame.
+pub fn Screen.sync(mut s: Screen, sync: screen.Sync) {
+    let mode = if sync.on { FIFO } else if sync.tear { s.torn } else { s.fast }
+    if mode != s.mode || sync.apart != s.apart { s.mode = mode; s.apart = sync.apart; s.stale = true }
+}
+
+/// Have the GPU finish everything. Frames that were still to start do so now, and nobody gets to see them.
+fn Screen.idle(mut s: Screen) needs { Vk } fails { screen.Broken } {
+    for i in 0..s.ahead.len() {
+        let last = s.ahead[i].sent
+        if s.ahead[i].waiting() { s.ahead[i].begin(s.gpu, last)? }
+        for j in 0..s.share[0].images.len() { s.share[0].images[j].sent = false }
+    }
+    ok(Vk.wait_idle(s.gpu.device), "vkDeviceWaitIdle")?
+}
+
+/// Give back the image that `begin` took. A swapchain only takes it back with a frame on it.
+fn Screen.let_go(mut s: Screen) needs { Vk, Card, Found, screen.C, std.Unsafe } fails { screen.Broken } {
+    if s.held { s.held = false; if s.chain.swapchain.raw != 0 { s.draw([], s.chain.back, .None, 0, false)?; s.show()? } }
+}
+
+/// Change one of the wall, floor and ceiling images.
+pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs { Vk, Card, Found, screen.C, std.Unsafe } fails { screen.Broken } {
+    s.let_go()?
+    s.idle()?
+    s.paint.hang(mut s.gpu, at, w, h, pixels)?
+    s.stale = true
+}
+
+/// Change the room.
+pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs { Vk, Found, screen.C, std.Unsafe } fails { screen.Broken } {
+    s.idle()?
+    s.paint.build(room, ends)?
+    s.chain.record(s.paint, s.buffers)?
+    for i in 0..FRAMES { s.holds[i] = 0 }
+}
+
+/// Get ready to draw a `w` by `h` frame, and set `held` until it is presented. False when nothing is free yet, for example while the window is
+/// hidden: handle events and ask again. It waits a tenth of a second first, so asking in a loop is cheap.
+pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32) -> bool needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    // Asking twice must not take a second image: the first would never go back.
+    if s.held {
+        if w == s.chain.asked.w && h == s.chain.asked.h { return true }
+        s.let_go()?
+    }
+    if s.turns.soon && std.sys.Clock.now() >= s.turns.settled { s.stale = true }
+    // Against what we asked for, since the driver may have clamped it.
+    if s.stale || w != s.chain.asked.w || h != s.chain.asked.h {
+        // One we took and never drew has to be free before its swapchain goes.
+        if s.taken && !s.wait_free()? { return false }
+        s.idle()?
+        // A frame that is still to be handed over goes first, as its image is about to go.
+        s.land(mut on, false)?
+        s.rebuild(mut on, w, h)?
+    }
+    let f = s.frame
+    if !s.drawn(f, WAIT)? { return false }
+    if s.chain.swapchain.raw == 0 {
+        if !s.ahead.is_empty() && s.ahead[0].waiting() { s.image = s.ahead[0].image().to_u32(); s.held = true; return true }
+        try {
+            let free = s.share[0].take()?
+            if free.is_none() {
+                // The desktop lets go of an old image when it gets a new one.
+                s.land(mut on, false)?
+                s.share[0].wait()
+                free = s.share[0].take()?
+            }
+            if free is .Some(i) { s.image = i.to_u32(); s.held = true }
+        } catch { screen.Broken { .. } => s.refuse() }
+        return s.held
+    }
+    let from = std.sys.Clock.now()
+    if !s.taken {
+        let got = Vk.acquire(s.gpu.device, s.chain.swapchain, WAIT, .None, .Some(s.free[0]), mut s.image)
+        if got == OUT_OF_DATE { s.stale = true; return false }
+        ok(got, "vkAcquireNextImageKHR")?
+        // A suboptimal image is still ours and must be drawn before the swapchain is replaced.
+        if got == SUBOPTIMAL { s.stale = true }
+        if got == TIMEOUT || got == NOT_READY { return false }
+        s.taken = true
+    }
+    s.held = s.wait_free()?
+    s.waited += std.sys.Clock.now() - from
+    s.held
+}
+
+/// Give up on our own images. The next `begin` makes a swapchain, so nobody notices but by the speed.
+fn Screen.refuse(mut s: Screen) { s.refused = true; s.stale = true }
+
+/// Let go of every image, and of the window's surface unless our own images are to have it again.
+fn Screen.vacate(mut s: Screen, ours: bool) needs { Showing, std.Unsafe } fails { screen.Broken } {
+    let gone = std.mem.replace(mut s.chain, Chain.none()?)
+    Chain.close(move gone, s.gpu)
+    s.late = .None
+    s.kept = .None
+    for x in mut s.share {
+        x.drop_images(s.gpu)
+        if ours { x.tear(false)? } else { x.leave() }
+    }
+}
+
+/// Make the images again. Only while the GPU is idle.
+fn Screen.rebuild(mut s: Screen, mut on: Window, w: u32, h: u32) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let wanted = !s.share.is_empty() && !s.apart && !s.refused && (s.mode == MAILBOX || (s.mode == IMMEDIATE && !s.share[0].ties.tearings.is_null()))
+    let early = s.turns.wait(wanted || (s.mode == IMMEDIATE && s.fast == MAILBOX), s.chain.mode, std.sys.Clock.now())
+    let ours = wanted && !early
+    let mode = if early { s.fast } else { s.mode }
+    let tears = mode == IMMEDIATE
+    let back = s.chain.back
+    let calm = s.chain.mode == IMMEDIATE && !tears
+    // The window's surface takes images from us or from a swapchain, so the last to have it must be gone first. One
+    // swapchain can follow another without that, but we have to say ourselves that frames no longer tear.
+    if ours || calm || s.chain.swapchain.raw == 0 { s.vacate(ours)? }
+    if calm { on.calm()? }
+    if ours {
+        try {
+            s.chain = Chain.new(s.gpu, s.paint, s.buffers, s.format, mode, w, h, back, Swapchain {}, true, mut s.share)?
+            s.share[0].tear(tears)?
+            s.stale = false
+            return
+        } catch { screen.Broken { .. } => s.refuse() }
+        s.vacate(false)?
+    }
+    let next = Chain.new(s.gpu, s.paint, s.buffers, s.format, mode, w, h, back, s.chain.swapchain, false, mut s.share)?
+    let old = std.mem.replace(mut s.chain, move next)
+    Chain.close(move old, s.gpu)
+    s.stale = false
+}
+
+/// Wait until the desktop has let go of the image we took. Having the GPU wait for that instead makes it start each
+/// frame later than the next one is ready, and costs a system call. NVIDIA's driver sleeps in steps of 10 ms while it
+/// waits for a fence that the desktop signals, so only ever ask it whether that has happened.
+fn Screen.wait_free(mut s: Screen) -> bool needs { Vk, std.sys.Clock } fails { screen.Broken } {
+    let from = std.sys.Clock.now()
+    loop {
+        let done = Vk.wait_fence(s.gpu.device, 1, s.free, 1, 0)
+        ok(done, "vkWaitForFences")?
+        if done != TIMEOUT { break }
+        let waited = std.sys.Clock.now() - from
+        if waited > WAIT { return false }
+        // It is nearly always a matter of microseconds. When it is not, as with VSync, leave the CPU alone.
+        if waited > 200000 { std.sys.Clock.sleep(std.time.nanos(50000)) }
+    }
+    ok(Vk.reset_fence(s.gpu.device, 1, s.free), "vkResetFences")?
+    s.taken = false
+    true
+}
+
+/// Draw and present the frame that `begin` said yes to, over the colour `back` and the room if there is an `eye`. A new colour waits for the GPU, but play
+/// keeps to one. A buffer that already holds this `picture` is left as it is. With `playing`, learn when it is shown if
+/// anyone wants to know.
+///
+/// The desktop gets an image of our own once it is finished, so that it never waits for one. If there are `more` frames to
+/// come at once, this hands over the frame before instead, and the next one is prepared while the GPU draws this one. Where
+/// `Hold` says so, it first keeps that back until just before a refresh. With tearing, every frame goes out as soon as it is
+/// finished.
+pub fn Screen.present(mut s: Screen, mut w: Window, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, frame: screen.Frame) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let sight: Option<Sight> = if frame.playing { .Some(w.sight()) } else { .None }
+    let late = Late { image: s.image.to_u64(), frame: s.frame, sight: sight }
+    s.held = false
+    if s.chain.swapchain.raw != 0 {
+        if sight is .Some(x) { w.follow(x)? }
+        s.draw(verts, back, eye, frame.picture, frame.more)?
+        return s.show()?
+    }
+    s.draw(verts, back, eye, frame.picture, frame.more)?
+    s.share[0].drawing(late.image)
+    // While frames tear, the next one waits until this one is shown, so there is nothing to prepare meanwhile.
+    let ahead = frame.more && !w.torn
+    if ahead { s.nudge() }
+    s.land(mut w, frame.more)?
+    s.late = .Some(late)
+    if ahead { return }
+    s.land(mut w, frame.more)?
+    s.nudge()
+}
+
+fn Screen.nudge(mut s: Screen) needs { Vk, screen.C, std.Unsafe } {
+    // Behind frames that wait, it could wait for ever.
+    if !s.ahead.is_empty() && s.ahead[0].waiting() { s.share[0].nudge.frames += 1; return }
+    try { s.share[0].nudge.give(mut s.gpu)? } catch { screen.Broken { .. } => s.refuse() }
+}
+
+/// Hand over the last frame if that is still to be done, as soon as the GPU has finished it. Being woken for that takes
+/// longer than a frame often has left, so in a `hurry` watch for it instead, for up to 0.2 ms.
+fn Screen.land(mut s: Screen, mut w: Window, hurry: bool) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let .Some(l) = s.late else { return }
+    let from = std.sys.Clock.now()
+    let patience: u64 = if hurry { 0 } else { WAIT }
+    loop {
+        // A slow frame must not keep the desktop waiting for the one before.
+        if hurry && s.kept is .Some(k) {
+            let next = w.next_hold(std.sys.Clock.now())
+            if next != .Keep { s.give(mut w, k, next == .Ask)? }
+        }
+        if s.drawn(l.frame, patience)? { break }
+        if std.sys.Clock.now() - from > 200000 { patience = if s.kept.is_some() { 50000 } else { WAIT } }
+    }
+    s.late = .None
+    s.done.count(l)
+    let next: Next = if hurry { w.next_hold(std.sys.Clock.now()) } else { .Give }
+    if next == .Keep {
+        s.drop_kept()
+        s.kept = .Some(l)
+        return
+    }
+    s.give(mut w, l, next == .Ask)?
+}
+
+/// Hand over a finished frame, and forget the one that was kept, as it is no newer.
+fn Screen.give(mut s: Screen, mut w: Window, l: Late, ask: bool) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    if s.kept is .Some(k) && k.image == l.image { s.kept = .None } else { s.drop_kept() }
+    if l.sight is .Some(x) {
+        if ask {
+            if w.hold.given { w.watch()? }
+            w.ask(Sight { target: w.hold.due(), ..x }, std.sys.Clock.now())?
+        } else { w.follow(x)? }
+    }
+    s.share[0].commit(l.image, s.chain.size)
+    s.given.count(l)
+}
+
+fn Given.count(mut g: Given, l: Late) needs { std.sys.Clock } {
+    g = Given { frames: g.frames + 1, at: std.sys.Clock.now(), read: if l.sight is .Some(x) { x.read } else { 0 } }
+}
+
+fn Screen.drop_kept(mut s: Screen) { if s.kept is .Some(k) { s.share[0].unused(k.image); s.kept = .None } }
+
+/// Whether the GPU has finished frame `f`, waiting for that for up to `ns`.
+fn Screen.drawn(mut s: Screen, f: u64, ns: u64) -> bool needs { Vk, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    if s.paint.marks is .Some(m) && !s.fenced[f] {
+        let from = std.sys.Clock.now()
+        while !m.seen(f) {
+            // Reading the clock also has the mark read afresh each time.
+            let waited = std.sys.Clock.now() - from
+            if ns == 0 { return false }
+            // Only the driver can tell a long wait from a GPU that was lost.
+            if waited > ns { s.idle()?; return true }
+            std.sys.Clock.sleep(std.time.nanos(50000))
+        }
+        return true
+    }
+    let done = Vk.wait_fence(s.gpu.device, 1, s.fences[f..f + 1], 1, ns)
+    ok(done, "vkWaitForFences")?
+    done != TIMEOUT
+}
+
+/// Have the GPU start on a frame. A fence lets us sleep until it is finished, but if there are `more` to come at once, its
+/// mark will do where there is one.
+fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, picture: u64, more: bool) needs { Vk, Card, Found, screen.C, std.Unsafe } fails { screen.Broken } {
+    let f = s.frame
+    let ours = s.chain.swapchain.raw == 0
+    let ahead = ours && more && !s.ahead.is_empty()
+    // The frames that wait are of no use to one that they do not suit.
+    if ours && !s.ahead.is_empty() && s.ahead[0].waiting() && (!ahead || s.ahead[0].covered != eye.is_some()) { s.idle()? }
+    if back != s.chain.back {
+        s.idle()?
+        s.chain.back = back
+        s.chain.record(s.paint, s.buffers)?
+    }
+    if picture == 0 || s.holds[f] != picture {
+        s.buffers[f].fill(s.bodies[f], verts, eye, s.paint.ends)?
+        s.holds[f] = picture
+    }
+    s.frame = (f + 1) % FRAMES
+    s.fenced[f] = !ahead
+    if ahead { return s.let_start(f, eye.is_some())? }
+    ok(Vk.reset_fence(s.gpu.device, 1, s.fences[f..f + 1]), "vkResetFences")?
+    let which = if ours && eye.is_some() { FRAMES + f } else { f }
+    ok(Vk.submit(s.gpu.queue, 1, s.chain.submits[s.image.to_u64() * each(ours) + which], .Some(s.fences[f])), "vkQueueSubmit")?
+}
+
+/// Let the GPU start on the next frame, which uses buffer `f`. If none waits, send some.
+fn Screen.let_start(mut s: Screen, f: u64, covered: bool) needs { Vk, screen.C, Card, std.Unsafe } fails { screen.Broken } {
+    if s.paint.marks is .Some(m) { m.clear(f) }
+    let n = s.ahead[0].begun + 1
+    if s.ahead[0].waiting() { return s.ahead[0].begin(s.gpu, n)? }
+    let image = s.image.to_u64()
+    let looked = false
+    for i in 0..AHEAD {
+        s.share[0].images[image].sent = true
+        s.ahead[0].add(n + i, s.chain.submits[image * each(true) + (f + i) % FRAMES + (if covered { FRAMES } else { 0 })], image)
+        let next = s.share[0].free()
+        if next.is_none() && !looked { looked = true; s.share[0].look()?; next = s.share[0].free() }
+        let last = i + 1 == AHEAD || next.is_none()
+        if last { ok(Vk.submit_all(s.gpu.queue, (i + 1).to_u32(), s.ahead[0].list, .None), "vkQueueSubmit")?; s.ahead[0].sent += i + 1; break }
+        if next is .Some(x) { image = x }
+    }
+    s.ahead[0].covered = covered
+    s.ahead[0].begun = n
+}
+
+/// Have the swapchain show it.
+fn Screen.show(mut s: Screen) needs { Vk } fails { screen.Broken } {
+    let shown = Vk.present(s.gpu.queue, s.chain.presents[s.image.to_u64()])
+    if shown == OUT_OF_DATE || shown == SUBOPTIMAL { s.stale = true } else { ok(shown, "vkQueuePresentKHR")? }
+}
+
+/// Wait until the GPU has drawn the last frame, and say when it had.
+pub fn Screen.finish(s: Screen) -> u64 needs { Vk, std.sys.Clock } fails { screen.Broken } {
+    if s.chain.swapchain.raw == 0 { return s.given.at }
+    let f = (s.frame + FRAMES - 1) % FRAMES
+    ok(Vk.wait_fence(s.gpu.device, 1, s.fences[f..f + 1], 1, WAIT), "vkWaitForFences")?
+    std.sys.Clock.now()
+}
+
+/// Sleep until `at`, when the next frame is due. Until the GPU is done with the last one, that is no waiting.
+pub fn Screen.rest(mut s: Screen, at: u64) needs { Vk, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let from = std.sys.Clock.now()
+    let done = true
+    // Being woken from this takes as long as from any sleep.
+    if s.chain.swapchain.raw != 0 { done = s.drawn((s.frame + FRAMES - 1) % FRAMES, at.saturating_sub(from + 60000))? }
+    let ready = std.sys.Clock.now()
+    rest(s.awake, at)?
+    if done { s.waited += std.sys.Clock.now() - ready }
+}
+
+pub fn Screen.close(move s: Screen) needs { Showing, std.Unsafe } fails { screen.Broken } {
+    s.idle()?
+    let Screen { gpu, paint, chain, buffers, fences, free, share, awake, ahead, .. } = move s
+    Chain.close(move chain, gpu)
+    for x in move share {
+        x.drop_images(gpu)
+        Share.close(move x, gpu)
+    }
+    for a in move awake { Awake.close(move a) }
+    for a in move ahead { Ahead.close(move a, gpu) }
+    for b in buffers { b.close(gpu) }
+    for f in fences { Vk.destroy_fence(gpu.device, f, .None) }
+    for f in free { Vk.destroy_fence(gpu.device, f, .None) }
+    paint.close(gpu)
+    Gpu.close(move gpu)
+}

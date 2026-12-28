@@ -1,0 +1,26 @@
+/// Learning that the GPU has finished a frame without a fence. A fence stops NVIDIA's GPUs for 2 us after every frame, and
+/// so does a semaphore that counts. Having the GPU write a number into memory once it is done with everything before that
+/// costs nothing that we could measure. NVIDIA's driver has AMD's extension for this. Only frames in our own images that
+/// follow each other at once use it, as others have time for a fence, which lets the CPU sleep.
+namespace screen.linux
+
+/// A number for each frame in flight: 0, and 1 once the GPU has finished it.
+@derive(Copy) pub struct Marks { call: u64, room: Mapped }
+
+/// Far enough apart that the CPU watching one does not slow down the GPU writing another.
+const APART: u64 = 64
+
+fn Marks.open(g: Gpu) -> Marks needs { Vk } fails { screen.Broken } {
+    let call = find(g, c"vkCmdWriteBufferMarkerAMD")?
+    // The PC's own memory, and cached, because the CPU watches it.
+    let seen = MEM_VISIBLE | MEM_COHERENT
+    Marks { call: call, room: g.buffer(FRAMES * APART, USE_COPY_TO, [seen | MEM_CACHED, seen])? }
+}
+
+/// Record the mark for frame `f`, after everything else in it.
+fn Marks.record(m: Marks, c: Commands, f: u64) needs { Found } { Found.mark(m.call, c, STAGE_BOTTOM, m.room.buffer, f * APART, 1) }
+
+fn Marks.at(m: Marks, f: u64) -> std.ffi.MutPtr<u32> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(m.room.at.raw() + f * APART) }
+/// Only while the GPU is not at work on frame `f`.
+fn Marks.clear(m: Marks, f: u64) needs { std.Unsafe } { m.at(f).write(0) }
+fn Marks.seen(m: Marks, f: u64) -> bool needs { std.Unsafe } { m.at(f).read() != 0 }

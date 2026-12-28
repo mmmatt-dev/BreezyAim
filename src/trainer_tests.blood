@@ -1,0 +1,740 @@
+/// Tests that need the disk or a process. Some run ./aim, so build first.
+namespace aim
+
+/// Two seconds of a target that turns at random.
+fn test_range() -> Scenario {
+    Scenario { name: "Test range", id: .Some("test-range"), source: "custom", seconds: whole(2), radius: whole(25), speed: whole(650), accel: whole(2000),
+        jump: whole(270), height: whole(40), gravity: whole(294), near: whole(700), far: whole(1100), lr_min: real(0.75), lr_max: real(1.3),
+        fb_min: real(0.4), fb_max: real(1.2), chance: real(0.2), interval: real(0.1) }
+}
+
+fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// A new empty library.
+fn fresh(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let home = "${std.sys.temp_dir()}/aim-test-${std.sys.Process.pid()}-$name"
+    if std.sys.Fs.exists(home)? { std.sys.Fs.remove_tree(home)? }
+    std.sys.Fs.make_dir_all(home)?
+    home
+}
+
+fn orbit(seed: u64, setup: Setup) -> Rules fails { Problem } { make_rules(Scenario { name: "Orbit" }, setup, seed, Look.defaults())? }
+
+/// A still target straight ahead.
+fn still(seconds: f64) -> Scenario {
+    let base = Scenario { name: "Orbit" }
+    base.seconds = real(seconds)
+    base.speed = real(0.0)
+    base.chance = real(0.0)
+    base
+}
+
+fn move_at(ns: u64, dx: f32, dy: f32) -> Input { Input { timestamp: ns, apply: ns, dx: dx, dy: dy, button: 0, down: 0 } }
+fn press_at(ns: u64, down: u32) -> Input { Input { timestamp: ns, apply: ns, dx: 0.0, dy: 0.0, button: 1, down: down } }
+
+fn setting_at(ns: u64, button: u32, value: f64) -> Input {
+    let bits = value.to_bits()
+    Input { timestamp: ns, apply: ns, dx: std.f32.from_bits((bits & 0xffffffff).to_u32()), dy: std.f32.from_bits((bits >> 32).to_u32()),
+        button: button, down: 0 }
+}
+
+fn keep(home: str, rules: Rules, events: [Input], kind: str) -> Row
+        needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let runs = Runs.open(home)?
+    runs.save(rules, Look.defaults(), simulate(rules, events).score, events, kind)?
+}
+
+test "orbit matches the first release" {
+    assert orbit(9, Setup {})?.variant == orbit(37, Setup {})?.variant
+    let slow = orbit(37, Setup { speed: 80.0 })?
+    assert slow.duration == 60000 && orbit(37, Setup { speed: 1000.0 })?.duration == 60000
+    assert orbit(37, Setup { speed: 80.0, duration: .Some(90.5) })?.duration == 90500
+    let traces: Vec<Vec<Sample>> = []
+    for setup in [Setup {}, Setup { speed: 80.0 }, Setup { size: 118.125 }] {
+        let rules = orbit(37, setup)?
+        let run = Run.new(rules.engine())
+        run.until = 6001
+        run.advance(rules.engine(), [], rules.duration)
+        traces.push(run.samples.clone())
+    }
+    for i in 0u64..1200 {
+        let a = traces[0][i * 4]
+        let b = traces[1][i * 5]
+        let c = traces[2][i * 4]
+        assert a.target_yaw == b.target_yaw && a.target_pitch == b.target_pitch && a.radius == b.radius
+        assert a.target_yaw == c.target_yaw && c.radius > a.radius
+    }
+}
+
+test "scenarios an older version took from another game are left out, but their runs still replay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("import")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let theirs = Scenario { name: "Theirs", id: .None, source: "c3086bd655805e1c", ..test_range() }
+        keep_scenario(home, theirs)?
+        keep_scenario(home, test_range())?
+        let row = keep(home, make_rules(theirs, Setup {}, 5, Look.defaults())?, [], "simulation")?
+        assert library(home)?.len() == breezy_bench().len() + 1 && lookup(home, "Test range")?.speed.value == 650.0
+        assert (try lookup(home, "Theirs")).ok().is_none()
+        Runs.open(home)?.load(row.run)?.replay(0, 0)?
+        std.sys.Fs.write_atomic("$home/range.sce", "Name=Range\n")?
+        assert (try import_scenario(home, "$home/range.sce")).ok().is_none()
+    }
+}
+
+test "8 kHz input with a late event survives saving" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("events")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let rules = orbit(2, Setup {})?
+        let events: Vec<Input> = [press_at(125000, 1), press_at(250000, 0)]
+        for i in 3u64..8003 { events.push(move_at(i * 125000, 0.125, -0.25)) }
+        assert simulate(rules, events).score.hit == 125000
+        // An out-of-order timestamp keeps the later time it was applied.
+        events.push(Input { timestamp: 42, apply: 1100000000, dx: 1.25, dy: -2.5, button: 0, down: 0 })
+        let row = keep(home, rules, events, "simulation")?
+        let runs = Runs.open(home)?
+        let s = runs.load("latest")?
+        assert s.meta.run == row.run && event_bytes(s.events).view_of() == event_bytes(events).view_of()
+        let raw = query_window(s, 0, 10, 10, true)?.events
+        assert raw[raw.len() - 1].text.contains("\"applied_ns\":1100000000")
+        assert !find_moments(s, 5)?.is_empty()
+        let path = "${runs.folder}/${row.run}.aat"
+        let bytes = std.sys.Fs.read(path)?
+        assert bytes.len() < event_bytes(events).len()
+        std.sys.Fs.write_atomic(path, bytes.view_of()[0..bytes.len() - 1])?
+        let damaged: Option<Saved> = try runs.load("latest")
+        assert damaged.is_none()
+        let outside: Option<Saved> = try runs.load("../../settings")
+        assert outside.is_none()
+    }
+}
+
+test "aim changes apply mid-run and replay exactly" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("aim")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let look = Look.defaults()
+        look.sensitivity = 0.05
+        let rules = make_rules(Scenario { name: "Orbit" }, Setup {}, 1, look)?
+        let events = [move_at(0, 10.0, 0.0), setting_at(MS, 257, 0.033000000000001), setting_at(MS, 258, 110.0),
+            setting_at(MS, 259, 1600.0), setting_at(MS, 260, 1.0), move_at(MS, 10.0, 0.0)]
+        keep(home, rules, events, "player")?
+        let s = Runs.open(home)?.load("latest")?
+        assert std.f64.abs(s.replay(0, 2)?.samples[1].yaw - 0.83) < 0.000001
+        let changes = s.verified().aim_changes
+        assert changes.len() == 4 && changes[0].value == "0.033000000000001" && changes[3].value == "\"overwatch\""
+    }
+}
+
+test "turns are counted across the yaw seam" {
+    // Travel right across +180, reverse once, then return over the seam.
+    let samples: Vec<Sample> = []
+    for ms in 0u64..900 {
+        let travelled = std.num.min(ms.to_f64(), 800.0 - ms.to_f64())
+        let yaw = wrap_degrees(179.0 + travelled * 0.01)
+        let error = if ms >= 400 && ms < 550 { 2.0 } else { 0.0 }
+        samples.push(Sample { ms: ms, yaw: yaw + error, pitch: 0.0, target_yaw: yaw, target_pitch: 0.0, radius: 1.0,
+            horizontal_radius: 1.0, error: error, firing: 1 })
+    }
+    let turns = analyse_turns("test", samples)
+    assert turns.total_turns == 1 && turns.past_old_edge_at_100ms == 1
+    let want: [f64; 4] = [100.0, 0.0, 100.0, 100.0]
+    for i in 0u64..4 { assert (turns.on_target_pct[i].pct ?? -1.0) == want[i] }
+}
+
+test "every shape has its own variant, silhouette and replay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("shapes")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        // 2.5 degrees above centre: outside a sphere, inside the upright pill.
+        let look = Look.defaults()
+        look.sensitivity = 0.05
+        let seen: Vec<str> = []
+        for shape in SHAPES.split(" ") {
+            let rules = make_rules(still(0.5), Setup { shape: shape.clone() }, 3, look)?
+            assert !seen.contains(rules.variant)
+            seen.push(rules.variant.clone())
+            let row = keep(home, rules, [move_at(0, 0.0, 50.0), press_at(0, 1)], "simulation")?
+            let s = Runs.open(home)?.load(row.run)?
+            let point = query_window(s, 0, 1, 10, false)?.samples[0]
+            let pill = shape == "pill"
+            assert row.shape == shape && row.score_pct == (if pill { 100.0 } else { 0.0 })
+            assert (point.error <= point.radius) == pill
+            assert (point.horizontal_radius > 2.5) == (shape == "horizontal")
+            assert find_moments(s, 5)?.is_empty() == pill
+        }
+    }
+}
+
+test "switches happen on schedule at any speed" {
+    let base = fixture("Pinpoint Switch")?
+    let after: Vec<f64> = []
+    let steps: [(f64, u64); 2] = [(100.0, 899), (50.0, 1799)]
+    for item in steps {
+        let rules = make_rules(base, Setup { speed: item.0 }, 12, Look.defaults())?
+        let run = Run.new(rules.engine())
+        run.from = item.1
+        run.until = item.1 + 2
+        run.advance(rules.engine(), [], rules.duration)
+        assert run.samples[0].target_yaw == 0.0 && std.f64.abs(run.samples[1].target_yaw) > 8.0
+        after.push(run.samples[1].target_yaw)
+    }
+    assert after[0] == after[1]
+}
+
+fn hold(ms: u64) -> Vec<Input> { [press_at(0, 1), press_at(ms * MS, 0)] }
+
+test "scorecards use earlier complete player runs of the same setup" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("card")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let base = still(2.25)
+        let rules = make_rules(base, Setup {}, 5, Look.defaults())?
+        let first = keep(home, rules, hold(1800), "player")?
+        keep(home, rules, hold(2000), "simulation")?
+        // An interrupted run.
+        let part = rules.clone()
+        part.duration = 2100
+        let score = simulate(part, hold(2000)).score
+        let list = Runs.open(home)?
+        list.save(rules, Look.defaults(), score, hold(2000), "player")?
+        keep(home, make_rules(base, Setup { shape: "pill" }, 5, Look.defaults())?, hold(2000), "player")?
+        keep(home, make_rules(base, Setup { size: 110.0 }, 5, Look.defaults())?, hold(2000), "player")?
+        let last = keep(home, rules, hold(900), "player")?
+        let runs = Runs.open(home)?
+        let card = scorecard(runs, runs.load(last.run)?)?
+        assert (card.best ?? 0.0) == first.score_pct && card.recent.len() == 1 && card.recent[0] == 80.0
+        let want: [(u64, f64); 3] = [(1000u64, 90.0), (2000u64, 45.0), (2250u64, 40.0)]
+        for i in 0u64..3 { assert card.timeline[i].ms == want[i].0 && card.timeline[i].score_pct == want[i].1 }
+        assert (card.row.accuracy_pct ?? 0.0) == 100.0
+        assert runs.history(.None, .Some(last.variant.clone()), 20).len() == 4
+        let other = compare_runs(runs.load(first.run)?, runs.load(runs.rows[3].run)?)?
+        assert !other.comparable
+    }
+}
+
+test "the run list survives a missing, short or cut-off index" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("index")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let rules = make_rules(still(0.5), Setup {}, 5, Look.defaults())?
+        for _ in 0..3 { keep(home, rules, [press_at(0, 1)], "player")? }
+        let want = std.json.encode(Runs.open(home)?.rows)
+        let index = "$home/runs/index.jsonl"
+        let good = std.text.from_utf8_lossy(std.sys.Fs.read(index)?)
+        std.sys.Fs.remove(index)?
+        assert std.json.encode(Runs.open(home)?.rows) == want
+        std.sys.Fs.write_atomic(index, good[..good.len() - 40])?
+        assert std.json.encode(Runs.open(home)?.rows) == want
+        std.sys.Fs.write_atomic(index, "")?
+        assert std.json.encode(Runs.open(home)?.rows) == want
+        // A run the player deleted leaves the list.
+        let rows = Runs.open(home)?.rows
+        std.sys.Fs.remove("$home/runs/${rows[0].run}.aat")?
+        assert Runs.open(home)?.rows.len() == 2
+    }
+}
+
+test "families group matching scenarios and tune apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("families")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let kept = [test_range(), test_range(), test_range(), test_range()]
+        kept[1].radius = whole(31)
+        kept[2].timescale = real(0.8)
+        kept[3].near = whole(800)
+        for i in 0..4u64 {
+            kept[i].id = .None
+            kept[i].name = "Test range${["", " Large", " Slow", " Far"][i]}"
+            keep_scenario(home, kept[i])?
+        }
+        let found = false
+        for family in family_names(home)? {
+            if family.name == "Test range" { found = family.versions.len() == 3 && !family.versions.contains("Test range Far") }
+        }
+        assert found
+        let base = lookup(home, "Test range")?
+        let setup = Setup { speed: 83.5, size: 130.125, shape: "pill" }
+        write_tuning(home, base, setup)?
+        assert read_tuning(home, base)? == setup
+        assert read_tuning(home, lookup(home, "Test range Large")?)? == Setup {}
+        let refused: Option<Option<str>> = try call(home, "tune", json("{\"scenario\":\"Test range\",\"speed\":0}"))
+        assert refused.is_none() && read_tuning(home, base)? == setup
+    }
+}
+
+fn change(home: str, text: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    json(settings_command(home, json(text))?)
+}
+
+test "settings convert units, keep each game's presets and reset" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("settings")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let a = change(home, "{\"unit\":\"overwatch\",\"value\":5,\"sens_presets\":[6,3,5]}")?
+        assert std.f64.abs((number_arg(a, "sensitivity") ?? 0.0) - 0.033) < 0.0000001
+        assert (a.get("sens_presets")?).encode() == "[3.0,5.0,6.0]"
+        let b = change(home, "{\"unit\":\"cm360\",\"dpi\":1600}")?
+        assert std.f64.abs((number_arg(b, "value") ?? 0.0) - 914.4 / (1600.0 * 0.033)) < 0.000001
+        assert (change(home, "{\"unit\":\"overwatch\"}")?.get("sens_presets")?).encode() == "[3.0,5.0,6.0]"
+        for bad in ["{\"value\":0}", "{\"dpi\":0}", "{\"fov_presets\":[]}", "{\"sens_presets\":[1,1,1,1,1,1,1,1,1]}", "{\"tracking_hz\":41}",
+            "{\"walls\":\"unknown\"}", "{\"key_fire\":\"space\"}", "{\"key_fire\":\"nope\"}", "{\"crosshair_size\":0}", "{\"display\":17}", "{\"fps_limit\":29}", "{\"fps_limit\":10001}", "{\"fps_limit\":60.5}"] {
+            let refused: Option<str> = try settings_command(home, json(bad))
+            assert refused.is_none()
+        }
+        change(home, "{\"fps_limit\":1000,\"fps_meter\":\"off\",\"theme\":\"sand\"}")?
+        // The window saves what the player changed, but not the aim this launch was given.
+        let before = read_settings(home)?
+        before.sensitivity = 0.123
+        let after = before.clone()
+        after.set("ceiling", json("\"plain\""))?
+        save_changes(home, mut before, after)?
+        let saved = json(read_settings(home)?.json())
+        assert (text_arg(saved, "ceiling") ?? "") == "plain" && (text_arg(saved, "fps_meter") ?? "") == "off"
+        assert (number_arg(saved, "sensitivity") ?? 0.0) == 0.033 && (number_arg(saved, "fps_limit") ?? 0.0) == 1000.0
+        // Watching a run keeps how it looked, but uses the player's own keys and screen.
+        change(home, "{\"crosshair\":\"circle\",\"key_fire\":\"Mouse2\",\"key_pause\":\"f5\",\"display_mode\":\"fullscreen\"}")?
+        let mine = read_settings(home)?
+        let recorded = Look.defaults()
+        recorded.localise(mine)
+        assert recorded.choices[CROSSHAIR] == 0 && recorded.numbers[FPS_LIMIT] == 1000 && recorded.keys[FIRE] == (MOUSE | 2)
+        assert recorded.choices[DISPLAY_MODE] == 1 && (text_arg(json(mine.json()), "key_pause") ?? "") == "f5"
+        // Enhanced VSync and tearing cannot both be on, and asking for one turns the other off.
+        change(home, "{\"allow_tearing\":\"on\",\"enhanced_vsync\":\"off\",\"fps_presets\":[60,500]}")?
+        assert read_settings(home)?.tears() == !(std.os.target() is .MacOs) && !read_settings(home)?.keeps_pace()
+        change(home, "{\"enhanced_vsync\":\"on\"}")?
+        assert read_settings(home)?.choices[TEARING] == 0 && read_settings(home)?.keeps_pace()
+        change(home, "{\"allow_tearing\":\"on\"}")?
+        assert read_settings(home)?.choices[ENHANCED_VSYNC] == 0 && read_settings(home)?.fps_presets == [60.0, 500.0]
+        for bad in ["{\"allow_tearing\":\"on\",\"enhanced_vsync\":\"on\"}", "{\"fps_presets\":[20]}", "{\"fps_presets\":[60.5]}"] {
+            let done: Option<std.json.Value> = try change(home, bad)
+            assert done.is_none()
+        }
+        // A file edited by hand, or an open game saving its own change after the other was turned on elsewhere.
+        for text in ["{\"enhanced_vsync\":\"on\",\"allow_tearing\":\"on\"}", "{\"allow_tearing\":\"on\",\"vsync\":\"on\"}"] {
+            let l = Look.defaults()
+            l.read(json(text), true)?
+            assert l.choices[ENHANCED_VSYNC] + l.choices[TEARING] == 1
+        }
+        change(home, "{\"enhanced_vsync\":\"off\",\"allow_tearing\":\"off\"}")?
+        let opened = read_settings(home)?
+        let edited = opened.clone()
+        edited.choices[TEARING] = 1
+        change(home, "{\"enhanced_vsync\":\"on\"}")?
+        save_changes(home, mut opened, edited)?
+        assert read_settings(home)?.choices[TEARING] == 1 && read_settings(home)?.choices[ENHANCED_VSYNC] == 0
+        // Settings saved before it was renamed.
+        let old = Look.defaults()
+        old.set("vsync", json("\"on\""))?
+        assert old.choices[ENHANCED_VSYNC] == 1
+        // Any colour, and the names from before there were more. What matches a preset takes its name.
+        let painted = change(home, "{\"target\":\"#Ff8000\",\"theme\":\"203040\",\"accent\":\"#ffffff\",\"crosshair_colour\":\"#00ff00\",\"feedback\":\"on\",\"crosshair_outline\":\"on\"}")?
+        for want in [("target", "#ff8000"), ("theme", "#203040"), ("accent", "#ffffff"), ("crosshair_colour", "green"), ("feedback", "mint"), ("crosshair_outline", "black")] {
+            assert (text_arg(painted, want.0) ?? "") == want.1
+        }
+        let look = read_settings(home)?
+        assert look.target_colour(false) == 0xff8000 && look.target_colour(true) == 0x57ffd6 && look.palette().wall == 0x203040
+        for bad in ["#ff800", "#ff80000", "gg0000", "teal", ""] {
+            let done: Option<std.json.Value> = try change(home, "{\"target\":\"$bad\"}")
+            assert done.is_none()
+        }
+        change(home, "{\"reset\":true}")?
+        let plain = read_settings(home)?
+        assert plain.crosshair_colour(false) == 0x00ff00 && plain.colour(CROSSHAIR_OUTLINE) == .Some(DARK)
+        assert plain.choice_name(TARGET) == "ice" && plain.choice_name(FEEDBACK) == "blue"
+        assert read_settings(home)?.json() == Look.defaults().json()
+        assert orbit(3, Setup {})?.variant == make_rules(Scenario { name: "Orbit" }, Setup {}, 3, after)?.variant
+    }
+}
+
+fn ask(home: str, method: str, params: str) -> std.json.Value
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    json(answer(home, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}") ?? "")
+}
+
+fn tool(home: str, name: str, args: str) -> str
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    ask(home, "tools/call", "{\"name\":\"$name\",\"arguments\":$args}").encode()
+}
+
+test "MCP answers, reports errors and shares the CLI's commands" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("mcp")?
+        keep_scenario(home, fixture("Orbit")?)?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        assert ask(home, "initialize", "{\"protocolVersion\":\"2025-06-18\"}").encode().contains("\"protocolVersion\":\"2025-06-18\"")
+        assert ask(home, "tools/list", "{}").get("result")?.get("tools")?.len() == TOOLS.len()
+        assert tool(home, "simulate", "{\"scenario\":\"Orbit\",\"seed\":7,\"speed\":90.5}").contains("\"isError\":false")
+        assert tool(home, "run_summary", "{\"run\":\"latest\"}").contains("\\\"verified\\\":true")
+        assert tool(home, "analyse_turns", "{\"run\":\"latest\"}").contains("\"isError\":false")
+        for bad in [("simulate", "{\"scenario\":\"Orbit\",\"speed\":-1}"), ("simulate", "{\"scenario\":\"Orbit\",\"sped\":1}"),
+            ("run_summary", "{}"), ("missing", "{}"), ("benchmark", "{\"suite\":\"none\"}")] {
+            assert tool(home, bad.0, bad.1).contains("\"isError\":true")
+        }
+        assert answer(home, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
+        assert (answer(home, "not JSON") ?? "").contains("-32600")
+        assert ask(home, "unknown", "{}").encode().contains("-32601")
+        for t in TOOLS { assert !usage(t).is_empty() && json(t.schema()).is_object() }
+    }
+}
+
+/// Whole numbers agents might send, mostly near a limit.
+fn any_whole(mut t: std.Tape) -> u64 {
+    let kind = t.pick(4)
+    if kind == 0 { t.uint_span(0, 100) } else if kind == 1 { t.uint_span(0, 100000) }
+    else if kind == 2 { std.u64.MAX - t.uint_span(0, 20000) } else { 1u64 << t.uint_span(0, 63) }
+}
+
+/// A trap here would end the MCP server.
+test "no numbers in a query stop the server" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let rules = orbit(1, Setup {})?
+    rules.duration = 200
+    let summary = summarise(simulate(rules, []).score)
+    let s = Saved { rules: rules, events: [], meta: Meta { run: "x", rules: rules.clone(), look: "{}", summary: summary, kind: "simulation", complete: true } }
+    for _ in 0..100u64 {
+        let start = any_whole(mut t)
+        let end = any_whole(mut t)
+        let step = any_whole(mut t)
+        if (try query_window(s, start, end, step, t.pick(2) == 1)).ok() is .Some(reply) {
+            assert start < end && end - start <= 10000 && !reply.samples.is_empty() && reply.samples.len() <= 1000
+        }
+        let limit = any_whole(mut t)
+        assert (try find_moments(s, limit)).is_ok() == (limit >= 1 && limit <= 50)
+    }
+    // The longest window and the most samples still work.
+    assert (try query_window(s, 0, 10000, 10, false)).is_ok() && (try query_window(s, 0, 1000, 1, false)).is_ok()
+    assert (try query_window(s, 0, 10001, 11, false)).is_err() && (try query_window(s, 0, 1001, 1, false)).is_err()
+}
+
+test "each movement is timed to the first frame shown that has it" {
+    let shot = Shot { renderer: "", width: 0, height: 0, frames: [], inputs: [], ready: [], handed: 0, screen: [], refreshes: 0, repeated: 0, uneven: [], growth: 0, faults: 0, preemptions: 0 }
+    // Reported out of order. The frame that looked at 20 was never shown, and nothing shows the last movement.
+    shot.follow([(30, 48), (10, 18), (40, 58)], [(10, 5), (20, 12), (30, 25), (50, 45)], 0, 10)
+    assert shot.screen == [13, 36, 23]
+    assert shot.refreshes == 4 && shot.repeated == 2
+    // The first two pictures are 20 apart in the game and 30 on the screen.
+    assert shot.uneven == [10, 0]
+}
+
+test "a movement arrives with the first frame that had looked for input after it" {
+    // Moved at 5, 12 and 25, taken in by frames that looked at 10, 20 and 30.
+    let u = Underway { list: [(5, 10), (12, 20), (25, 30)] }
+    let took: Vec<u64> = []
+    u.arrive(14, 10, mut took)
+    u.arrive(15, 10, mut took)
+    // The frame that looked at 20 was left out for the one after.
+    u.arrive(40, 30, mut took)
+    assert took == [9, 28, 15] && u.list.is_empty()
+    // Keep one movement in flight while earlier ones arrive, then reuse the queue.
+    u.list.push((41, 45))
+    for at in 46..100u64 {
+        u.list.push((at, at + 4))
+        u.arrive(at + 3, at + 3, mut took)
+        assert took[took.len() - 1] == (if at == 46 { 8 } else { 4 })
+    }
+    u.arrive(110, 110, mut took)
+    assert took.len() == 58 && took[57] == 11 && u.list.is_empty()
+}
+
+test "percentiles need enough samples" {
+    let values: Vec<u64> = []
+    for n in 1u64..10001 { values.push(n * MS) }
+    let all = spread(values)
+    assert (all.p50 ?? 0.0) == 5000.0 && (all.p99 ?? 0.0) == 9900.0 && (all.p999 ?? 0.0) == 9990.0
+    assert (all.p9999 ?? 0.0) == 9999.0 && (all.max ?? 0.0) == 10000.0
+    values.truncate(100)
+    let few = spread(values)
+    assert few.p99.is_some() && few.p999.is_none()
+    assert spread([]).max.is_none()
+}
+
+/// Run a program without touching the desktop or the speakers.
+fn quietly(home: str, words: [str]) -> std.sys.BytesOutput
+        needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    let env: Vec<str> = ["AIM_HEADLESS=1", "AIM_SOUND=null", "AIM_HOME=$home"]
+    for v in std.sys.Env.vars() { if !v.0.starts_with("AIM_") { env.push("${v.0}=${v.1}") } }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 60000 * MS
+    std.sys.run_bytes(cmd, 0)?
+}
+
+fn passed(out: std.sys.BytesOutput) -> bool needs { std.sys.Stdio } {
+    if out.status is .Code(0) { return true }
+    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.stderr))
+    false
+}
+
+fn bench_play(home: str, seconds: str, last: str) -> std.sys.BytesOutput needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let out = quietly(home, ["./aim", "bench", "--suite=play", "--start=1", "--seconds=$seconds", "--repeat=1", "--json", last.clone()])?
+    assert (if out.status is .Code(0) { "" } else { std.text.from_utf8_lossy(out.stderr) }) == ""
+    out
+}
+
+/// Three seconds of holding fire and moving at 1 kHz.
+fn keep_busy_run(home: str, origin: str)
+        needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let events: Vec<Input> = [press_at(0, 1)]
+    for i in 1u64..2999 { events.push(move_at(i * MS, if i % 200 < 100 { 1.0 } else { -1.0 }, 0.0)) }
+    let _ = keep(home, make_rules(still(3.0), Setup {}, 5, Look.defaults())?, events, origin)?
+}
+
+// Benchmarks take seconds, and Blood runs separate tests at the same time.
+test "a benchmark plays the run that comes with the game until there is a real one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("bench-sample")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        keep_busy_run(home, "simulation")?
+        // Simulations have no natural movement, so until there is a real run it plays the one that comes with the game.
+        let sample = json(std.text.from_utf8_lossy(bench_play(home, "0.4", "--save=false")?.stdout))
+        assert text_arg(sample.get("conditions")?, "run") == .Some(SAMPLE_RUN.clone()) && !std.sys.Fs.exists("$home/bench/replay.json")?
+        assert (number_arg(sample.get("result")?.get("play")?, "inputs") ?? 0.0) > 200.0
+    }
+}
+
+test "benchmarks replay real input and compare with a baseline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("bench")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        keep_busy_run(home, "player")?
+        let first = json(std.text.from_utf8_lossy(bench_play(home, "0.4", "--save")?.stdout))
+        let play = first.get("result")?.get("play")?
+        assert std.f64.abs((number_arg(play, "inputs") ?? 0.0) - 400.0) <= 20.0
+        assert (number_arg(play.get("input_to_frame_ms")?, "p50") ?? 99.0) < 50.0
+        assert (number_arg(play.get("input_to_present_ms")?, "p50") ?? 99.0) < 50.0
+        assert number_arg(play, "handed_fps") == number_arg(play, "fps")
+        assert (text_arg(first.get("conditions")?, "renderer") ?? "").starts_with("none") && first.get_view("baseline").is_none()
+        let again = json(std.text.from_utf8_lossy(bench_play(home, "0.4", "--save=false")?.stdout)).get("baseline")?
+        assert again.get("differs")?.len() == 0 && again.get("change_pct")?.get_view("play.frame_ms.p50").is_some()
+        let other = json(std.text.from_utf8_lossy(bench_play(home, "0.3", "--save=false")?.stdout)).get("baseline")?
+        assert other.get("differs")?.encode() == "[\"seconds\"]"
+        let page = std.text.from_utf8_lossy(std.sys.Fs.read("$home/bench/report.html")?)
+        assert page.contains("\"frame_tail\":") && !page.contains("/*DATA*/")
+    }
+}
+
+test "a benchmark says when its window closed too early" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("bench-idle")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        keep_busy_run(home, "player")?
+        // A headless window closes as soon as it is idle.
+        let idle = quietly(home, ["./aim", "bench", "--suite=idle", "--start=1", "--seconds=0.4", "--json"])?
+        assert !(idle.status is .Code(0))
+        assert std.text.from_utf8_lossy(idle.stderr).contains("The benchmark window closed before it could be measured")
+    }
+}
+
+/// Put `value` in place of a number in a replay or its scenario, as someone would who knows the format. False if the
+/// scenario could no longer be read at all.
+fn edit_replay(runs: Runs, raw: [u8], key: str, value: str) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let file = raw[..raw.len() - SEAL_BYTES].to_vec()
+    let at = match key { "sensitivity" => 22u64, "elapsed_ms" => 38, "events" => 42, _ => 0 }
+    if at != 0 {
+        let n = std.num.parse_f64(value) ?? 0.0
+        for i in 0..(if at == 22 { 8u64 } else { 4 }) {
+            file[at + i] = ((if at == 22 { n.to_bits() } else { std.f64.clamp(n, 0.0, 4294967295.0).to_u64() }) >> (8 * i) & 255).to_u8()
+        }
+    } else {
+        let id = read_head(raw)?.scene
+        let text = std.json.encode(read_scene(runs.folder, id)?)
+        let from = (text.find("\"$key\":") ?? 0) + key.len() + 3
+        let until = from
+        while until < text.len() && text.byte(until) != ',' && text.byte(until) != '}' { until += 1 }
+        let scene = std.json.decode<Scene>("${text[0..from]}$value${text[until..]}") ?? { return false }
+        write_scene(runs.folder, scene)?
+        let bytes = id_bytes(scene.id())
+        for i in 0..10u64 { file[4 + i] = bytes[i] }
+    }
+    let seal = std.crypto.sha256(file)
+    for b in seal[0..SEAL_BYTES] { file.push(b) }
+    std.sys.Fs.write_atomic("${runs.folder}/${runs.rows[0].run}.aat", file)?
+    true
+}
+
+/// Loading must refuse such a file or give a run that ends.
+test "a replay with changed numbers is refused or ends" (seed: u64) {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("edited-$seed")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let rules = orbit(2, Setup {})?
+        rules.duration = 1000
+        let row = keep(home, rules, [move_at(125000, 1.0, 0.0)], "simulation")?
+        let runs = Runs.open(home)?
+        let path = "${runs.folder}/${row.run}.aat"
+        let raw = std.sys.Fs.read(path)?
+        for wrong in [("rate", "18446744073709551615"), ("rate", "0"), ("elapsed_ms", "18446744073709551615"), ("near", "0"), ("lr_min", "9")] {
+            if !edit_replay(runs, raw, wrong.0, wrong.1)? { continue }
+            let edited: Option<Saved> = try runs.load("latest")
+            assert edited.is_none()
+        }
+        let t = std.tape.fresh(seed)
+        let keys = ["accel", "chance", "far", "fb_max", "fb_min", "gravity", "height", "interval", "jump", "lr_max", "lr_min", "near", "radius",
+            "speed", "timescale", "rate", "size", "duration", "elapsed_ms", "events", "sensitivity"]
+        let values = ["0", "-1", "0.000001", "1", "7.5", "100000", "10000000", "4294967296", "18446744073709551615", "1e300", "-1e300", "null"]
+        for _ in 0..20u64 {
+            if !edit_replay(runs, raw, keys[t.pick(keys.len())], values[t.pick(values.len())])? { continue }
+            let edited: Option<Saved> = try runs.load("latest")
+            let .Some(s) = edited else { continue }
+            let _ = (try s.replay(0, 0)).ok()
+        }
+    }
+}
+
+/// Files from other places may be cut short or have anything in them.
+test "a damaged scenario file is refused or plays" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let whole = definition(fixture("Two Tap Draft")?)
+    for _ in 0..50u64 {
+        let raw = std.bytes.of_str(whole)
+        for _ in 0..t.uint_span(1, 6) {
+            let at = t.pick(raw.len())
+            let kind = t.pick(3)
+            if kind == 0 { raw[at] = t.uint_span(0, 255).to_u8() }
+            if kind == 1 { raw[at] = "0123456789.-e[]{},".byte(t.pick(18)) }
+            if kind == 2 { raw.truncate(at + 1) }
+        }
+        let base = (try read_sheet(raw)).ok() ?? { continue }
+        let rules = (try make_rules(base, Setup {}, seed, Look.defaults())).ok() ?? { continue }
+        // Whatever can be imported can be replayed.
+        rules.check()?
+        rules.duration = std.num.min(rules.duration, 300)
+        assert simulate(rules, []).score.elapsed == rules.duration
+    }
+}
+
+/// Real runs, played on Linux. Replaying checks every step against what was recorded, so scores and replays mean
+/// the same on every system.
+test "runs played on another computer replay exactly" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let runs = Runs { folder: "tests/runs" }
+        let seen: u64 = 0
+        for file in std.sys.Fs.list(runs.folder)? {
+            if !file.name.ends_with(".aat") { continue }
+            let s = runs.load(file.name.replace(".aat", ""))?
+            s.replay(0, 0)?
+            assert s.events.len() > 30000 && s.meta.kind == "player"
+            seen += 1
+        }
+        assert seen == 3
+    }
+}
+
+/// The recorded runs all have a pattern. This keeps targets that turn at random the same on every system.
+test "a target without a pattern moves the same on every computer" {
+    let c = make_rules(fixture("Orbit")?, Setup {}, 42, Look.defaults())?
+    let events: Vec<Input> = [press_at(0, 1)]
+    for i in 1u64..60000 { events.push(move_at(i * MS, if i % 200 < 100 { 1.0 } else { -1.0 }, 0.0)) }
+    assert simulate(c, events).score.digest == 13726997634082387337
+}
+
+test "seeking in a replay gives the same as playing up to there" {
+    let rules = orbit(42, Setup {})?
+    let events = [move_at(99 * MS, 3.0, 1.0), setting_at(100 * MS, AIM_FOV, 90.0), move_at(100 * MS + 123, 5.0, 0.0)]
+    let c = rules.engine()
+    let index = ReplayIndex.new(c, events)
+    let shown = Run.new(c)
+    for ns in [106300000u64, 99000000, 101100000, 102200000] {
+        let fov = index.seek(mut shown, c, events, ns)
+        assert fov == (if ns < 100 * MS { c.fov } else { 90.0 })
+        assert bits(shown) == bits(long_way(Run.new(c), c, events, ns))
+    }
+}
+
+test "acceleration turns faster on the same schedule, with its own scores" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("acceleration")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let base = fixture("Long Sweep")?
+        let slow_ms: Vec<u64> = []
+        let seen: Vec<str> = []
+        for percent in [50.0f64, 100.0, 300.0, INSTANT] {
+            let rules = make_rules(base, Setup { acceleration: percent }, 7, Look.defaults())?
+            assert !seen.contains(rules.variant)
+            seen.push(rules.variant.clone())
+            // Saved with the run, which still replays.
+            let row = keep(home, rules, [], "simulation")?
+            assert row.acceleration == percent && row.scenario == "Long Sweep"
+            let s = Runs.open(home)?.load(row.run)?
+            let run = s.replay(0, 20000)?
+            let slow: u64 = 0
+            for i in 1000..run.samples.len() {
+                if std.f64.abs(wrap_degrees(run.samples[i].target_yaw - run.samples[i - 1].target_yaw)) < 0.01 { slow += 1 }
+            }
+            slow_ms.push(slow)
+        }
+        assert slow_ms[0] > slow_ms[1] && slow_ms[1] > slow_ms[2] && slow_ms[2] > slow_ms[3]
+        // The original keeps its ID, and a target that never strafes has nothing to change.
+        assert seen[1] == make_rules(base, Setup {}, 7, Look.defaults())?.variant
+        let still = fixture("Pinpoint Switch")?
+        assert make_rules(still, Setup { acceleration: INSTANT }, 7, Look.defaults())?.variant == make_rules(still, Setup {}, 7, Look.defaults())?.variant
+        for wrong in [0.0f64, -5.0, 10001.0] {
+            assert (try make_rules(base, Setup { acceleration: wrong }, 7, Look.defaults())).ok().is_none()
+        }
+        // Tuning saved before there was an acceleration.
+        write_tuning(home, base, Setup {})?
+        std.sys.Fs.write_atomic(tuning_path(home, base), "{\"speed\":85.0,\"size\":100.0,\"shape\":\"pill\"}")?
+        assert read_tuning(home, base)? == Setup { speed: 85.0, shape: "pill" }
+    }
+}
+
+test "distance makes the target look smaller and slower, with its own scores" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("distance")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let base = fixture("Long Sweep")?
+        let widths: Vec<f64> = []
+        let speeds: Vec<f64> = []
+        let seen: Vec<str> = []
+        for percent in [50.0f64, 100.0, 200.0] {
+            let rules = make_rules(base, Setup { distance: percent }, 7, Look.defaults())?
+            assert !seen.contains(rules.variant)
+            seen.push(rules.variant.clone())
+            let row = keep(home, rules, [], "simulation")?
+            assert row.distance == percent && row.acceleration == 100.0
+            let run = Runs.open(home)?.load(row.run)?.replay(0, 10000)?
+            widths.push(run.samples[5000].radius)
+            let moved: f64 = 0.0
+            for i in 1..run.samples.len() { moved += std.f64.abs(wrap_degrees(run.samples[i].target_yaw - run.samples[i - 1].target_yaw)) }
+            speeds.push(moved)
+        }
+        // Long Sweep stays at one distance, so both halve each time it doubles.
+        for i in 0..2u64 {
+            assert std.f64.abs(widths[i] / widths[i + 1] - 2.0) < 0.01
+            assert std.f64.abs(speeds[i] / speeds[i + 1] - 2.0) < 0.01
+        }
+        assert seen[1] == make_rules(base, Setup {}, 7, Look.defaults())?.variant
+        // Too close would put the target around the player.
+        for wrong in [0.0f64, 1.0, 1001.0] {
+            assert (try make_rules(base, Setup { distance: wrong }, 7, Look.defaults())).ok().is_none()
+        }
+    }
+}
+
+/// Historical scenarios for replay, engine and import tests only.
+fn fixture(name: str) -> Scenario fails { Problem } {
+    let out: Vec<Scenario> = [Scenario { name: "Orbit" },
+        Scenario { name: "Long Sweep", near: whole(1200), far: whole(1200), speed: whole(1000), accel: whole(1250),
+            lr_min: real(2.4), lr_max: real(4.2), chance: whole(0), radius: whole(26) },
+        Scenario { name: "Pinpoint Switch", speed: whole(0), chance: whole(0), switch_ms: .Some(whole(900)), radius: whole(28) }]
+    for s in drafts() { out.push(s.clone()) }
+    for s in range_drafts() { out.push(s.clone()) }
+    out.push(Scenario { id: .Some("reflex"), name: "Reflex Draft", radius: whole(24), near: whole(1000), far: whole(1000), speed: whole(0), chance: whole(0)
+        health: .Some(whole(100)), targets: .Some(Group { wide: 450.0, high: 220.0, delay: .Some(span(0.4, 1.2)), lifetime: .Some(just(0.8)) })
+        weapon: .Some(Weapon { fires: "click", rate: 12.0 }), score: .Some(Scoring { by: "kills", each: 100.0, miss: 50.0 })
+        about: .Some(About { moves: "wrist", technique: "flicks", description: "Flick to each target before it disappears after 800 ms." }) })
+    for s in out { if s.name == name { return s.clone() } }
+    fail Problem { message: "Missing fixture $name" }
+}
+
+test "every shade comes back from its hue, saturation and value" {
+    for r in 0..18u32 { for g in 0..18u32 { for b in 0..18u32 {
+        let rgb = (r * 15) << 16 | (g * 15) << 8 | b * 15
+        assert to_hsv(rgb).rgb() == rgb && parse_hex(hex_colour(rgb)) == .Some(rgb)
+    } } }
+    // Lines in a custom room show, however bright it is.
+    for wall in [0u32, 0xffffff, 0x00ff00, 0xffff00, 0x808080] { assert shift_channels(wall, 0x0c1013) != wall }
+}

@@ -1,0 +1,541 @@
+/// The rules of a run, its results, and the folder of saved runs. `replay.blood` says what is in each file.
+namespace aim
+
+const VERSION: u64 = 2
+const SHAPES: str = "sphere pill horizontal box"
+const EVENT_BYTES: u64 = 32
+const MAX_EVENTS: u64 = 8388608
+
+/// An acceleration of 100 times the original or more stands for instant turns.
+const INSTANT: f64 = 10000.0
+
+/// Seconds a player can make a run last.
+const SHORTEST: f64 = 1.0
+const LONGEST: f64 = 600.0
+
+/// Saved browser tuning. Wall controls only appear for adjustable static drills.
+@derive(std.Json, Eq)
+struct Setup { speed: f64 = 100.0, size: f64 = 100.0, shape: str = "sphere", acceleration: f64 = 100.0, distance: f64 = 100.0
+    @std.Json(omit_empty) elevation: Option<f64> = .None
+    @std.Json(omit_empty) wall: Option<Wall> = .None
+    /// Seconds a run lasts, if not the scenario's own.
+    @std.Json(omit_empty) duration: Option<f64> = .None
+}
+
+fn faster(accel: f64, percent: f64) -> f64 { if percent >= INSTANT { HUGE } else { std.f64.clamp(accel * percent / 100.0, TINY, HUGE) } }
+
+/// This scenario with its strafes speeding up and turning faster or slower. An unchanged one keeps its exact text, and so its scores.
+fn Scenario.accelerated(s: Scenario, percent: f64) -> Scenario {
+    if percent == 100.0 { return s.clone() }
+    if !s.pattern.is_empty() {
+        let out = s.clone()
+        for t in mut out.pattern {
+            for m in mut t.moves { m.accel = faster(m.accel, percent) }
+        }
+        return out
+    }
+    let accel = faster(s.accel.value, percent)
+    if s.speed.value == 0.0 || accel == s.accel.value { return s.clone() }
+    Scenario { accel: real(accel), ..s.clone() }
+}
+
+/// This scenario with its target nearer or further away. An unchanged one keeps its exact text here too.
+fn Scenario.moved(s: Scenario, percent: f64) -> Scenario {
+    if percent == 100.0 { return s.clone() }
+    Scenario { near: real(std.f64.clamp(s.near.value * percent / 100.0, TINY, HUGE)), far: real(std.f64.clamp(s.far.value * percent / 100.0, TINY, HUGE)), ..s.clone() }
+}
+
+/// The part of a run's configuration that decides its result.
+@derive(std.Json)
+struct Rules {
+    /// The scenario as played, with `acceleration` and `distance` already applied.
+    base: Scenario, elevation: f64 = 0.0, acceleration: f64 = 100.0, distance: f64 = 100.0, shape: str = "sphere", version: u64 = 1, variant: str, seed: u64, rate: u64, size: f64,
+    duration: u64, sensitivity: f64, fov: f64
+    /// How long the run would have lasted, once `duration` is only what was played of it.
+    @std.Json(omit_empty) whole: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+struct Summary {
+    elapsed_ms: u64, events: u64, score_pct: f64, on_target_pct: f64, accuracy_pct: Option<f64> = .None,
+    mean_error_deg: f64, fired_ns: u64, hit_ns: u64, digest: str
+    @std.Json(omit_empty: true) direction_changes: Option<u64> = .None
+    @std.Json(omit_empty: true) movement_bonus: Option<f64> = .None
+    @std.Json(omit_empty: true) distance_cm: Option<f64> = .None
+    @std.Json(omit_empty: true) hit_distance_cm: Option<f64> = .None
+    /// Only for scenarios scored in points.
+    @std.Json(omit_empty: true) points: Option<f64> = .None
+    @std.Json(omit_empty: true) kills: Option<u64> = .None
+    @std.Json(omit_empty: true) shots: Option<u64> = .None
+    @std.Json(omit_empty) reaction: Option<ReactionSummary> = .None
+}
+
+/// One line of the run list, and of its index.
+@derive(std.Json)
+struct Row {
+    @std.Json(omit_empty) wall: Option<Wall> = .None
+    @std.Json(omit_empty: true) direction_changes: Option<u64> = .None
+    @std.Json(omit_empty: true) movement_bonus: Option<f64> = .None
+    @std.Json(omit_empty: true) distance_cm: Option<f64> = .None
+    @std.Json(omit_empty: true) hit_distance_cm: Option<f64> = .None
+    run: str, scenario: str, seed: u64, shape: str, speed: f64, size: f64, acceleration: f64 = 100.0, distance: f64 = 100.0, elevation: f64 = 0.0, variant: str, kind: str, complete: bool,
+    elapsed_ms: u64, events: u64, score_pct: f64, on_target_pct: f64, accuracy_pct: Option<f64> = .None,
+    mean_error_deg: f64, fired_ns: u64, hit_ns: u64, digest: str
+    @std.Json(omit_empty: true) points: Option<f64> = .None
+    @std.Json(omit_empty: true) kills: Option<u64> = .None
+    @std.Json(omit_empty: true) shots: Option<u64> = .None
+    @std.Json(omit_empty) reaction: Option<ReactionSummary> = .None
+}
+
+/// What the player calls the score.
+fn Row.score(r: Row) -> f64 { r.points ?? r.score_pct }
+
+/// Existing sphere IDs and personal bests depend on this exact text.
+fn make_rules(original: Scenario, setup: Setup, seed: u64, look: Look) -> Rules fails { Problem } {
+    check_pattern(original.pattern)?
+    check_range(original)?
+    let base = original.accelerated(bounded(setup.acceleration, 0.0001, INSTANT)?).moved(bounded(setup.distance, 0.0001, 1000.0)?)
+    let elevation = bounded(setup.elevation ?? 0.0, -30.0, 30.0)?
+    if elevation != 0.0 {
+        let middle = (base.near.value + base.far.value) * 0.5
+        base.height = real(bounded(base.height.value + middle * std.f64.tan(elevation * RAD), -2.0 * HUGE, 2.0 * HUGE)?)
+    }
+    let defaults = original.defaults().wall
+    if setup.wall.is_some() && defaults.is_none() { refuse("Wall controls require a wall scenario")? }
+    let chosen = if setup.wall.is_some() { setup.wall } else { defaults }
+    if chosen is .Some(w) {
+        if w.hits < 1 || w.hits > MAX_HITS { refuse("Hits to kill must be from 1 to $MAX_HITS")? }
+        if !base.pattern.is_empty() { refuse("Wall controls require an empty pattern")? }
+        base.setup = .Some(Setup { wall: .Some(w), ..original.defaults() })
+        w.apply(mut base)
+        check_range(base)?
+    }
+    // One million units per 1x. Whole numbers keep elapsed time and identity exact.
+    let scaled = bounded(setup.speed, 0.0001, 1000.0)? * 10000.0 * base.timescale.value
+    let rate = std.f64.round_ties_even(scaled).to_u64()
+    let size = bounded(setup.size, 0.0001, 1000.0)?
+    let shape = option_index(SHAPES, setup.shape) ?? { fail Problem { message: "Choose sphere, pill, horizontal or box" } }
+    let extent = if shape == 0 { 1.0 } else if shape == 3 { std.f64.sqrt(2.0) } else { 2.0 }
+    if rate < 1 || rate > 10000000 || base.radius.value * size / 100.0 * extent >= base.near.value {
+        fail Problem { message: "Invalid timescale or target intersects the player" }
+    }
+    // In real time, whatever the speed.
+    let duration = if setup.duration is .Some(s) { std.f64.round_ties_even(bounded(s, SHORTEST, LONGEST)? * 1000.0).to_u64() } else { base.lasting(1000000) }
+    if duration < 1 || duration > 600000 { fail Problem { message: "A run must last between 1 ms and 10 minutes" } }
+    // Keep the existing score history when the opening view was already centred.
+    let group = base.targets ?? Group {}
+    let offset = base.height.value != 0.0 || group.wide != 0.0 || group.high != 0.0
+    let version = if offset { VERSION } else { 1u64 }
+    let variant = variant_key(version, base, rate, size, setup.shape, duration)
+    Rules { base: base.clone(), elevation: elevation, acceleration: setup.acceleration, distance: setup.distance, shape: setup.shape.clone(), version: version, variant: variant, seed: seed, rate: rate, size: size,
+        duration: duration, sensitivity: look.sensitivity, fov: look.fov }
+}
+
+/// Milliseconds to play the scenario's own seconds at `rate`.
+fn Scenario.lasting(s: Scenario, rate: u64) -> u64 { std.f64.ceil(s.seconds.value * 1000000000.0 / rate.to_f64()).to_u64() }
+
+/// Speed used to stretch the run. Only other lengths are spelled out, so that scores from then keep their keys.
+fn variant_key(version: u64, base: Scenario, rate: u64, size: f64, shape: str, duration: u64) -> str {
+    let ending = if shape == "sphere" { "" } else { ", \"$shape\"" }
+    if duration != base.lasting(rate) { ending.push(", $duration") }
+    sha("[$version, ${base.text()}, $rate, ${real(size).text()}$ending]")[0..20].clone()
+}
+
+/// Refuse rules that no scenario can have, as in a damaged or edited file. They could make a replay run forever.
+fn Rules.check(r: Rules) fails { Problem } {
+    let b = r.base
+    bounded(r.rate.to_f64(), 1.0, 10000000.0)?
+    bounded(r.duration.to_f64(), 1.0, 600000.0)?
+    bounded(r.size, 0.0001, 1000.0)?
+    bounded(r.acceleration, 0.0001, INSTANT)?
+    bounded(r.elevation, -30.0, 30.0)?
+    bounded(r.distance, 0.0001, 1000.0)?
+    bounded(r.sensitivity, 0.00001, 10.0)?
+    bounded(b.timescale.value, 0.01, 10.0)?
+    bounded(b.chance.value, 0.0, 1.0)?
+    // `make_rules` allows this much after an elevation.
+    bounded(b.height.value, -2.0 * HUGE, 2.0 * HUGE)?
+    for x in [b.speed.value, b.gravity.value, b.jump.value] { bounded(x, 0.0, HUGE)? }
+    for x in [b.accel.value, b.radius.value, b.interval.value] { bounded(x, TINY, HUGE)? }
+    for range in [(b.near.value, b.far.value), (b.lr_min.value, b.lr_max.value), (b.fb_min.value, b.fb_max.value)] {
+        bounded(range.0, TINY, HUGE)?
+        bounded(range.1, range.0, HUGE)?
+    }
+    if b.switch_ms is .Some(ms) { let _ = bounded(ms.value, 1.0, 600000.0)? }
+    check_pattern(b.pattern)?
+    check_range(b)?
+}
+
+fn Rules.engine(r: Rules) -> Config {
+    let b = r.base
+    Config { centre_start: r.version >= 2, seed: r.seed, duration: r.duration, whole: r.whole ?? r.duration, rate: r.rate, radius: b.radius.value * r.size / 100.0,
+        speed: b.speed.value, accel: b.accel.value, near: b.near.value, far: b.far.value,
+        lr_min: b.lr_min.value, lr_max: b.lr_max.value, fb_min: b.fb_min.value, fb_max: b.fb_max.value,
+        gravity: b.gravity.value, jump: b.jump.value, chance: b.chance.value, interval: b.interval.value,
+        height: b.height.value, sensitivity: r.sensitivity, fov: r.fov,
+        shape: option_index(SHAPES, r.shape) ?? 0,
+        switch_ms: if b.switch_ms is .Some(ms) { ms.value.to_u64() } else { 0 }
+        tracks: std.num.min(b.pattern.len(), MOST_TRACKS), lanes: lanes(b.pattern), arms: b.arms() }
+}
+
+fn summarise(s: Score) -> Summary {
+    let total = std.num.max(1u64, s.elapsed * MS).to_f64()
+    Summary { reaction: s.reaction.summary(), elapsed_ms: s.elapsed, events: s.events, score_pct: round_to(100.0 * s.hit.to_f64() / total, 5),
+        on_target_pct: round_to(100.0 * s.tracked.to_f64() / total, 5),
+        accuracy_pct: if s.shots > 0 { .Some(round_to(100.0 * s.landed.to_f64() / s.shots.to_f64(), 5)) } else if s.fired > 0 { .Some(round_to(100.0 * s.hit.to_f64() / s.fired.to_f64(), 5)) } else { .None },
+        mean_error_deg: round_to(s.error_sum / total, 6), fired_ns: s.fired, hit_ns: s.hit,
+        digest: std.text.fmt_hex_u64(s.digest, 16)
+        direction_changes: if s.custom_walk { .Some(s.turns) } else { .None }
+        movement_bonus: if s.custom_walk { .Some(round_to(s.bonus, 3)) } else { .None }
+        distance_cm: if s.movement { .Some(round_to(s.travel, 3)) } else { .None }
+        hit_distance_cm: if s.movement { .Some(round_to(s.hit_travel, 3)) } else { .None }
+        points: if s.counted { .Some(round_to(s.value(), 3)) } else { .None }, kills: if s.counted { .Some(s.kills) } else { .None }, shots: if s.shots > 0 { .Some(s.shots) } else { .None } }
+}
+
+fn Meta.row(m: Meta) -> Row {
+    let r = m.rules
+    let s = m.summary
+    Row { wall: r.base.defaults().wall, run: m.run.clone(), scenario: r.base.name.clone(), seed: r.seed, shape: r.shape.clone(),
+        direction_changes: s.direction_changes, movement_bonus: s.movement_bonus,
+        distance_cm: s.distance_cm, hit_distance_cm: s.hit_distance_cm,
+        speed: r.rate.to_f64() / 10000.0 / r.base.timescale.value, size: r.size, acceleration: r.acceleration, distance: r.distance, elevation: r.elevation, variant: r.variant.clone(),
+        kind: m.kind.clone(), complete: m.complete, elapsed_ms: s.elapsed_ms, events: s.events,
+        score_pct: s.score_pct, on_target_pct: s.on_target_pct, accuracy_pct: s.accuracy_pct,
+        mean_error_deg: s.mean_error_deg, fired_ns: s.fired_ns, hit_ns: s.hit_ns, digest: s.digest.clone(), points: s.points, kills: s.kills, shots: s.shots, reaction: s.reaction }
+}
+
+fn push_event(mut out: std.bytes.Bytes, e: Input, first: u64, second: u64) {
+    out.push_u64_le(first)
+    out.push_u64_le(second)
+    out.push_u32_le(e.dx.to_bits())
+    out.push_u32_le(e.dy.to_bits())
+    out.push_u32_le(e.button)
+    out.push_u32_le(e.down)
+}
+
+/// The original event bytes, which the stored checksum covers.
+fn event_bytes(events: [Input]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(events.len() * EVENT_BYTES)
+    for e in events { push_event(mut out, e, e.timestamp, e.apply) }
+    out
+}
+
+/// Timestamps become deltas and scheduling lag, which compress well. Floats are kept exactly.
+@overflow(wrap)
+fn pack_events(events: [Input]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(events.len() * EVENT_BYTES)
+    let last: u64 = 0
+    for e in events {
+        push_event(mut out, e, e.timestamp - last, e.apply - e.timestamp)
+        last = e.timestamp
+    }
+    out
+}
+
+@overflow(wrap)
+fn unpack_events(bytes: [u8]) -> Vec<Input> {
+    let out = Vec.with_capacity<Input>(bytes.len() / EVENT_BYTES)
+    let ns: u64 = 0
+    for i in 0..bytes.len() / EVENT_BYTES {
+        let at = i * EVENT_BYTES
+        ns += std.bytes.load_u64_le(bytes, at)
+        out.push(Input { timestamp: ns, apply: ns + std.bytes.load_u64_le(bytes, at + 8),
+            dx: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 16)),
+            dy: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 20)),
+            button: std.bytes.load_u32_le(bytes, at + 24), down: std.bytes.load_u32_le(bytes, at + 28) })
+    }
+    out
+}
+
+/// The run list, kept in memory for a session. `runs/index.jsonl` caches one row per file, so
+/// neither opening the game nor finishing a run reads the old replays. Safe to delete.
+/// `runs/scenarios` has each scenario once, by its ID, and the replays name theirs. Those are needed to read them.
+struct Runs { folder: str, rows: Vec<Row> = [] }
+
+fn scene_path(folder: str, id: str) -> str { "$folder/scenarios/$id.json" }
+
+fn read_scene(folder: str, id: str) -> Scene needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = scene_path(folder, id)
+    if !std.sys.Fs.exists(path)? { fail Problem { message: "The scenario of this replay is missing: $path" } }
+    let scene = std.json.decode_bytes<Scene>(std.sys.Fs.read(path)?) ?? { fail Problem { message: "Damaged scenario $path" } }
+    if scene.id() != id { fail Problem { message: "Damaged scenario $path" } }
+    scene
+}
+
+/// Keep the scenario of a run beside it. A new name or description replaces the old one.
+fn write_scene(folder: str, s: Scene) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = scene_path(folder, s.id())
+    let text = std.json.encode(s)
+    if std.sys.Fs.exists(path)? && std.sys.Fs.read(path)? == std.bytes.of_str(text) { return }
+    std.sys.Fs.make_dir_all("$folder/scenarios")?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+fn read_meta(folder: str, run: str) -> Meta needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = "$folder/$run.aat"
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    std.sys.Fs.read_at(fd, 0, 65536, mut head)?
+    if !is_old(head) {
+        let h = read_head(head)?
+        if h.notes > MOST_NOTES { fail damaged() }
+        if head.len() < HEAD_BYTES + h.notes { head.clear(); std.sys.Fs.read_at(fd, 0, HEAD_BYTES + h.notes, mut head)? }
+        return read_notes(run, head, h, read_scene(folder, h.scene)?)?
+    }
+    let end = std.bytes.find_byte(head, 0, head.len(), '\n')
+    // An imported map can make the line much longer than usual.
+    let size: u64 = 65536
+    while end >= head.len() && head.len() >= size && size < 16777216 {
+        size *= 4
+        head.clear()
+        std.sys.Fs.read_at(fd, 0, size, mut head)?
+        end = std.bytes.find_byte(head, 0, head.len(), '\n')
+    }
+    let old = std.json.decode_bytes<OldMeta>(head.view_of()[0..end]) ?? { fail damaged() }
+    old.now(run)?
+}
+
+/// Many rows straight from their runs, on every core. In place of an unreadable one, what is wrong with it.
+fn read_rows(folder: str, runs: [str]) -> Vec<Result<Row, str>> needs { std.tasks.Tasks, std.sys.Fs } {
+    std.tasks.par_map_dynamic(runs, 16) { run => read_row(folder, run) }
+}
+
+fn read_row(folder: str, run: str) -> Result<Row, str> needs { std.sys.Fs } {
+    try { .Ok(read_meta(folder, run)?.row()) } catch {
+        Problem { message } => .Err("$run: $message")
+        std.sys.IoError { kind, path: at } => .Err("${kind.message()}: $at")
+    }
+}
+
+fn Runs.open(home: str) -> Runs needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let runs = Runs { folder: "$home/runs" }
+    if !std.sys.Fs.exists(runs.folder)? { return runs }
+    let index = "${runs.folder}/index.jsonl"
+    let known: Map<str, Row> = Map.new()
+    let lines: u64 = 0
+    if std.sys.Fs.exists(index)? {
+        // A line cut short by a crash is read again from its run.
+        for line in std.text.from_utf8_lossy(std.sys.Fs.read(index)?).lines() {
+            lines += 1
+            let row = std.json.decode<Row>(line) ?? { continue }
+            known.insert(row.run.clone(), row)
+        }
+    }
+    let unread: Vec<str> = []
+    for file in std.sys.Fs.list(runs.folder)? {
+        if !file.name.ends_with(".aat") { continue }
+        let run = file.name.replace(".aat", "")
+        if known.remove(run) is .Some(row) { runs.rows.push(row) } else { unread.push(run) }
+    }
+    let fresh = !unread.is_empty()
+    if fresh {
+        for read in read_rows(runs.folder, unread) {
+            // One unreadable file should not hide the rest.
+            match read {
+                .Ok(row) => runs.rows.push(row.clone())
+                .Err(message) => std.sys.Stdio.eprintln("aim: $message")
+            }
+        }
+        runs.rows.sort_by { a, b => std.text.cmp(a.run, b.run) }
+    }
+    if fresh || lines != runs.rows.len() {
+        let text = ""
+        for row in runs.rows { text.push("${std.json.encode(row)}\n") }
+        std.sys.Fs.write_atomic(index, text)?
+    }
+    runs
+}
+
+/// Write the replay, then one index line. Returns the new row.
+fn Runs.save(mut runs: Runs, rules: Rules, look: Look, score: Score, events: [Input], kind: str) -> Row
+        needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Problem, std.sys.IoError } {
+    runs.save_played(rules, look, score, events, kind, .None)?
+}
+
+fn Runs.save_played(mut runs: Runs, rules: Rules, look: Look, score: Score, events: [Input], kind: str, played: Option<Telemetry>) -> Row
+        needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let now = std.sys.Clock.wall()
+    let stamp = std.time.format_civil(std.time.at_offset(now, 0), "%Y%m%dT%H%M%S%N")
+    // Any use of the aimbot keeps the run out of scores and personal bests.
+    let used = kind == "player" && events.find_index({ e => e.button == AIM_BOT }).is_some()
+    let suffix = std.sys.Random.bytes(3) ?? { fail Problem { message: "No random bytes available" } }
+    let run = "${stamp[..21]}Z-${hex(suffix)}"
+    let scene = rules.scene()
+    let meta = Meta { run: run.clone(), rules: Rules { variant: scene.id(), ..rules.clone() }, look: look.saved(), summary: summarise(score), kind: if used { "aimbot" } else { kind.clone() },
+        complete: score.elapsed == rules.duration, played: played.clone() }
+    std.sys.Fs.make_dir_all(runs.folder)?
+    // The scenario first, so that no replay is ever without one.
+    write_scene(runs.folder, scene)?
+    std.sys.Fs.write_atomic("${runs.folder}/$run.aat", write_replay(meta, events))?
+    let row = meta.row()
+    let index = std.sys.Fs.open("${runs.folder}/index.jsonl", .Append)?
+    defer std.sys.Fs.close_quiet(move index)
+    std.sys.Fs.write_all(index, "${std.json.encode(row)}\n")?
+    runs.rows.push(row.clone())
+    row
+}
+
+/// Newest first.
+fn Runs.history(runs: Runs, scenario: Option<str>, variant: Option<str>, limit: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let i = runs.rows.len()
+    while i > 0 && out.len() < limit {
+        i -= 1
+        let row = runs.rows[i]
+        if scenario is .Some(name) && std.text.lower(row.scenario) != std.text.lower(name) { continue }
+        if variant is .Some(id) && row.variant != id { continue }
+        out.push(row.clone())
+    }
+    out
+}
+
+struct Past { id: str, score: f64 }
+struct Earlier { best: Option<f64> = .None, recent: Vec<f64> = [], history: Vec<Past> = [] }
+
+/// The best and the five most recent completed player scores with this setup before `run`.
+fn Runs.earlier(runs: Runs, run: str, variant: str, history_limit: u64) -> Earlier {
+    let out = Earlier {}
+    let i = runs.rows.len()
+    while i > 0 {
+        i -= 1
+        let row = runs.rows[i]
+        if !(row.run < run) || row.kind != "player" || !row.complete || row.variant != variant { continue }
+        if out.best is .Some(best) && best >= row.score() {} else { out.best = .Some(row.score()) }
+        if out.history.len() < history_limit { out.history.push(Past { id: row.run.clone(), score: row.score() }) }
+        if out.recent.len() < 5 { out.recent.push(row.score()) }
+    }
+    out
+}
+
+/// Resolve `latest` and refuse anything that isn't a run ID.
+fn Runs.resolve(runs: Runs, run: str) -> str fails { Problem } {
+    if run == "latest" {
+        if runs.rows.is_empty() { fail Problem { message: "No runs yet" } }
+        return runs.rows[runs.rows.len() - 1].run.clone()
+    }
+    if !valid_run_id(run) { fail Problem { message: "Invalid run ID" } }
+    run.clone()
+}
+
+fn valid_run_id(run: str) -> bool {
+    let valid = run.len() == 29 && run.byte(8) == 'T' && run.byte(21) == 'Z' && run.byte(22) == '-'
+    if valid {
+        for i in 0..run.len() {
+            let c = run.byte(i)
+            let digit = c >= '0' && c <= '9'
+            if i != 8 && i != 21 && i != 22 && !digit && !(i > 22 && c >= 'a' && c <= 'f') { valid = false }
+        }
+    }
+    valid
+}
+
+fn Runs.load(runs: Runs, run: str) -> Saved needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let id = runs.resolve(run)?
+    let raw = std.sys.Fs.read("${runs.folder}/$id.aat")?
+    if is_old(raw) { return open_old(id, raw)? }
+    let head = read_head(raw)?
+    open_replay(id, raw, head, read_scene(runs.folder, head.scene)?)?
+}
+
+@derive(std.Json)
+struct Compacted { packed: u64 = 0, already_small: u64 = 0, left: Vec<str> = [], bytes_before: u64 = 0, bytes_after: u64 = 0 }
+
+/// A replay in today's format, its scenario, and the size it had. The new one gives back exactly the same run.
+struct Repacked { file: std.bytes.Bytes, scene: Scene, before: u64 }
+
+/// `None` if it is already in today's format, or cannot be read.
+fn repack(folder: str, run: str) -> Result<Option<Repacked>, str> needs { std.sys.Fs } {
+    try {
+        let raw = std.sys.Fs.read("$folder/$run.aat")?
+        if !is_old(raw) { read_head(raw)?; return .Ok(.None) }
+        let s = open_old(run, raw)?
+        let scene = s.meta.rules.scene()
+        if scene.id() != s.meta.rules.variant { return .Err("The scenario's ID doesn't match") }
+        let file = write_replay(s.meta, s.events)
+        let back = open_replay(run, file, read_head(file)?, scene)?
+        let same = std.json.encode(back.rules) == std.json.encode(s.rules) && back.meta.summary == s.meta.summary && back.meta.look == s.meta.look
+            && std.json.encode(back.meta.row()) == std.json.encode(s.meta.row()) && event_bytes(back.events).view_of() == event_bytes(s.events).view_of()
+        if same { .Ok(.Some(Repacked { file: move file, scene: scene, before: raw.len() })) } else { .Err("The new file would differ") }
+    } catch {
+        Problem { message } => .Err(message.clone())
+        std.sys.IoError { kind, .. } => .Err(kind.message())
+    }
+}
+
+/// Bring every older replay to today's format. Nothing about a run changes, so the index stays as it is.
+fn Runs.compact(runs: Runs) -> Compacted needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError } {
+    let out = Compacted {}
+    for part in 0..(runs.rows.len() + 255) / 256 {
+        let from = part * 256
+        // The oldest first, so that a scenario ends up with its latest name.
+        let some = runs.rows.view_of()[from..std.num.min(from + 256, runs.rows.len())]
+        let done = std.tasks.par_map_dynamic(some, 1) { row => repack(runs.folder, row.run) }
+        for i in 0..done.len() {
+            match done[i] {
+                .Ok(.None) => { out.already_small += 1 }
+                .Err(why) => { out.left.push("${some[i].run}: $why") }
+                .Ok(.Some(new)) => {
+                    write_scene(runs.folder, new.scene)?
+                    std.sys.Fs.write_atomic("${runs.folder}/${some[i].run}.aat", new.file)?
+                    out.packed += 1
+                    out.bytes_before += new.before
+                    out.bytes_after += new.file.len()
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Simulate a saved run again. It must match its recorded result.
+fn Saved.replay(s: Saved, from: u64, until: u64) -> Run fails { Problem } {
+    let c = s.rules.engine()
+    let run = Run.new(c)
+    run.record_score(c.duration)
+    run.from = from
+    run.until = until
+    run.advance(c, s.events, c.duration)
+    if summarise(run.score) != s.meta.summary { fail Problem { message: "Replay diverged from the recorded run" } }
+    run
+}
+
+fn simulate(rules: Rules, events: [Input]) -> Run {
+    let c = rules.engine()
+    let run = Run.new(c)
+    run.advance(c, events, c.duration)
+    run
+}
+
+@derive(std.Json)
+struct AimChange { ns: u64, applied_ns: u64, setting: str, @std.Json(raw: true) value: str }
+
+fn aim_change(e: Input) -> AimChange {
+    let value = e.setting()
+    let key = match e.button { 257 => "sensitivity", 258 => "fov", 259 => "dpi", _ => "unit" }
+    AimChange { ns: e.timestamp, applied_ns: e.apply, setting: key,
+        value: if e.button == AIM_UNIT { std.json.encode(option_at(CHOICES[UNIT].1, value.to_u64())) } else { std.json.encode(value) } }
+}
+
+@derive(std.Json)
+struct Verified { @std.Json(flatten: true) row: Row, verified: bool = true, @std.Json(omit_empty) played: Option<Telemetry> = .None, aim_changes: Vec<AimChange> = [] }
+
+fn Saved.verified(s: Saved) -> Verified {
+    let out = Verified { row: s.meta.row(), played: s.meta.played.clone() }
+    for e in s.events { if e.button >= AIM_SENS && e.button <= AIM_UNIT { out.aim_changes.push(aim_change(e)) } }
+    out
+}
+
+fn tuning_path(home: str, base: Scenario) -> str { "$home/tuning/${sha(base.text())}.json" }
+
+/// The browser's remembered setup for one version.
+fn read_tuning(home: str, base: Scenario) -> Setup needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = tuning_path(home, base)
+    if !std.sys.Fs.exists(path)? { return base.defaults() }
+    std.json.decode_bytes<Setup>(std.sys.Fs.read(path)?) ?? { fail Problem { message: "Invalid tuning file $path" } }
+}
+
+fn write_tuning(home: str, base: Scenario, setup: Setup) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/tuning")?
+    std.sys.Fs.write_atomic(tuning_path(home, base), std.json.encode(setup))?
+}

@@ -1,0 +1,453 @@
+/// A Win32 window. Windows calls `answer` for each message, often from inside another call of ours. That notes what matters in
+/// C memory, and ordinary Blood code turns it into `Event`s afterwards. Raw mouse steps come from `mouse.blood` instead.
+namespace screen.windows
+
+@derive(Copy) @repr(C) struct Letter { kind: u32 = 0, w: u64 = 0, l: i64 = 0 }
+const LETTERS: u64 = 1024
+/// `aiming` hides the pointer, which Windows asks about whenever it moves.
+@derive(Copy) @repr(C) struct Inbox { count: u64 = 0, arrow: u64 = 0, aiming: u32 = 0, unused: u32 = 0 }
+
+// Kinds of message.
+const SIZED: u32 = 0x5
+const BLURRED: u32 = 0x8
+const PAINT: u32 = 0xf
+const CLOSING: u32 = 0x10
+const CLEAR: u32 = 0x14
+const POINTER: u32 = 0x20
+const LIMITS: u32 = 0x24
+const KEY_DOWN: u32 = 0x100
+const KEY_UP: u32 = 0x101
+const ALT_DOWN: u32 = 0x104
+const ALT_UP: u32 = 0x105
+const COMMAND: u32 = 0x112
+const MOVED: u32 = 0x200
+const LEFT_DOWN: u32 = 0x201
+const LEFT_UP: u32 = 0x202
+const RIGHT_DOWN: u32 = 0x204
+const RIGHT_UP: u32 = 0x205
+const MIDDLE_DOWN: u32 = 0x207
+const MIDDLE_UP: u32 = 0x208
+const TURNED: u32 = 0x20a
+const SIDE_DOWN: u32 = 0x20b
+const SIDE_UP: u32 = 0x20c
+const LOST_MOUSE: u32 = 0x215
+const DROPPED: u32 = 0x233
+const RESCALED: u32 = 0x2e0
+
+fn slot(q: std.ffi.MutPtr<Inbox>, i: u64) -> std.ffi.MutPtr<Letter> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<Letter>(q.raw() + std.mem.size_of<Inbox>() + i * std.mem.size_of<Letter>())
+}
+
+@c_fn("aim_win_answer") fn answer(of: Hwnd, kind: u32, w: u64, l: i64) -> i64 {
+    if std.os.target() is .Windows { return provide { Win, std.Unsafe } { reply(of, kind, w, l) } }
+    0
+}
+
+fn reply(of: Hwnd, kind: u32, w: u64, l: i64) -> i64 needs { Win, std.Unsafe } {
+    let kept = Win.extra(of, -21)
+    // The first few come before the window has its inbox.
+    if kept == 0 { return Win.usual(of, kind, w, l) }
+    let q = std.ffi.MutPtr.from_raw<Inbox>(kept)
+    match kind {
+        SIZED | BLURRED | CLOSING | KEY_DOWN | KEY_UP | LEFT_DOWN | LEFT_UP | RIGHT_DOWN | RIGHT_UP | MIDDLE_DOWN | MIDDLE_UP | TURNED | MOVED | LOST_MOUSE | DROPPED => { put(q, kind, w, l); 0 }
+        SIDE_DOWN | SIDE_UP => { put(q, kind, w, l); 1 }
+        // Alt and F10 are keys like any other, except that Windows closes the window for Alt+F4.
+        ALT_DOWN | ALT_UP => {
+            put(q, kind, w, l)
+            if w == 0x73 { Win.usual(of, kind, w, l) } else { 0 }
+        }
+        // Nor does Alt open the window's menu.
+        COMMAND if (w & 0xfff0) == 0xf100 => 0
+        CLEAR => 1
+        PAINT => { put(q, PAINT, 0, 0); Win.usual(of, kind, w, l) }
+        POINTER if (l & 0xffff) == 1 => {
+            let head = q.read()
+            let _ = Win.set_cursor(if head.aiming != 0 { 0 } else { head.arrow })
+            1
+        }
+        LIMITS => {
+            let at = std.ffi.MutPtr.from_raw<Limits>(l.to_u64())
+            let limits = at.read()
+            limits.least = Point { x: 656, y: 399 }
+            at.write(limits)
+            0
+        }
+        // The window moved to a monitor with another scale, and this is the size it should have there.
+        RESCALED => {
+            let to = std.ffi.MutPtr.from_raw<Box>(l.to_u64()).read()
+            let _ = Win.move_to(of, 0, to.left, to.top, to.right - to.left, to.bottom - to.top, 0x14)
+            0
+        }
+        _ => Win.usual(of, kind, w, l)
+    }
+}
+
+/// Keep a message. Of moves only the last matters, and one press more than a thousand is lost.
+fn put(q: std.ffi.MutPtr<Inbox>, kind: u32, w: u64, l: i64) needs { std.Unsafe } {
+    let head = q.read()
+    if head.count > 0 && (kind == MOVED || kind == SIZED || kind == PAINT) && slot(q, head.count - 1).read().kind == kind { head.count -= 1 }
+    if head.count == LETTERS { return }
+    slot(q, head.count).write(Letter { kind: kind, w: w, l: l })
+    head.count += 1
+    q.write(head)
+}
+
+pub struct Window {
+    window: Hwnd, program: u64, block: screen.Block, inbox: std.ffi.MutPtr<Inbox>, mouse: Mouse, steps: Vec<Step> = []
+    /// The size to draw at, in pixels. Nothing while minimized.
+    pub w: u32 = 0, pub h: u32 = 0
+    /// The last `fill`, and where the window was before it filled a monitor.
+    filling: bool = false, monitor: u32 = 0, before: Placement = Placement {}
+    aiming: bool = false, pressed: bool = false
+    /// Never take the focus or the pointer. For tests and benchmarks.
+    aside: bool
+    /// What each key that is down was when it went down.
+    down: Vec<(u32, u32)> = []
+    pub dropped: str = ""
+    events: Vec<screen.Event>, taken: u64 = 0
+}
+
+// WS_OVERLAPPEDWINDOW and WS_POPUP.
+const STYLE: u32 = 0xcf0000
+const BARE: u64 = 0x80000000
+
+pub fn Window.open(title: str, wide_: u32, high: u32, aside: bool) -> Window needs { Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    // The program's calls into it are only looked up once it is there. See `package.blood`.
+    if Win.load(wide("vulkan-1.dll")) == 0 { fail screen.Broken { what: "This PC has no Vulkan driver. Install the latest driver for your graphics card and try again", code: 0 } }
+    // Draw in real pixels on every monitor. It fails harmlessly when the program's manifest has said so already.
+    let _ = Win.set_dpi_awareness(-4)
+    let program = Win.program(0)
+    let block = screen.Block.new(std.mem.size_of<Inbox>() + LETTERS * std.mem.size_of<Letter>() + 256)?
+    let inbox = block.room<Inbox>(1)
+    // The letters come straight after it.
+    let _ = block.room<Letter>(LETTERS)
+    let name = wide("BreezyAim")
+    let arrow = Win.cursor(0, 32512)
+    // It can be registered already, as in tests.
+    let _ = Win.new_class(Class { answer: Win.on_message(), program: program, name: block.list<u16>(name).raw(), cursor: arrow, icon: Win.icon(program, 1) })
+    let size = Box { right: wide_.to_i32(), bottom: high.to_i32() }
+    let _ = Win.grow(mut size, STYLE, 0, 0)
+    let made = Win.new_window(if aside { 0x08000080 } else { 0 }, name, wide(title), STYLE, std.i32.MIN, std.i32.MIN, size.right - size.left, size.bottom - size.top, 0, 0, program, 0)
+    let .Some(window) = made else { fail screen.Broken { what: "Windows could not open a window", code: Win.error().to_i32() } }
+    inbox.write(Inbox { arrow: arrow })
+    let _ = Win.set_extra(window, -21, inbox.raw())
+    let w = Window { window: window, program: program, block: move block, inbox: inbox, mouse: Mouse.open(window)?, aside: aside, events: Vec.with_capacity<screen.Event>(1024) }
+    Win.take_drops(window, 1)
+    let _ = Win.show(window, if aside { 4 } else { 5 })
+    w.measure()
+    w
+}
+
+pub fn Window.title(w: Window, title: str) needs { Win } { let _ = Win.set_title(w.window, wide(title)) }
+
+fn Window.measure(mut w: Window) needs { Win } {
+    let b = Box {}
+    let _ = Win.inside(w.window, mut b)
+    let nw = b.right.to_u32()
+    let nh = b.bottom.to_u32()
+    if nw == w.w && nh == w.h { return }
+    w.w = nw
+    w.h = nh
+    w.events.push(.Redraw)
+}
+
+/// One monitor that is part of the desktop.
+struct Display { x: i32, y: i32, w: u32, h: u32, hz: u32, name: [u16; 32] }
+
+const DEVICE_WORDS: u64 = 210
+const MODE_WORDS: u64 = 55
+
+fn half(words: [u32], first: u64, i: u64) -> u16 { ((words[first + i / 2] >> (16 * (i % 2)).to_u32()) & 0xffff).to_u16() }
+
+fn displays() -> Vec<Display> needs { Win } {
+    let out: Vec<Display> = []
+    for n in 0..32u32 {
+        // A DISPLAY_DEVICEW and a DEVMODEW, both of which start with or contain their size.
+        let device: [u32; 210] = [0; 210]
+        device[0] = 4 * DEVICE_WORDS.to_u32()
+        if Win.adapter(0, n, mut device, 0) == 0 { break }
+        if (device[81] & 1) == 0 { continue }
+        let name: [u16; 32] = [0; 32]
+        for i in 0..32u64 { name[i] = half(device, 1, i) }
+        let mode: [u32; 55] = [0; 55]
+        mode[17] = 4 * MODE_WORDS.to_u32()
+        if Win.display(name, 0xffffffff, mut mode) == 0 { continue }
+        out.push(Display { x: signed(mode[19]), y: signed(mode[20]), w: mode[43], h: mode[44], hz: mode[46], name: name })
+    }
+    out
+}
+
+fn signed(v: u32) -> i32 { if v < 0x80000000 { v.to_i32() } else { (v.to_i64() - 0x100000000).to_i32() } }
+
+/// The monitors' names, in the order `fill` counts them.
+pub fn Window.monitors(_w: Window) -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    for d in displays() { out.push("Display ${out.len() + 1} (${d.w} x ${d.h})") }
+    out
+}
+
+/// Which of the displays the window is on.
+fn Window.display(w: Window) -> Option<Display> needs { Win } {
+    // MONITORINFO: its size, then the monitor's box.
+    let about: [u32; 10] = [0; 10]
+    about[0] = 40
+    if Win.about_monitor(Win.monitor_of(w.window, 2), mut about) == 0 { return .None }
+    for d in displays() { if d.x == signed(about[1]) && d.y == signed(about[2]) { return .Some(d) } }
+    .None
+}
+
+/// Nanoseconds between refreshes of the monitor the window is on.
+pub fn Window.interval(w: Window) -> u64 needs { Win } {
+    let hz = if w.display() is .Some(d) && d.hz > 1 { d.hz } else { 60 }
+    1000000000 / hz.to_u64()
+}
+
+/// Fill a monitor, counted from 1, or the one the window is on for 0. Or go back to a plain window.
+pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { Win } {
+    if w.aside || (on == w.filling && (!on || monitor == w.monitor)) { return }
+    if on {
+        let all = displays()
+        let wanted: Option<Display> = if monitor != 0 && monitor.to_u64() <= all.len() { .Some(all[(monitor - 1).to_u64()]) } else { w.display() }
+        let .Some(d) = wanted else { return }
+        if !w.filling { let _ = Win.placement(w.window, mut w.before) }
+        let _ = Win.set_extra(w.window, -16, BARE | 0x10000000)
+        // Tell it that its frame changed, and leave its place among other windows.
+        let _ = Win.move_to(w.window, 0, d.x, d.y, d.w.to_i32(), d.h.to_i32(), 0x24)
+    } else {
+        let _ = Win.set_extra(w.window, -16, STYLE.to_u64() | 0x10000000)
+        let _ = Win.place(w.window, w.before)
+        let _ = Win.move_to(w.window, 0, 0, 0, 0, 0, 0x27)
+    }
+    w.filling = on
+    w.monitor = monitor
+    w.measure()
+}
+
+/// The next event, oldest first.
+pub fn Window.next(mut w: Window) -> Option<screen.Event> {
+    if w.taken == w.events.len() {
+        w.events.clear()
+        w.taken = 0
+        return .None
+    }
+    w.taken += 1
+    .Some(w.events[w.taken - 1])
+}
+
+/// Read and handle whatever has arrived, waiting up to `ms` for something, or for ever below zero.
+pub fn Window.pump(mut w: Window, ms: i32) needs { Win, std.Unsafe, std.sys.Clock } {
+    let before = w.events.len()
+    w.drain()
+    if ms == 0 || w.events.len() != before { return }
+    if w.aiming && !w.mouse.wait() { w.drain(); return }
+    // It also returns for messages that were there already.
+    let _ = Win.wait_input(0, 0, if ms < 0 { 0xffffffff } else { ms.to_u32() }, 0x4ff, 4)
+    w.drain()
+}
+
+fn Window.drain(mut w: Window) needs { Win, std.Unsafe, std.sys.Clock } {
+    let m = Message {}
+    while Win.peek(mut m, 0, 0, 0, 1) != 0 { let _ = Win.send(m) }
+    // Steps have their own times, and those of the rest are now, so steps go first.
+    if w.aiming { w.play() }
+    let head = w.inbox.read()
+    if head.count == 0 { return }
+    let now = std.sys.Clock.now()
+    for i in 0..head.count { w.handle(slot(w.inbox, i).read(), now) }
+    // Handling one can bring more.
+    let after = w.inbox.read()
+    let more = after.count - head.count
+    for i in 0..more { slot(w.inbox, i).write(slot(w.inbox, head.count + i).read()) }
+    after.count = more
+    w.inbox.write(after)
+}
+
+/// The mouse during a run. The pointer stands still, so where it is means nothing.
+fn Window.play(mut w: Window) needs { Win, std.Unsafe } {
+    w.steps.clear()
+    w.mouse.take(mut w.steps)
+    let x = w.w.to_f64() / 2.0
+    let y = w.h.to_f64() / 2.0
+    for s in w.steps {
+        let at = w.mouse.when(s.at)
+        if s.dx != 0 || s.dy != 0 { w.events.push(.Motion { dx: s.dx.to_f32(), dy: s.dy.to_f32(), at: at }) }
+        // Each button has a bit for going down and one for coming up. The game counts left, middle, right, then the sides.
+        let bit: u32 = 1
+        for button in [1u32, 3, 2, 4, 5] {
+            for down in [true, false] {
+                if (s.buttons & bit) != 0 { w.events.push(.Button { button: button, down: down, x: x, y: y, at: at }) }
+                bit = bit << 1
+            }
+        }
+        if (s.buttons & 0x400) != 0 { w.events.push(.Wheel { dx: 0.0, dy: (0.0 - s.turn.to_f64() / 120.0).to_f32(), at: at }) }
+        if (s.buttons & 0x800) != 0 { w.events.push(.Wheel { dx: (s.turn.to_f64() / 120.0).to_f32(), dy: 0.0, at: at }) }
+    }
+}
+
+/// Two signed 16-bit numbers in one.
+fn pair(l: i64) -> Point {
+    let x = l & 0xffff
+    let y = (l >> 16) & 0xffff
+    Point { x: (if x < 0x8000 { x } else { x - 0x10000 }).to_i32(), y: (if y < 0x8000 { y } else { y - 0x10000 }).to_i32() }
+}
+
+fn Window.handle(mut w: Window, e: Letter, now: u64) needs { Win, std.Unsafe } {
+    let at = pair(e.l)
+    match e.kind {
+        CLOSING => w.events.push(.Close)
+        SIZED => w.measure()
+        PAINT => w.events.push(.Redraw)
+        BLURRED => { w.pressed = false; w.down.clear(); w.events.push(.Blur) }
+        KEY_DOWN | ALT_DOWN => w.type_key(e.w.to_u32(), e.l.to_u64(), now)
+        KEY_UP | ALT_UP => {
+            let code = key_code(e.l.to_u64())
+            let i = w.down.find_index({ k => k.0 == code }) ?? { return }
+            let key = w.down.remove(i) ?? { return }
+            w.events.push(.KeyUp { sym: key.1, at: now })
+        }
+        DROPPED => w.take_drop(e.w)
+        // Raw steps say the rest while aiming.
+        _ if w.aiming => {}
+        MOVED => screen.point(mut w.events, w.taken, at.x.to_f64(), at.y.to_f64())
+        LEFT_DOWN => { w.pressed = true; let _ = Win.follow(w.window); w.click(1, true, at, now) }
+        LEFT_UP => { if w.pressed { let _ = Win.unfollow() }; w.pressed = false; w.click(1, false, at, now) }
+        RIGHT_DOWN | RIGHT_UP => w.click(3, e.kind == RIGHT_DOWN, at, now)
+        MIDDLE_DOWN | MIDDLE_UP => w.click(2, e.kind == MIDDLE_DOWN, at, now)
+        SIDE_DOWN | SIDE_UP => w.click(3 + ((e.w >> 16) & 0xffff).to_u32(), e.kind == SIDE_DOWN, at, now)
+        // Up is positive for Windows and down for us.
+        TURNED => w.events.push(.Wheel { dx: 0.0, dy: (0.0 - pair(e.w.to_i64()).y.to_f64() / 120.0).to_f32(), at: now })
+        _ => {}
+    }
+}
+
+fn Window.click(mut w: Window, button: u32, down: bool, at: Point, now: u64) {
+    w.events.push(.Button { button: button, down: down, x: at.x.to_f64(), y: at.y.to_f64(), at: now })
+}
+
+fn Window.take_drop(mut w: Window, drop: u64) needs { Win } {
+    let path: Vec<u16> = Vec.filled<u16>(4096, 0)
+    let _ = Win.dropped(drop, 0, mut path, 4096)
+    let at = Point {}
+    let _ = Win.dropped_at(drop, mut at)
+    Win.finish_drop(drop)
+    w.dropped = narrow(path)
+    w.events.push(.Drop { x: at.x.to_f64(), y: at.y.to_f64() })
+}
+
+/// The key's place on the keyboard, with a bit for the ones that were added to the first keyboards.
+fn key_code(l: u64) -> u32 { ((l >> 16) & 0x1ff).to_u32() }
+
+fn Window.type_key(mut w: Window, key: u32, l: u64, now: u64) needs { Win } {
+    let code = key_code(l)
+    let repeat = (l & 0x40000000) != 0
+    // AltGr counts as Control and Alt together, and it types letters.
+    let ctrl = Win.key_state(0x11) < 0 && Win.key_state(0xa5) >= 0
+    let sym = symbol(key, code, Win.key_means(key, 2) & 0xffff)
+    let typed: [u16; 8] = [0; 8]
+    let keys: [u8; 256] = [0; 256]
+    // 4 leaves accents that wait for their letter alone.
+    let n = if Win.all_keys(mut keys) != 0 { Win.typed(key, code & 0xff, keys, mut typed, 8, 4) } else { 0 }
+    let letter = if n == 1 { typed[0] } else { 0u16 }
+    w.events.push(.Key { sym: sym, text: if !ctrl && letter >= 32 && letter < 127 { letter.to_u8() } else { 0u8 }, ctrl: ctrl, shift: Win.key_state(0x10) < 0, repeat: repeat, at: now })
+    if repeat { return }
+    if w.down.find_index({ k => k.0 == code }) is .Some(i) { let _ = w.down.remove(i) ?? { return } }
+    w.down.push((code, sym))
+}
+
+/// The X11 name for a key, which the game goes by. `means` is the character on it.
+fn symbol(key: u32, code: u32, means: u32) -> u32 {
+    let far = (code & 0x100) != 0
+    match key {
+        0x08 => 0xff08, 0x09 => 0xff09, 0x0d => if far { 0xff8d } else { 0xff0d }, 0x1b => 0xff1b, 0x20 => 32
+        0x10 => if code == 0x36 { 0xffe2 } else { 0xffe1 }, 0x11 => if far { 0xffe4 } else { 0xffe3 }, 0x12 => if far { 0xffea } else { 0xffe9 }
+        0x14 => 0xffe5, 0x5b => 0xffeb, 0x5c => 0xffec, 0x13 => 0xff13, 0x91 => 0xff14, 0x90 => 0xff7f, 0x2c => 0xff61
+        // Without Num Lock the keypad has these too, and they do the same.
+        0x21 => 0xff55, 0x22 => 0xff56, 0x23 => 0xff57, 0x24 => 0xff50, 0x25 => 0xff51, 0x26 => 0xff52, 0x27 => 0xff53, 0x28 => 0xff54, 0x2d => 0xff63, 0x2e => 0xffff
+        0x6a => 0xffaa, 0x6b => 0xffab, 0x6d => 0xffad, 0x6e => 0xffae, 0x6f => 0xffaf
+        _ => {
+            if key >= 0x60 && key <= 0x69 { return 0xffb0 + key - 0x60 }
+            if key >= 0x70 && key <= 0x87 { return 0xffbe + key - 0x70 }
+            // Letters have the same numbers on every layout, so shortcuts work on ones without Latin letters.
+            if key >= 'A' && key <= 'Z' { return key + 32 }
+            if means > 32 && means < 127 { return means }
+            // A number of its own, so that the player can still assign it.
+            0x10000000 | code
+        }
+    }
+}
+
+/// Take the mouse for looking around: hold the pointer still and hidden in the middle of the window.
+pub fn Window.grab(mut w: Window) needs { Win, std.Unsafe } fails { screen.Broken } {
+    if w.aiming { return }
+    if !w.mouse.listen(true) { fail screen.Broken { what: "Windows could not start reading the mouse", code: Win.error().to_i32() } }
+    w.aiming = true
+    w.pressed = false
+    if w.aside { return }
+    let middle = Point { x: (w.w / 2).to_i32(), y: (w.h / 2).to_i32() }
+    let _ = Win.to_screen(w.window, mut middle)
+    let _ = Win.put_pointer(middle.x, middle.y)
+    let held = w.block.room<Box>(1)
+    held.write(Box { left: middle.x, top: middle.y, right: middle.x + 1, bottom: middle.y + 1 })
+    let _ = Win.hold_pointer(.Some(std.ffi.Ptr.as_const(held)))
+    // Only the inbox stays in the block.
+    w.block.used -= 16
+    w.set_aiming(true)
+}
+
+fn Window.set_aiming(w: Window, on: bool) needs { Win, std.Unsafe } {
+    let head = w.inbox.read()
+    head.aiming = if on { 1 } else { 0 }
+    w.inbox.write(head)
+    let _ = Win.set_cursor(if on { 0 } else { head.arrow })
+}
+
+pub fn Window.release(mut w: Window) needs { Win, std.Unsafe } {
+    if !w.aiming { return }
+    let _ = w.mouse.listen(false)
+    w.aiming = false
+    if w.aside { return }
+    let _ = Win.hold_pointer(.None)
+    w.set_aiming(false)
+}
+
+const UNICODE: u32 = 13
+
+/// The text on the clipboard, or "".
+pub fn Window.paste(w: Window) -> str needs { Win, std.Unsafe } {
+    if Win.open_clipboard(w.window) == 0 { return "" }
+    defer { let _ = Win.close_clipboard() }
+    let memory = Win.clipboard(UNICODE)
+    if memory == 0 { return "" }
+    let .Some(at) = Win.lock(memory) else { return "" }
+    let text: Vec<u16> = []
+    // As much as anyone would paste here.
+    while text.len() < 65536 && at.read_at(text.len()) != 0 { text.push(at.read_at(text.len())) }
+    let _ = Win.unlock(memory)
+    narrow(text)
+}
+
+pub fn Window.offer(w: Window, words: str) needs { Win, std.Unsafe } {
+    let text = wide(words)
+    if Win.open_clipboard(w.window) == 0 { return }
+    defer { let _ = Win.close_clipboard() }
+    let _ = Win.empty_clipboard()
+    // Windows frees it once something else is copied.
+    let memory = Win.allocate(2, text.len() * 2)
+    if memory == 0 { return }
+    let .Some(at) = Win.lock(memory) else { return }
+    for i in 0..text.len() { at.write_at(i, text[i]) }
+    let _ = Win.unlock(memory)
+    let _ = Win.set_clipboard(UNICODE, memory)
+}
+
+/// Close after the screen, which draws to this window.
+pub fn Window.close(move w: Window) needs { Win, screen.C, std.Unsafe } {
+    w.release()
+    let _ = Win.set_extra(w.window, -21, 0)
+    let _ = Win.destroy(w.window)
+    let Window { block, mouse, .. } = move w
+    Mouse.close(move mouse)
+    screen.Block.free(move block)
+}
+
+pub fn Window.gpu(w: Window) -> screen.linux.Gpu needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } { screen.linux.Gpu.for_window(w.program, w.window.raw)? }

@@ -1,0 +1,813 @@
+/// A Wayland window with raw mouse look. One C callback copies every event into a fixed queue, and
+/// ordinary Blood code turns them into `Event`s after libwayland returns.
+namespace screen.linux
+
+// Which object a message came from.
+const REGISTRY: u32 = 0
+const WM_BASE: u32 = 1
+const XDG_SURFACE: u32 = 2
+const TOPLEVEL: u32 = 3
+const SEAT: u32 = 4
+const POINTER: u32 = 5
+const KEYBOARD: u32 = 6
+const RELATIVE: u32 = 7
+const FRACTION: u32 = 8
+const DATA_DEVICE: u32 = 9
+const OFFER: u32 = 10
+const SOURCE: u32 = 11
+const OUTPUT: u32 = 12
+const FEEDBACK: u32 = 13
+const PRESENTATION: u32 = 14
+const BUFFERS: u32 = 15
+/// The desktop has taken a frame.
+const TAKEN: u32 = 16
+const SURFACE: u32 = 17
+const KINDS: u32 = 18
+/// Whether the desktop can use an image of ours. This one goes to an inbox of `Share`'s.
+const ANSWER: u32 = 18
+
+const DESTROY: u32 = 1
+/// How many frames in a row have to wait for a refresh before we believe that they no longer tear. The ones still queued take
+/// up to five. And how many refreshes later to try again.
+const DOUBT: u32 = 8
+const RETRY: u64 = 128
+const SECOND: u64 = 1000000000
+
+@repr(C) @derive(Copy) struct Letter { kind: u32, op: u32, args: [u64; 6] = [0; 6] }
+@repr(C) @derive(Copy) struct Name { text: [u8; 40] = [0; 40] }
+const LETTERS: u64 = 1024
+@repr(C) @derive(Copy) struct Inbox { count: u64 = 0, lost: u64 = 0 }
+/// What libwayland hands back with each event: where to put it and what it belongs to.
+@repr(C) @derive(Copy) struct Tag { queue: std.ffi.MutPtr<Inbox>, kind: u32 }
+
+fn low(v: u64) -> u32 { (v & 0xffffffff).to_u32() }
+/// Wayland's 24.8 fixed point.
+fn fixed(v: u64) -> f64 { low(v).to_i32().to_f64() / 256.0 }
+
+fn slot(q: std.ffi.MutPtr<Inbox>, i: u64) -> std.ffi.MutPtr<Letter> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Letter>(q.raw() + 16 + i * std.mem.size_of<Letter>()) }
+
+@overflow(wrap)
+fn plus(a: u32, b: u32) -> u32 { a + b }
+@overflow(wrap)
+fn minus(a: u32, b: u32) -> u32 { a - b }
+
+/// Past half full, join mouse steps together: after a long stall we lose their timing, never the distance.
+fn push(q: std.ffi.MutPtr<Inbox>, e: Letter) needs { std.Unsafe } {
+    let head = q.read()
+    if e.kind == RELATIVE && head.count >= LETTERS / 2 {
+        let at = slot(q, head.count - 1)
+        let last = at.read()
+        if last.kind == RELATIVE {
+            let sum = e
+            for i in 2..6u64 { sum.args[i] = plus(low(e.args[i]), low(last.args[i])).to_u64() }
+            at.write(sum)
+            return
+        }
+    }
+    if head.count == LETTERS { head.lost += 1 } else { slot(q, head.count).write(e); head.count += 1 }
+    q.write(head)
+}
+
+@c_fn("aim_event")
+fn on_event(tag: std.ffi.Ptr<Tag>, from: Proxy, op: u32, _message: u64, args: std.ffi.Ptr<u64>) -> i32 { if std.os.target() is .Linux { provide { std.Unsafe, Wl } { receive(tag, from, op, args) } }; 0 }
+
+/// Every event of every object. Strings die when this returns, so the three kinds we read are copied, and
+/// an offer's own events follow at once, so it is wired up here. libwayland's `args` always has room for 20.
+fn receive(tag: std.ffi.Ptr<Tag>, from: Proxy, op: u32, args: std.ffi.Ptr<u64>) needs { std.Unsafe, Wl } {
+    let t = tag.read()
+    let e = Letter { kind: t.kind, op: op }
+    for i in 0..6u64 { e.args[i] = args.read_at(i) }
+    if t.kind == DATA_DEVICE && op == 0 { let _ = Wl.dispatch_to(Proxy { raw: e.args[0] }, Wl.on_event(), tag.add(1), 0) }
+    // One for every format and layout, hundreds in all. We only use two formats.
+    if t.kind == BUFFERS && (op != 1 || (low(e.args[0]) != XRGB && low(e.args[0]) != XBGR)) { return }
+    // Keep the proxy to match each monitor to its mode and name.
+    if t.kind == OUTPUT || t.kind == ANSWER || t.kind == TAKEN { e.args[5] = from.raw }
+    if t.kind == FEEDBACK {
+        // Which monitor it was.
+        if op == 0 { return }
+        // The flags, in place of a count of refreshes.
+        e.args[4] = args.read_at(6)
+        e.args[5] = from.raw
+    }
+    if ((t.kind == REGISTRY || t.kind == OFFER) && op == 0) || (t.kind == OUTPUT && op == 4) {
+        let name = std.ffi.Ptr.from_raw<u8>(e.args[if t.kind == REGISTRY { 1 } else { 0 }])
+        let index = t.queue.read().count
+        if index == LETTERS { push(t.queue, e); return }
+        let saved = Name {}
+        for i in 0..39u64 {
+            let c = name.read_at(i)
+            if c == 0 { break }
+            saved.text[i] = c
+        }
+        name_slot(t.queue, index).write(saved)
+    }
+    push(t.queue, e)
+}
+
+/// Only window queues receive strings. Store them after the letters so mouse events never copy them.
+fn name_slot(q: std.ffi.MutPtr<Inbox>, i: u64) -> std.ffi.MutPtr<Name> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<Name>(slot(q, LETTERS).raw()).add(i)
+}
+
+fn Window.event_name(w: Window, i: u64) -> str needs { std.Unsafe } {
+    let e = name_slot(w.queue, i).read()
+    let n: u64 = 0
+    while e.text[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(e.text[0..n])
+}
+
+/// The key being held, which types again and again until it is let go.
+@derive(Copy) struct Held { code: u32, key: screen.Event, next: u64 }
+
+/// A monitor, by the number the compositor gives it.
+struct Output { id: u32, proxy: Proxy, name: str = "", period: u64 = 0 }
+
+/// Something another window has copied or is dragging over ours.
+@derive(Copy) struct Offer { proxy: Proxy = Proxy {}, text: bool = false, files: bool = false }
+
+/// When a frame last looked for input, and which refresh it is for if that was planned.
+@derive(Copy) pub struct Sight { read: u64, target: u64 }
+
+pub struct Window {
+    display: Proxy, block: screen.Block, queue: std.ffi.MutPtr<Inbox>, protocols: Protocols
+    /// One per kind, made once.
+    tags: std.ffi.Ptr<Tag>
+    /// Strings on their way to libwayland, which copies them.
+    scratch: screen.Block
+    // Globals, null when the compositor lacks them.
+    registry: Proxy, compositor: Proxy = Proxy {}, seat: Proxy = Proxy {}
+    wm_base: Proxy = Proxy {}, constraints: Proxy = Proxy {}, data: Proxy = Proxy {}
+    relatives: Proxy = Proxy {}, decorations: Proxy = Proxy {}, cursors: Proxy = Proxy {}
+    viewports: Proxy = Proxy {}, fractions: Proxy = Proxy {}
+    buffers: Proxy = Proxy {}, syncs: Proxy = Proxy {}, tearings: Proxy = Proxy {}
+    /// The image formats and layouts that the desktop can show.
+    modifiers: Vec<(u32, u64)> = []
+    // Ours.
+    surface: Proxy = Proxy {}, xdg_surface: Proxy = Proxy {}, toplevel: Proxy = Proxy {}
+    decoration: Proxy = Proxy {}, viewport: Proxy = Proxy {}, fraction: Proxy = Proxy {}
+    pointer: Proxy = Proxy {}, relative: Proxy = Proxy {}, cursor: Proxy = Proxy {}, lock: Proxy = Proxy {}
+    /// The game wants the mouse, even while none is plugged in.
+    aiming: bool = false
+    keyboard: Proxy = Proxy {}, data_device: Proxy = Proxy {}, source: Proxy = Proxy {}
+
+    /// The size to draw at, in pixels. On a scaled desktop that is more than the `wide` by `high` it asks for.
+    pub w: u32 = 0, pub h: u32 = 0
+    wide: u32, high: u32, next_wide: u32 = 0, next_high: u32 = 0
+    /// In 120ths, as the protocol has it.
+    scale: u32 = 120
+    configured: bool = false
+    outputs: Vec<Output> = [], current_output: u64 = 0
+    /// Whether we asked to fill a monitor, which one, and the size to go back to.
+    filling: bool = false, monitor: u32 = 0, plain_wide: u32 = 0, plain_high: u32 = 0
+    pointer_serial: u32 = 0, key_serial: u32 = 0
+    x: f64 = 0.0, y: f64 = 0.0, latest: u64 = 0
+
+    context: Keys = Keys {}, keymap: Keys = Keys {}, keys: Keys = Keys {}
+    ctrl: bool = false, shift: bool = false
+    /// What each key that is down was when it went down.
+    down: Vec<(u32, u32)> = []
+    repeat_rate: u32 = 25, repeat_delay: u32 = 600, held: Option<Held> = .None
+
+    /// The offer being described, the clipboard and the drag over us.
+    fresh: Offer = Offer {}, clip: Offer = Offer {}, drag: Offer = Offer {}
+    copied: str = ""
+    pub dropped: str = ""
+    presentation: Proxy = Proxy {}, contents: Proxy = Proxy {}, content: Proxy = Proxy {}
+    /// Whether the times it reports are on our clock.
+    our_clock: bool = false
+    /// Draw just in time, and keep `landed` for the benchmark: when each frame shown took in the mouse, and when it was shown.
+    in_time: bool = false, tears: bool = false, pub timed: bool = false, pub landed: Vec<(u64, u64)> = []
+    pub beat: Beat = Beat {}, pub trust: Trust = Trust {}
+    /// Which frames to hold back when they follow each other at once, and what says when the desktop has taken one, with when it got it.
+    pub hold: Hold = Hold {}, taking: Vec<(Proxy, u64)> = []
+    /// When not to draw frames that tear.
+    gap: Gap = Gap {}
+    /// What the FPS meter says about input lag.
+    pub lag: Lag = Lag {}
+    /// When we last looked for events, and the frames on their way to the screen, with when they did, which refresh they
+    /// are for and when the GPU had drawn them.
+    pub read: u64 = 0, pub sent: Vec<(Proxy, u64, u64, u64)> = []
+    /// When the last frame was shown and whether frames are taken to tear, with how many in a row spoke against it or for
+    /// it, and when to try again. And whether the desktop has stopped answering.
+    last_shown: u64 = 0, torn: bool = false, slow: u32 = 0, quick: u32 = 0, retry: u64 = 0, deaf: bool = false
+    events: Vec<screen.Event>, taken: u64 = 0
+}
+
+/// Send a request that makes nothing.
+fn call(p: Proxy, op: u32, args: [u64]) needs { Wl } { let _ = Wl.send(p, op, .None, Wl.version(p), 0, args) }
+
+fn retire(mut p: Proxy, op: u32) needs { Wl } {
+    if p.is_null() { return }
+    let _ = Wl.send(p, op, .None, Wl.version(p), DESTROY, [])
+    p = Proxy {}
+}
+
+/// Send a request that makes an object, and send its events to the queue as `kind`.
+fn Window.make(w: Window, p: Proxy, op: u32, what: std.ffi.Ptr<Interface>, version: u32, kind: Option<u32>, args: [u64]) -> Proxy needs { Wl, std.Unsafe } fails { screen.Broken } {
+    let .Some(made) = Wl.send(p, op, .Some(what), version, 0, args) else { fail screen.Broken { what: "creating a Wayland object", code: -1 } }
+    if kind is .Some(k) { let _ = Wl.dispatch_to(made, Wl.on_event(), w.tags.add(k.to_u64()), 0) }
+    made
+}
+
+/// The window before it has a connection. Tests stop here.
+fn Window.blank(display: Proxy, wide: u32, high: u32) -> Window needs { Wl, screen.C, std.Unsafe } fails { screen.Broken } {
+    let room = 16 + LETTERS * (std.mem.size_of<Letter>() + std.mem.size_of<Name>())
+    let block = screen.Block.new(room + 32768)?
+    let queue = std.ffi.MutPtr.from_raw<Inbox>(block.room<u8>(room).raw())
+    let protocols = Protocols.build(mut block)
+    let tags = block.room<Tag>(KINDS.to_u64())
+    for k in 0..KINDS { tags.write_at(k.to_u64(), Tag { queue: queue, kind: k }) }
+    Window {
+        display: display, block: move block, queue: queue, protocols: protocols, tags: std.ffi.Ptr.as_const(tags)
+        scratch: screen.Block.new(4096)?, registry: Proxy {}, wide: wide, high: high, events: Vec.with_capacity<screen.Event>(LETTERS)
+    }
+}
+
+/// Some local terminals inherit no display. Use the desktop when this user has exactly one Wayland socket.
+/// Returns its path, or "" to go by the environment.
+fn choose_display(chosen: [str], runtime: str, entries: [std.sys.DirEntry]) -> str {
+    for value in chosen { if !value.is_empty() { return "" } }
+    let found: Vec<str> = []
+    for e in entries { if e.name.starts_with("wayland-") && e.kind is .Other { found.push(e.name.clone()) } }
+    if found.len() == 1 { "$runtime/${found[0]}" } else { "" }
+}
+
+pub fn adopt_display() -> str needs { screen.C, std.sys.Env, std.sys.Fs } {
+    let chosen: Vec<str> = []
+    for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "SSH_CONNECTION", "SSH_CLIENT"] { chosen.push(std.sys.Env.var(key) ?? "") }
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.is_empty() { runtime = "/run/user/${std.os.current_euid() ?? 0}" }
+    let socket = choose_display(chosen, runtime, std.sys.Fs.list(runtime) ?? [])
+    // Sound finds its server through the same folder.
+    if !socket.is_empty() { let _ = screen.C.setenv(std.bytes.of_str("XDG_RUNTIME_DIR\0"), std.bytes.of_str("$runtime\0"), 0) }
+    socket
+}
+
+/// Connect to `socket`, open a window and wait until the compositor has given it a size. The first present
+/// shows it. `wide` and `high` are what to open at on a desktop that leaves it to us.
+pub fn Window.open(socket: str, app_id: str, wide: u32, high: u32) -> Window needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let names = screen.Block.new(4096)?
+    defer screen.Block.free(move names)
+    let .Some(display) = Wl.connect(if socket.is_empty() { .None } else { .Some(text(mut names, socket)) }) else {
+        fail screen.Broken { what: "No Wayland desktop to open a window on. Run from your desktop session or set WAYLAND_DISPLAY.", code: 0 }
+    }
+    // A closed clipboard pipe is an error to handle, not a reason to die.
+    let _ = screen.C.signal(13, 1)
+    let w = Window.blank(display, wide, high)?
+    if Xkb.context(0) is .Some(c) { w.context = c }
+    w.registry = w.make(display, 1, Wl.registry(), 1, .Some(REGISTRY), [0])?
+    w.sync()?
+    if w.compositor.is_null() || w.wm_base.is_null() { fail screen.Broken { what: "The desktop lacks xdg-shell", code: 0 } }
+    w.surface = w.make(w.compositor, 0, Wl.surface(), Wl.version(w.compositor), .Some(SURFACE), [0])?
+    if !w.viewports.is_null() && !w.fractions.is_null() {
+        w.viewport = w.make(w.viewports, 1, w.protocols.viewport, 1, .None, [0, w.surface.raw])?
+        w.fraction = w.make(w.fractions, 1, w.protocols.fraction, 1, .Some(FRACTION), [0, w.surface.raw])?
+    }
+    if !w.contents.is_null() {
+        w.content = w.make(w.contents, 1, w.protocols.content, 1, .None, [0, w.surface.raw])?
+        // Hyprland can let the full-screen frames of a game skip its own copy. That shows them sooner, and leaves the GPU
+        // to us. It then keeps hold of one more image, so this needs a swapchain with some to spare.
+        call(w.content, 1, [3])
+    }
+    w.xdg_surface = w.make(w.wm_base, 2, w.protocols.xdg_surface, 1, .Some(XDG_SURFACE), [0, w.surface.raw])?
+    w.toplevel = w.make(w.xdg_surface, 1, w.protocols.toplevel, 1, .Some(TOPLEVEL), [0])?
+    call(w.toplevel, 3, [text(mut w.scratch, app_id).raw()])
+    call(w.toplevel, 8, [640, 360])
+    if !w.decorations.is_null() {
+        w.decoration = w.make(w.decorations, 1, w.protocols.decoration, 1, .None, [0, w.toplevel.raw])?
+        call(w.decoration, 1, [2])
+    }
+    if !w.data.is_null() && !w.seat.is_null() {
+        w.data_device = w.make(w.data, 1, Wl.data_device(), Wl.version(w.data), .Some(DATA_DEVICE), [0, w.seat.raw])?
+    }
+    call(w.surface, 6, [])
+    while !w.configured { w.sync()? }
+    w
+}
+
+pub fn Window.title(mut w: Window, title: str) needs { Wl, std.Unsafe } {
+    w.scratch.clear()
+    call(w.toplevel, 2, [text(mut w.scratch, title).raw()])
+}
+
+fn Window.check(w: Window, code: i32) needs { Wl } fails { screen.Broken } {
+    if code < 0 { fail screen.Broken { what: "The connection to the desktop", code: Wl.error(w.display) } }
+}
+
+fn Window.sync(mut w: Window) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    w.check(Wl.roundtrip(w.display))?
+    w.drain()?
+}
+
+/// The next event, oldest first.
+pub fn Window.next(mut w: Window) -> Option<screen.Event> {
+    if w.taken == w.events.len() {
+        w.events.clear()
+        w.taken = 0
+        return .None
+    }
+    w.taken += 1
+    .Some(w.events[w.taken - 1])
+}
+
+/// Read and handle whatever has arrived, waiting up to `ms` for something, or for ever below zero. Vulkan
+/// reads the same socket from its own queue, so this follows libwayland's prepare, poll, read order.
+pub fn Window.pump(mut w: Window, ms: i32) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let wait = ms
+    if ms != 0 && w.repeat_rate > 0 && w.held is .Some(h) {
+        let due = (h.next.saturating_sub(std.sys.Clock.now()) / 1000000 + 1).to_i32()
+        wait = if ms < 0 { due } else { std.num.min(ms, due) }
+    }
+    while Wl.prepare_read(w.display) != 0 { w.check(Wl.dispatch_pending(w.display))? }
+    let _ = Wl.flush(w.display)
+    let fd = screen.PollFd { fd: Wl.fd(w.display) }
+    if screen.C.poll(mut fd, 1, wait) > 0 { w.check(Wl.read_events(w.display))? } else { Wl.cancel_read(w.display) }
+    w.read = std.sys.Clock.now()
+    w.check(Wl.dispatch_pending(w.display))?
+    w.drain()?
+    if w.repeat_rate > 0 && w.held is .Some(h) {
+        let now = std.sys.Clock.now()
+        if now >= h.next {
+            w.events.push(h.key)
+            w.held = .Some(Held { next: now + SECOND / w.repeat_rate.to_u64(), ..h })
+        }
+    }
+}
+
+/// Whether the desktop can say when a frame was shown.
+pub fn Window.can_time(w: Window) -> bool { !w.presentation.is_null() && w.our_clock }
+
+/// Draw frames just in time, or not.
+pub fn Window.pace(mut w: Window, pace: screen.Pacing) needs { Wl } {
+    let was = w.in_time
+    w.in_time = pace.in_time
+    w.tears = pace.tears
+    w.expect_torn(pace.tears && w.can_time())
+    w.hold = Hold { rest: w.hold.rest, pickup: w.hold.pickup }
+    if !pace.in_time || !was { w.beat = Beat {}; w.trust = Trust {} }
+}
+
+/// Take frames to tear from now on, until enough of them speak against it.
+fn Window.expect_torn(mut w: Window, yes: bool) { w.torn = yes; w.slow = 0; w.quick = 0 }
+
+/// Tell the desktop that frames no longer tear, once whoever let them has gone. Hyprland 0.57 goes by the last word it got,
+/// even when the object that gave it is gone. While it tears, it also draws nothing but a frame that came too soon, so
+/// the picture would stand still from here until the pointer moves. Two frames at once make sure that one came too soon.
+/// It only notices with a window that is no game, as it then copies the picture itself.
+fn Window.calm(mut w: Window) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    if w.tearings.is_null() { return }
+    let word = w.make(w.tearings, 1, w.protocols.tearing, 1, .None, [0, w.surface.raw])?
+    if !w.content.is_null() { call(w.content, 1, [0]) }
+    for _ in 0..2 {
+        call(w.surface, 9, [0, 0, 1, 1])
+        call(w.surface, 6, [])
+    }
+    if !w.content.is_null() { call(w.content, 1, [3]) }
+    call(word, 0, [0])
+    retire(mut word, 1)
+    let _ = Wl.flush(w.display)
+}
+
+/// Wait for the last frame to land, if frames tear. A desktop can only swap so many pictures a second, and drawing more only makes a
+/// queue of old ones. This keeps to whatever it can do.
+fn Window.catch_up(mut w: Window) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    w.pump(0)?
+    let from = std.sys.Clock.now()
+    while w.torn && !w.deaf && !w.sent.is_empty() {
+        w.pump(1)?
+        // It may never answer for a frame, as when the window is hidden. Carry on without until it does.
+        if std.sys.Clock.now() > from + LOST { w.deaf = true }
+    }
+}
+
+/// Wait until it is time to draw the next frame, if frames are to be just in time or can tear, and keep the GPU `awake` for it.
+pub fn Window.turn(mut w: Window, awake: [Awake]) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    if w.tears && w.can_time() {
+        w.catch_up()?
+        if w.torn && w.gap.after(std.sys.Clock.now()) is .Some(at) { rest(awake, at)?; w.pump(0)? }
+    }
+    if !w.in_time { return }
+    w.pump(0)?
+    if w.trust.unheard(w.read) {
+        w.trust.lose()
+        w.retire_sent(w.sent.len())
+    }
+    if w.trust.blind { w.beat.target = 0; return }
+    if w.beat.next(std.sys.Clock.now()) is .Some(at) {
+        rest(awake, at)?
+        w.pump(0)?
+        let due = if w.sent.is_empty() { 0 } else { w.sent[w.sent.len() - 1].2 }
+        if w.beat.behind(std.sys.Clock.now(), due) is .Some(later) { rest(awake, later)? }
+    }
+}
+
+/// What the frame being drawn is to be remembered by.
+pub fn Window.sight(w: Window) -> Sight { Sight { read: w.read, target: if w.in_time { w.beat.target } else { 0 } } }
+
+/// Ask when the frame about to be presented reaches the screen.
+pub fn Window.follow(mut w: Window, s: Sight) needs { Wl, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    if !w.can_time() { return }
+    // One at a time is enough to hear when the desktop lets frames tear again.
+    if w.in_time || w.torn || w.timed || w.tears && w.sent.is_empty() || w.lag.asks(s.read) { w.ask(s, if w.tears { std.sys.Clock.now() } else { 0 })? }
+}
+
+/// The same whether or not anyone else wants to know. The frame was drawn at `drawn`.
+fn Window.ask(mut w: Window, s: Sight, drawn: u64) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    // A compositor that never answers must not fill the list.
+    if w.sent.len() >= 256 { w.retire_sent(1) }
+    w.sent.push((w.make(w.presentation, 1, w.protocols.feedback, 1, .Some(FEEDBACK), [w.surface.raw, 0])?, s.read, s.target, drawn))
+    w.trust.ask(s.read)
+}
+
+/// What to do with the newest finished frame, when frames follow each other at once.
+pub fn Window.next_hold(mut w: Window, now: u64) -> Next needs { Wl } {
+    if !w.can_time() || w.torn || w.in_time { return .Give }
+    // It may let them tear by now, but would not show it while they all come at once.
+    if w.tears && !w.hold.on && now > w.retry { w.expect_torn(true); return .Give }
+    if w.trust.unheard(now) { w.trust = Trust {}; w.hold.stop(now); w.retire_sent(w.sent.len()) }
+    w.hold.next(mut w.beat, now)
+}
+
+/// Get word of when the desktop takes the frame about to be given.
+pub fn Window.watch(mut w: Window) needs { Wl, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    // One that never answers must not fill the list.
+    if w.taking.len() >= 8 { let old = w.taking.remove(0) ?? { return }; Wl.destroy(old.0) }
+    w.taking.push((w.make(w.surface, 3, Wl.callback(), 1, .Some(TAKEN), [0])?, std.sys.Clock.now()))
+}
+
+/// The desktop has taken a frame.
+fn Window.took(mut w: Window, which: u64) needs { Wl, std.sys.Clock } {
+    let i = w.taking.find_index({ t => t.0.raw == which }) ?? { return }
+    let (callback, given) = w.taking.remove(i) ?? { return }
+    Wl.destroy(callback)
+    let now = std.sys.Clock.now()
+    w.hold.took(w.beat, given, now, i == w.taking.len())
+    // What it had to spare counts from here.
+    for k in 0..w.sent.len() { if w.sent[k].2 == w.hold.target { w.sent[k].3 = now } }
+}
+
+/// Stop waiting to hear about the `n` oldest frames.
+fn Window.retire_sent(mut w: Window, n: u64) needs { Wl } {
+    for f in w.sent.view_of()[0..n] { Wl.destroy(f.0) }
+    w.sent = w.sent.view_of()[n..].to_vec()
+}
+
+/// When the GPU had drawn the last frame.
+pub fn Window.drew(mut w: Window, at: u64) {
+    w.beat.drew(at.saturating_sub(w.read))
+    let n = w.sent.len()
+    if n > 0 { w.sent[n - 1].3 = at }
+}
+
+/// Work out whether frames tear from one that was `shown` and, if it was held back, the refresh it was for. Those that may
+/// do not always. While a notification is up, for example, Hyprland shows them like any others, and then they need the
+/// same care. Its word on that is no use, as version 0.57 says of every frame that it waited for a refresh.
+///
+/// On a real monitor it only tears while frames come one at a time. Given another before the last is on the screen, it stands
+/// still for two refreshes, and then shows both like any others. So first take them to tear, and do so again now and then.
+fn Window.tell(mut w: Window, shown: u64, refresh: u64, target: u64) {
+    // Only a torn frame can follow another sooner than a refresh, or be shown between two.
+    let early = w.hold.on && shown + refresh / 2 > target && shown + w.hold.lead(w.beat) / 2 < target
+    w.quick = if early { w.quick + 1 } else { 0 }
+    let soon = shown < w.last_shown + refresh / 2 || w.quick == 2
+    w.last_shown = shown
+    w.slow = if soon { 0 } else { w.slow + 1 }
+    let torn = soon || w.torn && w.slow < DOUBT
+    if torn == w.torn { return }
+    w.torn = torn
+    w.retry = shown + RETRY * refresh
+    w.hold = Hold { again: w.hold.again, rest: w.hold.rest, pickup: w.hold.pickup }
+}
+
+/// A frame reached the screen, or a newer one took its place.
+fn Window.arrived(mut w: Window, e: Letter) needs { Wl } {
+    let a = e.args
+    let i = w.sent.find_index({ f => f.0.raw == a[5] }) ?? { return }
+    let frame = w.sent.remove(i) ?? { return }
+    Wl.destroy(frame.0)
+    w.deaf = false
+    if e.op != 1 {
+        // Nothing is left to hear about.
+        if w.sent.is_empty() { w.trust.asked = 0 }
+        return
+    }
+    // Nothing older can still be on its way.
+    w.retire_sent(i)
+    let refresh = low(a[3]).to_u64()
+    let time = moment(low(a[0]), low(a[1]), low(a[2]), frame.1, w.read)
+    w.trust.hear(time.is_some() && steady(refresh))
+    let .Some(shown) = time else { return }
+    if w.tears {
+        w.tell(shown, refresh, frame.2)
+        w.gap.saw(frame.1, frame.3, shown, refresh)
+    }
+    w.beat.saw(shown, refresh, frame.2, frame.3, low(a[4]) & 8 != 0)
+    w.hold.saw(w.beat, frame.1, shown)
+    w.lag.saw(frame.1, shown)
+    if w.timed { w.landed.push((frame.1, shown)) }
+}
+
+fn Window.drain(mut w: Window) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let n = w.queue.read().count
+    if n == 0 { return }
+    for i in 0..n { w.handle(i)? }
+    w.queue.write(Inbox { lost: w.queue.read().lost })
+}
+
+/// Event times share our clock on every desktop we know. One from the future or long ago is replaced by
+/// now, and none is earlier than the event before it.
+fn Window.when(mut w: Window, ns: u64, now: u64) -> u64 {
+    let at = if ns > now || now - ns > SECOND { now } else { ns }
+    w.latest = std.num.max(w.latest, at)
+    w.latest
+}
+
+/// The same for a time in milliseconds that wraps every 49 days.
+fn Window.when_ms(mut w: Window, ms: u32) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let ago = minus(low(now / 1000000), ms).to_u64()
+    w.when(if ago > 1000 { now } else { (now / 1000000 - ago) * 1000000 }, now)
+}
+
+fn Window.resize(mut w: Window) needs { Wl } {
+    let nw = (w.wide * w.scale + 60) / 120
+    let nh = (w.high * w.scale + 60) / 120
+    if nw == w.w && nh == w.h { return }
+    w.w = nw
+    w.h = nh
+    if !w.viewport.is_null() { call(w.viewport, 2, [w.wide.to_u64(), w.high.to_u64()]) }
+    w.events.push(.Redraw)
+}
+
+fn Window.place(mut w: Window, x: u64, y: u64) {
+    w.x = fixed(x) * w.scale.to_f64() / 120.0
+    w.y = fixed(y) * w.scale.to_f64() / 120.0
+}
+
+fn Window.handle(mut w: Window, index: u64) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let e = slot(w.queue, index).read()
+    let a = e.args
+    if e.kind == RELATIVE {
+        if w.lock.is_null() { return }
+        // Arguments 4 and 5 are the unaccelerated step; 2 and 3 have the desktop's acceleration applied.
+        let us = (low(a[0]).to_u64() << 32) | low(a[1]).to_u64()
+        let at = w.when(us * 1000, std.sys.Clock.now())
+        w.events.push(.Motion { dx: fixed(a[4]).to_f32(), dy: fixed(a[5]).to_f32(), at: at })
+    } else if e.kind == PRESENTATION { w.our_clock = low(a[0]) == 1
+    } else if e.kind == FEEDBACK { w.arrived(e)
+    } else if e.kind == TAKEN { w.took(e.args[5])
+    } else if e.kind == POINTER { w.point(e)
+    } else if e.kind == KEYBOARD { w.type_key(e)
+    } else if e.kind == REGISTRY { if e.op == 0 { w.bind(e, w.event_name(index))? } else { w.unbind(low(a[0])) }
+    } else if e.kind == SURFACE {
+        if e.op == 0 { w.current_output = a[0] }
+        if e.op == 1 && w.current_output == a[0] { w.current_output = 0 }
+    } else if e.kind == OUTPUT {
+        if e.op == 1 && low(a[0]) & 1 != 0 && low(a[3]) >= 10000 && low(a[3]) <= 2000000 {
+            for i in 0..w.outputs.len() { if w.outputs[i].proxy.raw == a[5] { w.outputs[i].period = 1000000000000 / low(a[3]).to_u64() } }
+        }
+        if e.op == 4 { for i in 0..w.outputs.len() { if w.outputs[i].proxy.raw == a[5] { w.outputs[i].name = w.event_name(index) } } }
+    } else if e.kind == WM_BASE { call(w.wm_base, 3, [low(a[0]).to_u64()])
+    } else if e.kind == TOPLEVEL {
+        if e.op == 0 { w.next_wide = low(a[0]); w.next_high = low(a[1]) } else if e.op == 1 { w.events.push(.Close) }
+    } else if e.kind == XDG_SURFACE {
+        call(w.xdg_surface, 4, [low(a[0]).to_u64()])
+        // Zero means the size is up to us.
+        if w.next_wide != 0 && w.next_high != 0 { w.wide = w.next_wide; w.high = w.next_high }
+        w.configured = true
+        w.resize()
+    } else if e.kind == FRACTION { w.scale = low(a[0]); if w.configured { w.resize() }
+    } else if e.kind == BUFFERS { w.modifiers.push((low(a[0]), (low(a[1]).to_u64() << 32) | low(a[2]).to_u64()))
+    } else if e.kind == SEAT { if e.op == 0 { w.devices(low(a[0]))? }
+    } else { w.share(e, index) }
+}
+
+fn Window.point(mut w: Window, e: Letter) needs { Wl, std.sys.Clock } {
+    let a = e.args
+    match e.op {
+        0 => {
+            w.pointer_serial = low(a[0])
+            w.place(a[2], a[3])
+            w.show_cursor(w.lock.is_null())
+        }
+        2 => {
+            w.place(a[1], a[2])
+            screen.point(mut w.events, w.taken, w.x, w.y)
+        }
+        3 => {
+            // Linux counts left, right, middle, then the side buttons.
+            let n = low(a[2]).saturating_sub(0x110)
+            let button = if n == 1 { 3u32 } else if n == 2 { 2 } else { n + 1 }
+            let at = w.when_ms(low(a[1]))
+            w.events.push(.Button { button: button, down: low(a[3]) == 1, x: w.x, y: w.y, at: at })
+        }
+        // One click of the wheel is 1 in the older message and 120 in the newer. Down is positive.
+        8 | 9 => {
+            let clicks = -(low(a[1]).to_i32().to_f64() / if e.op == 8 { 1.0 } else { 120.0 }).to_f32()
+            let at = w.latest
+            w.events.push(if low(a[0]) == 0 { .Wheel { dx: 0.0, dy: clicks, at: at } } else { .Wheel { dx: -clicks, dy: 0.0, at: at } })
+        }
+        _ => {}
+    }
+}
+
+fn Window.type_key(mut w: Window, e: Letter) needs { Xkb, screen.C, std.sys.Clock } {
+    let a = e.args
+    match e.op {
+        0 => w.layout(low(a[1]).to_i32(), low(a[2]).to_u64())
+        2 => {
+            w.held = .None
+            w.down.clear()
+            w.events.push(.Blur)
+        }
+        3 => {
+            w.key_serial = low(a[0])
+            let code = low(a[2]) + 8
+            let at = w.when_ms(low(a[1]))
+            if low(a[3]) != 1 {
+                if w.held is .Some(h) && h.code == code { w.held = .None }
+                let i = w.down.find_index({ k => k.0 == code }) ?? { return }
+                let key = w.down.remove(i) ?? { return }
+                w.events.push(.KeyUp { sym: key.1, at: at })
+                return
+            }
+            if w.keys.raw == 0 { return }
+            let sym = Xkb.sym(w.keys, code)
+            // Shortcuts are letters. On a layout without Latin ones, go by where they are on QWERTY.
+            if sym > 0xff && sym < 0xff00 { sym = match code - 8 { 19 => 'r', 25 => 'p', 30 => 'a', 45 => 'x', 46 => 'c', 47 => 'v', 48 => 'b', _ => sym } }
+            if sym >= 'A' && sym <= 'Z' { sym += 32 }
+            let letter = Xkb.letter(w.keys, code)
+            let text = if !w.ctrl && letter >= 32 && letter < 127 { letter.to_u8() } else { 0u8 }
+            w.events.push(.Key { sym: sym, text: text, ctrl: w.ctrl, shift: w.shift, repeat: false, at: at })
+            w.down.push((code, sym))
+            if Xkb.repeats(w.keymap, code) != 0 {
+                w.held = .Some(Held { code: code, key: .Key { sym: sym, text: text, ctrl: w.ctrl, shift: w.shift, repeat: true, at: at }
+                    next: std.sys.Clock.now() + w.repeat_delay.to_u64() * 1000000 })
+            }
+        }
+        4 => {
+            if w.keys.raw == 0 { return }
+            let held = low(a[1])
+            let _ = Xkb.modifiers(w.keys, held, low(a[2]), low(a[3]), 0, 0, low(a[4]))
+            // Shift and Control are the first and third modifiers on every layout.
+            w.shift = (held & 1) != 0
+            w.ctrl = (held & 4) != 0
+        }
+        5 => { w.repeat_rate = low(a[0]); w.repeat_delay = low(a[1]) }
+        _ => {}
+    }
+}
+
+/// Load the layout the compositor passes as a file. A layout we cannot read leaves the old one.
+fn Window.layout(mut w: Window, fd: i32, size: u64) needs { Xkb, screen.C } {
+    defer { let _ = screen.C.close(fd) }
+    let at = screen.C.mmap(0, size, 1, 2, fd, 0)
+    if at == -1 || w.context.raw == 0 || size == 0 { return }
+    defer { let _ = screen.C.munmap(at, size) }
+    // The file ends in a NUL that is not part of the text.
+    let .Some(map) = Xkb.keymap(w.context, at, size - 1, 1, 0) else { return }
+    let .Some(state) = Xkb.state(map) else { return }
+    if w.keys.raw != 0 { Xkb.drop_state(w.keys); Xkb.drop_keymap(w.keymap) }
+    w.keymap = map
+    w.keys = state
+}
+
+fn Window.bind(mut w: Window, e: Letter, name: str) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    let p = w.protocols.clone()
+    match name {
+        // The Vulkan driver draws through this surface and wants version 4's damage request.
+        "wl_compositor" => { w.compositor = w.global(e, Wl.compositor(), 4, .None)? }
+        // Version 8 has the wheel's fine steps.
+        "wl_seat" => { if w.seat.is_null() { w.seat = w.global(e, Wl.seat(), 8, .Some(SEAT))? } }
+        "wl_data_device_manager" => { w.data = w.global(e, Wl.data_manager(), 3, .None)? }
+        // Version 4 has their names.
+        "wl_output" => { w.outputs.push(Output { id: low(e.args[0]), proxy: w.global(e, Wl.output(), 4, .Some(OUTPUT))? }) }
+        "xdg_wm_base" => { w.wm_base = w.global(e, p.wm_base, 1, .Some(WM_BASE))? }
+        "zwp_pointer_constraints_v1" => { w.constraints = w.global(e, p.constraints, 1, .None)? }
+        "zwp_relative_pointer_manager_v1" => { w.relatives = w.global(e, p.relative_manager, 1, .None)? }
+        "zxdg_decoration_manager_v1" => { w.decorations = w.global(e, p.decorations, 1, .None)? }
+        "wp_cursor_shape_manager_v1" => { w.cursors = w.global(e, p.cursors, 1, .None)? }
+        "wp_presentation" => { w.presentation = w.global(e, p.presentation, 1, .Some(PRESENTATION))? }
+        "wp_content_type_manager_v1" => { w.contents = w.global(e, p.contents, 1, .None)? }
+        // Version 3 says which layouts it takes, and version 4 says it in a more complicated way.
+        "zwp_linux_dmabuf_v1" => { if low(e.args[2]) >= 3 { w.buffers = w.global(e, p.dmabufs, 3, .Some(BUFFERS))? } }
+        "wp_linux_drm_syncobj_manager_v1" => { w.syncs = w.global(e, p.syncs, 1, .None)? }
+        "wp_tearing_control_manager_v1" => { w.tearings = w.global(e, p.tearings, 1, .None)? }
+        "wp_viewporter" => { w.viewports = w.global(e, p.viewports, 1, .None)? }
+        "wp_fractional_scale_manager_v1" => { w.fractions = w.global(e, p.fractions, 1, .None)? }
+        _ => {}
+    }
+}
+
+/// A monitor was unplugged.
+fn Window.unbind(mut w: Window, id: u32) needs { Wl } {
+    let i = w.outputs.find_index({ o => o.id == id }) ?? { return }
+    let output = w.outputs.remove(i) ?? { return }
+    unplug(mut output.proxy, 0)
+}
+
+/// The monitors' names, in the order `fill` counts them.
+pub fn Window.monitors(w: Window) -> Vec<str> { let out: Vec<str> = []; for o in w.outputs { out.push(o.name.clone()) }; out }
+
+/// Fill a monitor, counted from 1, or whichever the compositor picks for 0. Or go back to a plain window.
+pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { Wl } {
+    if on == w.filling && (!on || monitor == w.monitor) { return }
+    // Leave one monitor before asking for another, as if the player had done it.
+    if w.filling {
+        call(w.toplevel, 12, [])
+        w.wide = w.plain_wide
+        w.high = w.plain_high
+    }
+    if on {
+        w.plain_wide = w.wide
+        w.plain_high = w.high
+        let known = monitor > 0 && monitor.to_u64() <= w.outputs.len()
+        call(w.toplevel, 11, [if known { w.outputs[(monitor - 1).to_u64()].proxy.raw } else { 0 }])
+    }
+    w.filling = on
+    w.monitor = monitor
+}
+
+/// Wait until the compositor has answered what we sent.
+pub fn Window.settle(mut w: Window) needs { Desktop, std.Unsafe, std.sys.Clock } fails { screen.Broken } { w.sync()? }
+
+/// Bind to the version the compositor has, up to the newest we understand.
+fn Window.global(w: Window, e: Letter, what: std.ffi.Ptr<Interface>, newest: u32, kind: Option<u32>) -> Proxy needs { Wl, std.Unsafe } fails { screen.Broken } {
+    let version = std.num.min(low(e.args[2]), newest)
+    w.make(w.registry, 0, what, version, kind, [low(e.args[0]).to_u64(), what.read().name.raw(), version.to_u64(), 0])?
+}
+
+/// A mouse or keyboard came or went.
+fn Window.devices(mut w: Window, has: u32) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    let version = Wl.version(w.seat)
+    if (has & 1) != 0 && w.pointer.is_null() {
+        w.pointer = w.make(w.seat, 0, Wl.pointer(), version, .Some(POINTER), [0])?
+        if !w.relatives.is_null() { w.relative = w.make(w.relatives, 1, w.protocols.relative, 1, .Some(RELATIVE), [0, w.pointer.raw])? }
+        if !w.cursors.is_null() { w.cursor = w.make(w.cursors, 1, w.protocols.cursor, 1, .None, [0, w.pointer.raw])? }
+        if w.aiming { w.grab()? }
+    }
+    if (has & 1) == 0 && !w.pointer.is_null() {
+        retire(mut w.lock, 0)
+        retire(mut w.cursor, 0)
+        retire(mut w.relative, 0)
+        unplug(mut w.pointer, 1)
+    }
+    if (has & 2) != 0 && w.keyboard.is_null() { w.keyboard = w.make(w.seat, 1, Wl.keyboard(), version, .Some(KEYBOARD), [0])? }
+    // One that is plugged back in has to be asked for again.
+    if (has & 2) == 0 && !w.keyboard.is_null() {
+        w.held = .None
+        unplug(mut w.keyboard, 0)
+    }
+}
+
+/// `release` needs version 3. Older devices are only forgotten.
+fn unplug(mut p: Proxy, op: u32) needs { Wl } {
+    if Wl.version(p) >= 3 { retire(mut p, op) } else { Wl.destroy(p); p = Proxy {} }
+}
+
+/// Take the mouse for looking around, now or when one is plugged in. The compositor locks it once the
+/// window has focus.
+pub fn Window.grab(mut w: Window) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    if !w.lock.is_null() { return }
+    if w.constraints.is_null() || w.relatives.is_null() { fail screen.Broken { what: "This desktop cannot lock the mouse to a window", code: 0 } }
+    w.aiming = true
+    if w.pointer.is_null() { return }
+    w.lock = w.make(w.constraints, 1, w.protocols.locked, 1, .None, [0, w.surface.raw, w.pointer.raw, 0, 2])?
+    w.show_cursor(false)
+}
+
+pub fn Window.release(mut w: Window) needs { Wl } {
+    w.aiming = false
+    retire(mut w.lock, 0)
+    w.show_cursor(true)
+}
+
+fn Window.show_cursor(w: Window, shown: bool) needs { Wl } {
+    if w.pointer.is_null() || w.pointer_serial == 0 { return }
+    if !shown { call(w.pointer, 0, [w.pointer_serial.to_u64(), 0, 0, 0]) }
+    else if !w.cursor.is_null() { call(w.cursor, 1, [w.pointer_serial.to_u64(), 1]) }
+}
+
+/// What sharing images with the desktop needs.
+fn Window.ties(w: Window) -> Ties {
+    Ties { display: w.display, surface: w.surface, compositor: w.compositor, buffers: w.buffers, syncs: w.syncs, tearings: w.tearings, protocols: w.protocols.clone(), modifiers: w.modifiers.clone() }
+}
+
+/// Close after the renderer, which draws to this window's surface.
+pub fn Window.close(move w: Window) needs { Wl, screen.C } {
+    for f in w.sent { Wl.destroy(f.0) }
+    for t in w.taking { Wl.destroy(t.0) }
+    let Window { display, block, scratch, lock, cursor, relative, decoration, fraction, viewport, toplevel, xdg_surface, surface, presentation, content, contents, buffers, syncs, tearings, .. } = move w
+    for p in [buffers, syncs, tearings, content, contents, presentation, lock, cursor, relative, decoration, fraction, viewport, toplevel, xdg_surface, surface] { let gone = p; retire(mut gone, 0) }
+    let _ = Wl.flush(display)
+    Wl.disconnect(display)
+    screen.Block.free(move block)
+    screen.Block.free(move scratch)
+}
+
+pub fn Window.interval(w: Window) -> u64 {
+    for o in w.outputs { if o.proxy.raw == w.current_output && o.period != 0 { return o.period } }
+    if w.monitor > 0 && w.monitor.to_u64() <= w.outputs.len() { return w.outputs[w.monitor.to_u64() - 1].period }
+    if !w.outputs.is_empty() { return w.outputs[0].period }
+    w.beat.refresh
+}

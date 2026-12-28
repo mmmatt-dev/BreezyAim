@@ -1,0 +1,51 @@
+/// The input lag in the corner of the screen: how long a movement of the mouse takes to be on it, on average. Every frame
+/// shown says when it had looked for input, and shows what moved since the one before it had.
+namespace screen.linux
+
+/// How often to ask about frames that nothing else needs to know about, and how many have to be shown each time.
+const SAMPLE: u64 = 250000000
+const SHOWN: u64 = 3
+/// Two frames further apart than this had a pause between them.
+const PAUSE: u64 = 100000000
+
+@derive(Copy) pub struct Lag {
+    /// Whether anyone wants to know.
+    on: bool = false
+    /// When the last frame shown had looked for input, and the last one that we did not ask about.
+    last: u64 = 0, skipped: u64 = 0
+    /// The time that movements were seen from since the last `take`, in us, and that times how old they were.
+    time: u64 = 0, sum: u64 = 0
+    /// When to ask again, and how many were shown since we began to.
+    next: u64 = 0, shown: u64 = 0
+}
+
+/// Whether to ask about a frame that looked for input at `read`, if there is no other reason to.
+fn Lag.asks(mut l: Lag, read: u64) -> bool {
+    let ask = l.on && read >= l.next
+    if !ask { l.skipped = read }
+    ask
+}
+
+/// A frame that had looked for input at `read` was shown.
+fn Lag.saw(mut l: Lag, read: u64, shown: u64) {
+    if !l.on { return }
+    l.shown += 1
+    if l.shown == SHOWN { l.next = read + SAMPLE; l.shown = 0 }
+    // With one in between that we know nothing of, there is no telling which frame showed a movement first.
+    let from = l.last
+    let known = from != 0 && !(l.skipped > from && l.skipped < read)
+    l.last = read
+    if !known || read <= from || read > from + PAUSE || shown < read { return }
+    let time = (read - from) / 1000
+    l.time += time
+    // A movement came halfway between the two, on average.
+    l.sum += time * (shown - read + (read - from) / 2)
+}
+
+/// The average since the last call, or `None` if no frame was heard of.
+fn Lag.take(mut l: Lag) -> Option<u64> {
+    let out = if l.time == 0 { .None } else { .Some(l.sum / l.time) }
+    l.time = 0
+    l.sum = 0
+    out
+}

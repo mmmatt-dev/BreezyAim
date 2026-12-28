@@ -1,0 +1,591 @@
+/// An AppKit window with raw mouse look. We take events from AppKit one at a time, and one small delegate
+/// notes what it only says there: closing, losing focus, a new size, going in and out of full screen, dropped files, and links.
+namespace screen.mac
+
+const CLOSING: u32 = 1
+const BLURRED: u32 = 2
+const RESIZED: u32 = 4
+const DROPPED: u32 = 8
+/// Full screen comes and goes with an animation. It has started, and it is over.
+const TURNING: u32 = 16
+const TURNED: u32 = 32
+const LINKED: u32 = 64
+
+/// What the delegate has heard since we last looked. It lives in C memory, where its callbacks can reach it.
+@derive(Copy) @repr(C) pub struct Notes { at: std.ffi.MutPtr<Heard> }
+@derive(Copy) @repr(C) pub struct Heard { flags: u32 = 0, x: f64 = 0.0, y: f64 = 0.0, board: u64 = 0, link: u64 = 0 }
+
+fn note(me: Id, flag: u32) needs { Kit, std.Unsafe } {
+    let at = Kit.extra(me).read().at
+    let heard = at.read()
+    heard.flags |= flag
+    at.write(heard)
+}
+
+// AppKit calls these on the main thread, from inside `Window.pump`. Each answers what its method should.
+@c_fn("aim_closing") fn heard_close(me: Id, _name: u64, _of: Id) -> u64 { provide { Kit, std.Unsafe } { note(me, CLOSING) }; 0 }
+@c_fn("aim_blurred") fn heard_blur(me: Id, _name: u64, _of: Id) -> u64 { provide { Kit, std.Unsafe } { note(me, BLURRED) }; 0 }
+@c_fn("aim_resized") fn heard_resize(me: Id, _name: u64, _of: Id) -> u64 { provide { Kit, std.Unsafe } { note(me, RESIZED) }; 0 }
+@c_fn("aim_turning") fn heard_turn(me: Id, _name: u64, _of: Id) -> u64 { provide { Kit, std.Unsafe } { note(me, TURNING) }; 0 }
+@c_fn("aim_turned") fn heard_turned(me: Id, _name: u64, _of: Id) -> u64 { provide { Kit, std.Unsafe } { note(me, TURNED) }; 0 }
+/// 1 says that we copy what is dragged.
+@c_fn("aim_dragged") fn heard_drag(_me: Id, _name: u64, _drag: Id) -> u64 { 1 }
+@c_fn("aim_dropped") fn heard_drop(me: Id, _name: u64, drag: Id) -> u64 {
+    provide { Kit, std.Unsafe } {
+        let at = Kit.extra(me).read().at
+        let heard = at.read()
+        if Id.from(heard.board) is .Some(b) { Kit.release(b) }
+        let to = Kit.dragged_to(drag)
+        at.write(Heard { flags: heard.flags | DROPPED, x: to.x, y: to.y, board: Kit.retain(Kit.dragged_board(drag)).raw, ..heard })
+    }
+    1
+}
+
+/// Links to `breezyaim:`, which the app's Info.plist registers. Only the last one counts. AppKit goes on waiting after a
+/// link, because it is not an event, so post one to end the wait.
+@c_fn("aim_linked") fn heard_link(me: Id, _name: u64, app: Id, urls: Id) -> u64 {
+    provide { Kit, std.Unsafe } {
+        let n = Kit.count(urls)
+        if n > 0 && Kit.address(Kit.item(urls, n - 1)) is .Some(link) {
+            let at = Kit.extra(me).read().at
+            let heard = at.read()
+            if Id.from(heard.link) is .Some(old) { Kit.release(old) }
+            heard.link = Kit.retain(link).raw
+            heard.flags |= LINKED
+            at.write(heard)
+            Kit.post(app, Kit.own_event(Kit.events(), OWN, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, 0, 0, 0), false)
+        }
+    }
+    0
+}
+
+fn new_delegate_class() -> Id needs { Kit } {
+    let class = Kit.new_class(Kit.objects(), c"AimDelegate", 0)
+    for part in [(c"windowShouldClose:", Kit.on_close(), c"B@:@"), (c"applicationShouldTerminate:", Kit.on_close(), c"Q@:@")
+        (c"windowDidResignKey:", Kit.on_blur(), c"v@:@"), (c"windowDidResize:", Kit.on_resize(), c"v@:@")
+        (c"windowDidChangeBackingProperties:", Kit.on_resize(), c"v@:@")
+        (c"windowWillEnterFullScreen:", Kit.on_turn(), c"v@:@"), (c"windowWillExitFullScreen:", Kit.on_turn(), c"v@:@")
+        (c"windowDidEnterFullScreen:", Kit.on_turned(), c"v@:@"), (c"windowDidExitFullScreen:", Kit.on_turned(), c"v@:@")
+        (c"windowDidFailToEnterFullScreen:", Kit.on_turned(), c"v@:@"), (c"windowDidFailToExitFullScreen:", Kit.on_turned(), c"v@:@")
+        (c"draggingEntered:", Kit.on_drag(), c"Q@:@"), (c"performDragOperation:", Kit.on_drop(), c"B@:@")] {
+        let _ = Kit.add_answer(class, Kit.method(part.0), part.1, part.2)
+    }
+    let _ = Kit.add_long_answer(class, Kit.method(c"application:openURLs:"), Kit.on_link(), c"v@:@@")
+    Kit.finish_class(class)
+    class
+}
+
+fn make_delegate(heard: std.ffi.MutPtr<Heard>) -> Id needs { Kit, std.Unsafe } {
+    let class = Kit.class_named(c"AimDelegate") ?? new_delegate_class()
+    let me = Kit.new_instance(class, 8)
+    Kit.extra(me).write(Notes { at: heard })
+    me
+}
+
+pub struct Window {
+    app: Id, window: Id, view: Id, layer: Id, mode: Id, delegate: Id
+    block: screen.Block, heard: std.ffi.MutPtr<Heard>
+    /// Normally the clipboard. Tests use one of their own.
+    board: Id
+    /// The size to draw at, in pixels, and how many of them make one of AppKit's points.
+    pub w: u32 = 0, pub h: u32 = 0, pub scale: f64 = 1.0
+    /// Nanoseconds from one refresh of the display to the next when frames wait for them, and 0 otherwise.
+    pub refresh: u64 = 0
+    /// Whether frames wait for the display in full screen.
+    waits: bool = true
+    /// The last `fill`, and what is left to do for it once macOS has finished `turning`.
+    filling: bool = false, monitor: u32 = 0, wish: Option<bool> = .None, turning: bool = false
+    /// The height in points. AppKit measures upwards from the bottom.
+    tall: f64 = 0.0
+    aiming: bool = false
+    /// Never touch the pointer.
+    aside: bool
+    /// The left button went down in the picture, so follow the mouse outside it.
+    pressed: bool = false
+    /// Scrolling that does not make a whole click yet.
+    turned: f64 = 0.0
+    latest: u64 = 0
+    /// What each key that is down was when it went down.
+    down: Vec<(u16, u32)> = []
+    pub dropped: str = ""
+    /// The last link, until someone takes it.
+    pub link: str = ""
+    events: Vec<screen.Event>, taken: u64 = 0
+}
+
+// Styles: titled, closable, miniaturisable and resizable.
+const STYLE: u64 = 15
+const FULL_SCREEN: u64 = 0x4000
+const COMMAND: u64 = 0x100000
+const CONTROL: u64 = 0x40000
+const SHIFT: u64 = 0x20000
+
+/// `aside` is for tests and benchmarks on a Mac someone is using: a strip at the edge of the screen that never
+/// takes focus, clicks or the pointer. macOS slows down windows that are covered completely.
+pub fn Window.open(title: str, wide: u32, high: u32, aside: bool) -> Window needs { Kit, screen.C, std.Unsafe } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let app = Kit.app(Kit.apps())
+    let _ = Kit.set_policy(app, if aside { 1 } else { 0 })
+    let block = screen.Block.new(256)?
+    let heard = block.room<Heard>(1)
+    heard.write(Heard {})
+    let delegate = make_delegate(heard)
+    // Before the app has launched, or it would miss the link that opened it.
+    if !aside { Kit.set_delegate(app, .Some(delegate)) }
+    Kit.finish_launching(app)
+    // Otherwise macOS joins mouse steps that arrive between two of our reads.
+    Kit.set_coalescing(Kit.events(), false)
+    let made = Kit.init_window(Kit.alloc(Kit.windows()), Box { x: 0.0, y: 0.0, w: wide.to_f64(), h: high.to_f64() }, STYLE, 2, false)
+    let .Some(window) = made else { fail screen.Broken { what: "macOS could not open a window", code: 0 } }
+    // Otherwise closing it releases it a second time.
+    Kit.set_released(window, false)
+    Kit.set_least(window, Size { w: 640.0, h: 360.0 })
+    Kit.accept_moves(window, true)
+    let layer = Kit.new(Kit.layers())
+    let view = Kit.view(window)
+    // In this order the view shows our layer instead of making one.
+    Kit.set_layer(view, layer)
+    Kit.set_wants_layer(view, true)
+    Kit.set_delegate(window, .Some(delegate))
+    Kit.accept_drops(window, Kit.array_of(Kit.arrays(), text("public.file-url")))
+    let w = Window {
+        app: app, window: window, view: view, layer: layer, mode: Kit.retain(text("kCFRunLoopDefaultMode")), delegate: delegate, aside: aside
+        block: move block, heard: heard, board: Kit.clipboard(Kit.boards()), events: Vec.with_capacity<screen.Event>(1024)
+    }
+    w.title(title)
+    w.measure()
+    Kit.center(window)
+    if aside {
+        Kit.ignore_mouse(window, true)
+        let at = Kit.frame(window)
+        Kit.move_to(window, Point { x: 12.0 - at.w, y: at.y })
+        Kit.show_quietly(window)
+    } else {
+        Kit.set_menu(app, make_menu(title))
+        Kit.show(window, .None)
+        Kit.activate(app, true)
+    }
+    w
+}
+
+/// The usual shortcuts work only for what is in the menu bar.
+fn make_menu(name: str) -> Id needs { Kit } {
+    let bar = Kit.autorelease(Kit.new(Kit.menus()))
+    let ours = add_menu(bar, name)
+    add_item(ours, "Hide $name", Kit.method(c"hide:"), "h", COMMAND)
+    add_item(ours, "Quit $name", Kit.method(c"terminate:"), "q", COMMAND)
+    let window = add_menu(bar, "Window")
+    add_item(window, "Minimize", Kit.method(c"performMiniaturize:"), "m", COMMAND)
+    add_item(window, "Enter Full Screen", Kit.method(c"toggleFullScreen:"), "f", COMMAND | CONTROL)
+    add_item(window, "Close", Kit.method(c"performClose:"), "w", COMMAND)
+    bar
+}
+
+fn add_menu(bar: Id, name: str) -> Id needs { Kit } {
+    let menu = Kit.autorelease(Kit.init_menu(Kit.alloc(Kit.menus()), text(name)))
+    let holder = Kit.autorelease(Kit.new(Kit.items()))
+    Kit.set_submenu(holder, menu)
+    Kit.add_item(bar, holder)
+    menu
+}
+
+fn add_item(menu: Id, name: str, does: Method, key: str, modifiers: u64) needs { Kit } {
+    let item = Kit.autorelease(Kit.init_item(Kit.alloc(Kit.items()), text(name), does, text(key)))
+    Kit.set_modifiers(item, modifiers)
+    Kit.add_item(menu, item)
+}
+
+pub fn Window.title(w: Window, title: str) needs { Kit } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    Kit.set_title(w.window, text(title))
+}
+
+pub fn Window.icon(w: Window, png: [u8]) needs { Kit } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    if Kit.init_image(Kit.alloc(Kit.images()), Kit.data(Kit.datas(), png, png.len())) is .Some(image) { Kit.set_icon(w.app, Kit.autorelease(image)) }
+}
+
+/// When to show a frame. In a window macOS puts the picture together itself and never shows half a frame, so show
+/// each one as soon as it is drawn. In full screen frames go straight to the display and tear unless they wait for
+/// it to refresh. `Screen` then draws one frame a refresh.
+fn Window.sync(mut w: Window, on: bool) needs { Kit } {
+    Kit.set_sync(w.layer, on)
+    let rate = if Kit.screen_of(w.window) is .Some(s) { std.num.max(Kit.refreshes(s), 30) } else { 60 }
+    w.refresh = if on { 1000000000 / rate.to_u64() } else { 0 }
+}
+
+/// Whether to wait for the display in full screen, for those who would rather have tearing than delay.
+pub fn Window.wait_for_screen(mut w: Window, on: bool) needs { Kit } {
+    w.waits = on
+    w.keep_sync()
+}
+
+fn Window.is_full(w: Window) -> bool needs { Kit } { (Kit.style(w.window) & FULL_SCREEN) != 0 }
+
+fn Window.keep_sync(mut w: Window) needs { Kit } {
+    let on = w.waits && w.is_full()
+    if on != (w.refresh != 0) || on != Kit.is_synced(w.layer) { w.sync(on) }
+}
+
+/// The monitors' names, in the order `fill` counts them.
+pub fn Window.monitors(_w: Window) -> Vec<str> needs { Kit } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let out: Vec<str> = []
+    let all = Kit.all_screens(Kit.monitors())
+    for i in 0..Kit.count(all) { out.push(words(Kit.screen_name(Kit.item(all, i)))) }
+    out
+}
+
+/// Fill a monitor, counted from 1, or the one the window is on for 0. Or go back to a plain window. The player can also
+/// do either from the menu bar, which stays as it is until this asks for something new.
+pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { Kit } {
+    if w.aside || (on == w.filling && (!on || monitor == w.monitor)) { return }
+    w.filling = on
+    w.monitor = monitor
+    w.wish = .Some(on)
+    w.turn()
+}
+
+/// Do the next step towards what `fill` asked for. macOS ignores a request during its animation.
+fn Window.turn(mut w: Window) needs { Kit } {
+    let .Some(want) = w.wish else { return }
+    if w.turning { return }
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let full = w.is_full()
+    let away: Option<Box> = if want { w.goal() } else { .None }
+    if full == want && away.is_none() { w.wish = .None; return }
+    if !full && away is .Some(b) {
+        let at = Kit.frame(w.window)
+        Kit.move_to(w.window, Point { x: b.x + (b.w - at.w) / 2.0, y: b.y + (b.h - at.h) / 2.0 })
+    }
+    // Changing monitors takes two steps: out here, and in over there.
+    if full != want { w.wish = .None }
+    w.turning = true
+    Kit.toggle_full(w.window, .None)
+}
+
+/// Where the monitor asked for is, if the window is not on it.
+fn Window.goal(w: Window) -> Option<Box> needs { Kit } {
+    let all = Kit.all_screens(Kit.monitors())
+    if w.monitor == 0 || w.monitor.to_u64() > Kit.count(all) { return .None }
+    let b = Kit.frame(Kit.item(all, (w.monitor - 1).to_u64()))
+    let .Some(here) = Kit.screen_of(w.window) else { return .Some(b) }
+    let a = Kit.frame(here)
+    if a.x == b.x && a.y == b.y { .None } else { .Some(b) }
+}
+
+/// Keep up with the view's size and the screen it is on.
+fn Window.measure(mut w: Window) needs { Kit } {
+    w.keep_sync()
+    let size = Kit.bounds(w.view)
+    w.scale = Kit.scale(w.window)
+    w.tall = size.h
+    let nw = std.f64.round_ties_even(size.w * w.scale).to_u32()
+    let nh = std.f64.round_ties_even(size.h * w.scale).to_u32()
+    if (nw == w.w && nh == w.h) || nw == 0 || nh == 0 { return }
+    w.w = nw
+    w.h = nh
+    Kit.set_scale(w.layer, w.scale)
+    w.events.push(.Redraw)
+}
+
+/// The next event, oldest first.
+pub fn Window.next(mut w: Window) -> Option<screen.Event> {
+    if w.taken == w.events.len() {
+        w.events.clear()
+        w.taken = 0
+        return .None
+    }
+    w.taken += 1
+    .Some(w.events[w.taken - 1])
+}
+
+/// Read and handle whatever has arrived, waiting up to `ms` for something, or for ever below zero.
+pub fn Window.pump(mut w: Window, ms: i32) needs { Kit, std.Unsafe, std.sys.Clock } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    // The end of the animation is not an event, so it would not end an endless wait.
+    let most = if ms < 0 && w.turning { 50 } else { ms }
+    let until: Option<Id> = if most == 0 { .None } else if most < 0 { .Some(Kit.never(Kit.dates())) } else { .Some(Kit.from_now(Kit.dates(), most.to_f64() / 1000.0)) }
+    loop {
+        let next = Kit.next_event(w.app, 0xffffffffffffffff, until, w.mode, true)
+        w.notice()
+        let .Some(e) = next else { break }
+        // Only the first one is worth waiting for.
+        until = .None
+        w.handle(e)
+        w.notice()
+    }
+}
+
+/// Pass on what the delegate heard.
+fn Window.notice(mut w: Window) needs { Kit, std.Unsafe } {
+    let heard = w.heard.read()
+    if heard.flags == 0 { return }
+    w.heard.write(Heard {})
+    if (heard.flags & TURNING) != 0 { w.turning = true }
+    if (heard.flags & (RESIZED | TURNED)) != 0 { w.measure() }
+    if (heard.flags & TURNED) != 0 { w.turning = false; w.turn() }
+    // macOS can hand even a quiet window the focus for a moment, as when another program closes.
+    if (heard.flags & BLURRED) != 0 && !w.aside { w.pressed = false; w.down.clear(); w.events.push(.Blur) }
+    if Id.from(heard.board) is .Some(board) {
+        w.dropped = path_on(board)
+        Kit.release(board)
+        let at = w.place(Point { x: heard.x, y: heard.y })
+        w.events.push(.Drop { x: at.x, y: at.y })
+    }
+    if Id.from(heard.link) is .Some(link) {
+        w.link = words(.Some(link))
+        Kit.release(link)
+        w.events.push(.Redraw)
+    }
+    if (heard.flags & CLOSING) != 0 { w.events.push(.Close) }
+}
+
+/// The first file on a pasteboard, or "". Finder hands out addresses by number, which `filePathURL` turns into names.
+fn path_on(board: Id) -> str needs { Kit } {
+    let .Some(url) = Kit.url_on(Kit.urls(), board) else { return "" }
+    if Kit.as_path_url(url) is .Some(named) { words(Kit.path(named)) } else { "" }
+}
+
+/// From points above the bottom left to pixels below the top left.
+fn Window.place(w: Window, at: Point) -> Point { Point { x: at.x * w.scale, y: (w.tall - at.y) * w.scale } }
+
+fn Window.inside(w: Window, at: Point) -> bool { at.x >= 0.0 && at.y >= 0.0 && at.x < w.w.to_f64() && at.y < w.h.to_f64() }
+
+// Kinds of NSEvent.
+const LEFT_DOWN: u64 = 1
+const LEFT_UP: u64 = 2
+const RIGHT_DOWN: u64 = 3
+const RIGHT_UP: u64 = 4
+const MOVED: u64 = 5
+const LEFT_DRAGGED: u64 = 6
+/// One that an app makes for itself.
+const OWN: u64 = 15
+const RIGHT_DRAGGED: u64 = 7
+const KEY_DOWN: u64 = 10
+const KEY_UP: u64 = 11
+/// Shift, Control, Option, Command or Caps Lock.
+const MODIFIER: u64 = 12
+const SCROLLED: u64 = 22
+const OTHER_DOWN: u64 = 25
+const OTHER_UP: u64 = 26
+const OTHER_DRAGGED: u64 = 27
+
+/// The step before macOS applies its acceleration: `kCGEventUnacceleratedPointerMovementX` and Y.
+const RAW_X: u32 = 170
+const RAW_Y: u32 = 171
+
+fn Window.handle(mut w: Window, e: Id) needs { Kit, std.Unsafe, std.sys.Clock } {
+    let kind = Kit.kind(e)
+    if kind == KEY_DOWN {
+        // The menu bar first. AppKit beeps at other keys, so it never sees them.
+        if (Kit.modifiers(e) & COMMAND) != 0 && Kit.menu(w.app) is .Some(bar) && Kit.try_shortcut(bar, e) { return }
+        if let_through(w.window, e) { w.type_key(e) }
+        return
+    }
+    if kind == KEY_UP { w.lift(Kit.key_code(e), w.when(Kit.seconds(e))); return }
+    if kind == MODIFIER { w.type_modifier(e, let_through(w.window, e)) }
+    let moved = is_move(kind)
+    let down = is_press(kind)
+    let up = kind == LEFT_UP || kind == RIGHT_UP || kind == OTHER_UP
+    if w.aiming && (moved || down || up || kind == SCROLLED) {
+        w.play(e, kind)
+        return
+    }
+    // A click that brings the window to the front does nothing else.
+    let ours = let_through(w.window, e)
+    Kit.send(w.app, e)
+    if !ours || !(moved || down || up || kind == SCROLLED) { return }
+    // The click was the start of dragging an edge, and that is over by now.
+    if down && (w.heard.read().flags & RESIZED) != 0 { return }
+    let at = w.place(Kit.location(e))
+    if !w.inside(at) && !w.pressed && !up { return }
+    if moved { screen.point(mut w.events, w.taken, at.x, at.y) }
+    if down || up {
+        let button = name_button(Kit.button(e))
+        if button == 1 { w.pressed = down }
+        w.events.push(.Button { button: button, down: down, x: at.x, y: at.y, at: w.when(Kit.seconds(e)) })
+    }
+    if kind == SCROLLED { w.scroll(e) }
+}
+
+fn is_move(kind: u64) -> bool { kind == MOVED || kind == LEFT_DRAGGED || kind == RIGHT_DRAGGED || kind == OTHER_DRAGGED }
+fn is_press(kind: u64) -> bool { kind == LEFT_DOWN || kind == RIGHT_DOWN || kind == OTHER_DOWN }
+
+fn let_through(window: Id, e: Id) -> bool needs { Kit } { Kit.window_of(e) is .Some(w) && w.raw == window.raw && Kit.is_key(window) }
+
+/// The mouse during a run. The pointer stands still, so where it is means nothing.
+fn Window.play(mut w: Window, e: Id, kind: u64) needs { Kit, std.sys.Clock } {
+    let at = w.when(Kit.seconds(e))
+    if is_move(kind) {
+        let .Some(raw) = Kit.raw_event(e) else { return }
+        let dx = Kit.field(raw, RAW_X).to_f32()
+        let dy = Kit.field(raw, RAW_Y).to_f32()
+        if dx != 0.0 || dy != 0.0 { w.events.push(.Motion { dx: dx, dy: dy, at: at }) }
+    } else if kind == SCROLLED { w.scroll(e)
+    } else {
+        w.events.push(.Button { button: name_button(Kit.button(e)), down: is_press(kind), x: w.w.to_f64() / 2.0, y: w.h.to_f64() / 2.0, at: at })
+    }
+}
+
+/// macOS counts left, right, middle, then the side buttons.
+fn name_button(n: i64) -> u32 { if n == 1 { 3 } else if n == 2 { 2 } else { n.to_u32() + 1 } }
+
+/// How far a trackpad scrolls, in points, to count as one click of a wheel.
+const CLICK: f64 = 32.0
+
+/// One event a click, down positive. A trackpad sends many small steps, so join them.
+fn Window.scroll(mut w: Window, e: Id) needs { Kit, std.sys.Clock } {
+    let at = w.when(Kit.seconds(e))
+    let y = -Kit.scroll_y(e)
+    if !Kit.is_fine(e) {
+        let x = -Kit.scroll_x(e)
+        if x != 0.0 || y != 0.0 { w.events.push(.Wheel { dx: x.to_f32(), dy: y.to_f32(), at: at }) }
+        return
+    }
+    w.turned = if w.turned * y < 0.0 { y } else { w.turned + y }
+    if std.f64.abs(w.turned) < CLICK { return }
+    w.events.push(.Wheel { dx: 0.0, dy: if w.turned > 0.0 { 1.0 } else { -1.0 }, at: at })
+    w.turned = 0.0
+}
+
+/// Event times share our clock, in seconds. One from the future or long ago is replaced by now, and none is
+/// earlier than the event before it.
+fn Window.when(mut w: Window, seconds: f64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let ns = if seconds > 0.0 { (seconds * 1000000000.0).to_u64() } else { 0 }
+    w.latest = std.num.max(w.latest, if ns > now || now - ns > 1000000000 { now } else { ns })
+    w.latest
+}
+
+fn Window.type_key(mut w: Window, e: Id) needs { Kit, std.sys.Clock } {
+    let held = Kit.modifiers(e)
+    // Command does here what Control does elsewhere. Both work.
+    let ctrl = (held & (COMMAND | CONTROL)) != 0
+    let typed = words(Kit.typed(e))
+    let letter = if typed.len() == 1 { typed.byte(0) } else { 0u8 }
+    let code = Kit.key_code(e)
+    let sym = symbol(code, words(Kit.letters(e)), (held & COMMAND) != 0)
+    let repeat = Kit.repeats(e)
+    let at = w.when(Kit.seconds(e))
+    w.events.push(.Key { sym: sym, text: if !ctrl && letter >= 32 && letter < 127 { letter } else { 0u8 }, ctrl: ctrl, shift: (held & SHIFT) != 0, repeat: repeat, at: at })
+    if !repeat { w.hold(code, sym) }
+}
+
+fn Window.hold(mut w: Window, code: u16, sym: u32) {
+    // macOS may keep the release of a key to itself, as when Command is held.
+    if w.down.find_index({ k => k.0 == code }) is .Some(i) { let _ = w.down.remove(i) ?? { return } }
+    w.down.push((code, sym))
+}
+
+/// A key came up. One that went down in another window means nothing.
+fn Window.lift(mut w: Window, code: u16, at: u64) {
+    let i = w.down.find_index({ k => k.0 == code }) ?? { return }
+    let key = w.down.remove(i) ?? { return }
+    w.events.push(.KeyUp { sym: key.1, at: at })
+}
+
+/// These only say that something changed. Each side of the keyboard has a bit of its own.
+fn Window.type_modifier(mut w: Window, e: Id, ours: bool) needs { Kit, std.sys.Clock } {
+    let code = Kit.key_code(e)
+    let held = Kit.modifiers(e)
+    let key: (u32, u64) = match code {
+        56 => (0xffe1, 2), 60 => (0xffe2, 4), 59 => (0xffe3, 1), 62 => (0xffe4, 0x2000), 58 => (0xffe9, 0x20), 61 => (0xffea, 0x40)
+        55 => (0xffeb, 8), 54 => (0xffec, 0x10), 57 => (0xffe5, 0), _ => { return }
+    }
+    let at = w.when(Kit.seconds(e))
+    // Caps Lock says when its light changes, not when it is let go.
+    let tap = code == 57
+    if !tap && (held & key.1) == 0 { w.lift(code, at); return }
+    if !ours { return }
+    w.events.push(.Key { sym: key.0, text: 0, ctrl: (held & (COMMAND | CONTROL)) != 0, shift: (held & SHIFT) != 0, repeat: false, at: at })
+    if tap { w.events.push(.KeyUp { sym: key.0, at: at }) } else { w.hold(code, key.0) }
+}
+
+/// The X11 name for a key, which the game goes by.
+fn symbol(code: u16, letters: str, command: bool) -> u32 {
+    match code {
+        36 => 0xff0d, 76 => 0xff8d, 48 => 0xff09, 49 => 32, 51 => 0xff08, 53 => 0xff1b, 117 => 0xffff
+        115 => 0xff50, 116 => 0xff55, 119 => 0xff57, 121 => 0xff56, 125 => 0xff54, 126 => 0xff52, 114 => 0xff63
+        // Mac keyboards have no Home and End. Command and an arrow stand in for them.
+        123 => if command { 0xff50 } else { 0xff51 }
+        124 => if command { 0xff57 } else { 0xff53 }
+        // F1 to F12, which are not in order, then 0 to 9 on the keypad.
+        122 => 0xffbe, 120 => 0xffbf, 99 => 0xffc0, 118 => 0xffc1, 96 => 0xffc2, 97 => 0xffc3
+        98 => 0xffc4, 100 => 0xffc5, 101 => 0xffc6, 109 => 0xffc7, 103 => 0xffc8, 111 => 0xffc9
+        82 => 0xffb0, 83 => 0xffb1, 84 => 0xffb2, 85 => 0xffb3, 86 => 0xffb4
+        87 => 0xffb5, 88 => 0xffb6, 89 => 0xffb7, 91 => 0xffb8, 92 => 0xffb9
+        _ => {
+            let c = if letters.len() == 1 { letters.byte(0).to_u32() } else { 0 }
+            if c >= 'A' && c <= 'Z' { return c + 32 }
+            if c > 32 && c < 127 { return c }
+            // Shortcuts are letters. On a layout without Latin ones, go by where they are on QWERTY. Other keys get
+            // a number of their own, so that the player can still assign them.
+            match code { 0 => 'a', 7 => 'x', 8 => 'c', 9 => 'v', 11 => 'b', 15 => 'r', 35 => 'p', _ => 0x10000000 | code.to_u32() }
+        }
+    }
+}
+
+/// Take the mouse for looking around: hold the pointer still and hidden in the middle of the window, so that it
+/// neither stops at an edge of the screen nor clicks on anything else. Needs no permission.
+pub fn Window.grab(mut w: Window) needs { Kit } {
+    if w.aiming { return }
+    w.aiming = true
+    w.pressed = false
+    if w.aside { return }
+    let view = Kit.on_screen(w.window, Kit.bounds(w.view))
+    let _ = Kit.put_pointer(middle(view, Kit.display_bounds(Kit.main_display()).h))
+    // macOS ignores the mouse for a quarter of a second after moving the pointer, unless told to attach it again.
+    let _ = Kit.attach_pointer(true)
+    let _ = Kit.attach_pointer(false)
+    Kit.hide(Kit.cursors())
+}
+
+/// The middle of a box, from AppKit's upward coordinates to the pointer's downward ones. Both start at the main display.
+fn middle(b: Box, main_height: f64) -> Point { Point { x: b.x + b.w / 2.0, y: main_height - b.y - b.h / 2.0 } }
+
+pub fn Window.release(mut w: Window) needs { Kit } {
+    if !w.aiming { return }
+    w.aiming = false
+    if w.aside { return }
+    let _ = Kit.attach_pointer(true)
+    Kit.unhide(Kit.cursors())
+}
+
+/// The text on the clipboard, or "".
+pub fn Window.paste(w: Window) -> str needs { Kit } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    words(Kit.get(w.board, text("public.utf8-plain-text")))
+}
+
+pub fn Window.offer(w: Window, given: str) needs { Kit } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let _ = Kit.clear(w.board)
+    let _ = Kit.put(w.board, text(given), text("public.utf8-plain-text"))
+}
+
+/// Close after the screen, which draws to this window's layer.
+pub fn Window.close(move w: Window) needs { Kit, screen.C } {
+    w.release()
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    Kit.set_delegate(w.window, .None)
+    Kit.set_delegate(w.app, .None)
+    Kit.close(w.window)
+    for i in [w.layer, w.mode, w.window, w.delegate] { Kit.release(i) }
+    let Window { block, .. } = move w
+    screen.Block.free(move block)
+}
+
+pub fn Window.interval(w: Window) -> u64 needs { Kit } {
+    let rate = if Kit.screen_of(w.window) is .Some(s) { std.num.max(Kit.refreshes(s), 30) } else { 60 }
+    1000000000 / rate.to_u64()
+}

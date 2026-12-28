@@ -1,0 +1,154 @@
+/// Raw mouse steps, each with the time it arrived. Windows gives them no useful time of its own, and the game may be waiting for
+/// the screen when one comes, so a thread of its own notes them.
+namespace screen.windows
+
+/// One step, press or turn of the wheel, as RAWMOUSE has it.
+@derive(Copy) @repr(C) pub struct Step { at: i64 = 0, dx: i32 = 0, dy: i32 = 0, buttons: u32 = 0, turn: i32 = 0 }
+
+/// More than half a second of an 8,000 Hz mouse.
+const STEPS: u64 = 4096
+
+/// What the two threads share, in C memory. Everything after `lock` belongs to whoever holds it.
+@derive(Copy) @repr(C) pub struct Ring {
+    lock: u64 = 0, written: u64 = 0, read: u64 = 0
+    /// Our window, to wake when the game `waits`, and the window of the mouse's thread. That is 1 if it could not be made.
+    game: u64 = 0, listener: u64 = 0, waits: u32 = 0, aiming: u32 = 0
+}
+
+fn step_at(r: std.ffi.MutPtr<Ring>, i: u64) -> std.ffi.MutPtr<Step> needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<Step>(r.raw() + std.mem.size_of<Ring>() + (i % STEPS) * std.mem.size_of<Step>())
+}
+
+@c_fn("aim_win_mouse") fn mouse_thread(r: std.ffi.MutPtr<Ring>) -> u32 {
+    if std.os.target() is .Windows { provide { Win, std.Unsafe } { listen(r) } }
+    0
+}
+
+const INPUT: u32 = 0xff
+const QUIT: u32 = 0x12
+/// A message to our window that says nothing but to wake up.
+const NUDGE: u32 = 0x8001
+const ONLY_MESSAGES: i64 = -3
+
+fn listen(r: std.ffi.MutPtr<Ring>) needs { Win, std.Unsafe } {
+    // Above other programs, but below what plays sound.
+    let _ = Win.set_priority(Win.this_thread(), 2)
+    let made = Win.new_window(0, wide("STATIC"), wide(""), 0, 0, 0, 0, 0, ONLY_MESSAGES, 0, Win.program(0), 0)
+    Win.take(r.raw())
+    let state = r.read()
+    state.listener = if made is .Some(w) { w.raw } else { 1 }
+    r.write(state)
+    Win.give(r.raw())
+    let .Some(window) = made else { return }
+    let m = Message {}
+    while Win.wait_message(mut m, 0, 0, 0) > 0 {
+        if m.kind == INPUT {
+            let at: i64 = 0
+            let _ = Win.ticks(mut at)
+            let raw = Raw {}
+            let size: u32 = 48
+            if Win.raw(m.l, 0x10000003, mut raw, mut size, 24) == 48 && raw.kind == 0 { note(r, raw, at) }
+        }
+        let _ = Win.send(m)
+    }
+    let _ = Win.destroy(window)
+}
+
+/// Keep one step. A tablet or remote desktop says where it is instead of how far it moved, which is no use for aiming.
+fn note(r: std.ffi.MutPtr<Ring>, raw: Raw, at: i64) needs { Win, std.Unsafe } {
+    let absolute = (raw.flags & 1) != 0
+    let step = Step { at: at, dx: if absolute { 0 } else { raw.dx }, dy: if absolute { 0 } else { raw.dy }, buttons: raw.buttons.to_u32(), turn: raw.turn.to_i32() }
+    if step.dx == 0 && step.dy == 0 && step.buttons == 0 { return }
+    Win.take(r.raw())
+    let state = r.read()
+    let wake: u64 = if state.waits != 0 { state.game } else { 0 }
+    if state.aiming != 0 {
+        if state.written - state.read == STEPS {
+            // The game has stood still for half a second. Join steps rather than lose any distance.
+            let last = step_at(r, state.written - 1)
+            let old = last.read()
+            if step.buttons == 0 && old.buttons == 0 { step.dx += old.dx; step.dy += old.dy; last.write(step) }
+        } else {
+            step_at(r, state.written).write(step)
+            state.written += 1
+        }
+    }
+    state.waits = 0
+    r.write(state)
+    Win.give(r.raw())
+    if wake != 0 { let _ = Win.post(wake, NUDGE, 0, 0) }
+}
+
+/// The game's side.
+pub struct Mouse { block: screen.Block, ring: std.ffi.MutPtr<Ring>, thread: u64, listener: u64, rate: i64, base: i64, base_ns: u64 }
+
+fn Mouse.open(game: Hwnd) -> Mouse needs { Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let block = screen.Block.new(std.mem.size_of<Ring>() + STEPS * std.mem.size_of<Step>() + 64)?
+    let ring = block.room<Ring>(1)
+    ring.write(Ring { game: game.raw })
+    let rate: i64 = 1
+    let base: i64 = 0
+    let _ = Win.tick_rate(mut rate)
+    let _ = Win.ticks(mut base)
+    let base_ns = std.sys.Clock.now()
+    let thread = Win.thread(0, 0, Win.on_mouse(), ring, 0, 0)
+    if thread == 0 { fail screen.Broken { what: "Windows could not start listening to the mouse", code: 0 } }
+    let listener: u64 = 0
+    while listener == 0 {
+        std.sys.Clock.sleep(std.time.millis(1))
+        Win.take(ring.raw())
+        listener = ring.read().listener
+        Win.give(ring.raw())
+    }
+    if listener == 1 { fail screen.Broken { what: "Windows could not start listening to the mouse", code: 0 } }
+    Mouse { block: move block, ring: ring, thread: thread, listener: listener, rate: rate, base: base, base_ns: base_ns }
+}
+
+/// Start or stop hearing raw steps. Stopped, the thread sleeps however much the mouse moves in other programs.
+fn Mouse.listen(m: Mouse, on: bool) -> bool needs { Win, std.Unsafe } {
+    Win.take(m.ring.raw())
+    let state = m.ring.read()
+    state.aiming = if on { 1 } else { 0 }
+    state.read = state.written
+    m.ring.write(state)
+    Win.give(m.ring.raw())
+    // The first hears it whichever thread has the focus, and the second stops it.
+    Win.listen(if on { Device { flags: 0x100, target: m.listener } } else { Device { flags: 1, target: 0 } }, 1, 16) != 0
+}
+
+/// Have the thread wake our window for the next step, unless there are some already. False if there are.
+fn Mouse.wait(m: Mouse) -> bool needs { Win, std.Unsafe } {
+    Win.take(m.ring.raw())
+    let state = m.ring.read()
+    let none = state.read == state.written
+    state.waits = if none { 1 } else { 0 }
+    m.ring.write(state)
+    Win.give(m.ring.raw())
+    none
+}
+
+/// Move every step to `out`.
+fn Mouse.take(m: Mouse, mut out: Vec<Step>) needs { Win, std.Unsafe } {
+    Win.take(m.ring.raw())
+    let state = m.ring.read()
+    while state.read < state.written { out.push(step_at(m.ring, state.read).read()); state.read += 1 }
+    m.ring.write(state)
+    Win.give(m.ring.raw())
+}
+
+/// On the clock that the game uses, which counts the same ticks.
+fn Mouse.when(m: Mouse, at: i64) -> u64 {
+    let since = at - m.base
+    if since < 0 { return m.base_ns }
+    m.base_ns + (since / m.rate * 1000000000 + since % m.rate * 1000000000 / m.rate).to_u64()
+}
+
+fn Mouse.close(move m: Mouse) needs { Win, screen.C, std.Unsafe } {
+    let _ = m.listen(false)
+    let _ = Win.post(m.listener, QUIT, 0, 0)
+    // It still uses the ring until it is gone.
+    let gone = Win.wait_for(m.thread, 2000) == 0
+    let _ = Win.close(m.thread)
+    let Mouse { block, .. } = move m
+    if gone { screen.Block.free(move block) }
+}

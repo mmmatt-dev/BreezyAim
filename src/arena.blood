@@ -1,0 +1,239 @@
+/// The room around the player: a fixed box that only the settings change. The GPU keeps it and works out where it is in each
+/// picture, however detailed it is.
+namespace aim
+
+const WALL: f64 = 6.0
+const CAP: f64 = 3.0
+
+@derive(Copy) struct Theme { wall: u32, floor: u32, ceiling: u32, seam: u32 }
+const THEMES: [Theme; 4] = [
+    Theme { wall: 0x111c2a, floor: 0x162436, ceiling: 0x0c1420, seam: 0x3b566a },
+    Theme { wall: 0x202124, floor: 0x292a2e, ceiling: 0x15161a, seam: 0x565960 },
+    Theme { wall: 0x3b3028, floor: 0x493a30, ceiling: 0x2c241e, seam: 0x876f5a },
+    Theme { wall: 0x102721, floor: 0x19332d, ceiling: 0x0a1d19, seam: 0x407267 }
+]
+
+/// A custom colour is the walls'. The rest are shades of it, as in the others.
+fn Look.palette(l: Look) -> Theme {
+    let pick = l.choices[THEME]
+    if pick < CUSTOM { return THEMES[pick.to_u64()] }
+    let wall = pick - CUSTOM
+    Theme { wall: wall, floor: shift_channels(wall, 0x07080c), ceiling: mix(wall, 0, 28), seam: if brightness(wall) > 160 { mix(wall, 0, 35) } else { mix(wall, WHITE, 24) } }
+}
+
+/// Sines and cosines of the view, and how much a slope is magnified on each axis.
+@derive(Eq) struct Camera { boundary: f64 = 0.0, x: f64 = 0.0, z: f64 = 0.0, sy: f64, cy: f64, sp: f64, cp: f64, fx: f64, fy: f64 }
+
+fn camera(yaw: f64, pitch: f64, fov: f64, w: f64, h: f64) -> Camera {
+    let fx = 1.0 / std.f64.tan(fov * RAD / 2.0)
+    Camera { sy: std.f64.sin(yaw), cy: std.f64.cos(yaw), sp: std.f64.sin(pitch), cp: std.f64.cos(pitch), fx: fx, fy: fx * w / h }
+}
+
+fn Camera.eye(c: Camera) -> screen.Eye {
+    screen.Eye {
+        across: [(c.fx * c.cy).to_f32(), 0.0, (-c.fx * c.sy).to_f32()]
+        down: [(c.fy * c.sp * c.sy).to_f32(), (-c.fy * c.cp).to_f32(), (c.fy * c.sp * c.cy).to_f32()]
+        deep: [(c.cp * c.sy).to_f32(), c.sp.to_f32(), (c.cp * c.cy).to_f32()]
+        origin: [c.x.to_f32(), 0.0, c.z.to_f32()]
+        shown: c.shown()
+    }
+}
+
+/// One flat side of the room. Every side uses the same tile size, so patterns meet at shared edges.
+@derive(Copy) struct Face { axis: u64, offset: f64, high: f64 }
+
+const FLOOR_FACE: Face = Face { axis: 1, offset: -CAP, high: WALL }
+const CEILING_FACE: Face = Face { axis: 1, offset: CAP, high: WALL }
+/// Four of these make the walls.
+fn wall(axis: u64, offset: f64) -> Face { Face { axis: axis, offset: offset, high: CAP } }
+
+/// Which parts of the room can be in view. The lines where walls meet are always worth drawing.
+fn Camera.shown(c: Camera) -> u32 {
+    let out: u32 = 0
+    let faces: [(Face, u32); 6] = [(FLOOR_FACE, 1), (CEILING_FACE, 2), (wall(0, -WALL), 4), (wall(2, -WALL), 8), (wall(0, WALL), 32), (wall(2, WALL), 64)]
+    for f in faces { if c.sees(f.0) { out |= f.1 } }
+    out | 16 | 128
+}
+
+/// False when all four corners are outside the same side of the view, with a hair to spare for rounding.
+fn Camera.sees(c: Camera, f: Face) -> bool {
+    let all: u32 = 15
+    for u in [-WALL, WALL] {
+        for v in [-f.high, f.high] {
+            let p = f.place(u, v)
+            p[0] -= c.x
+            p[2] -= c.z
+            let forward = c.sy * p[0] + c.cy * p[2]
+            let x = c.fx * (c.cy * p[0] - c.sy * p[2])
+            let y = c.fy * (c.sp * forward - c.cp * p[1])
+            let z = c.cp * forward + c.sp * p[1] + 0.001
+            all &= (if z + x < 0.0 { 1 } else { 0 }) | (if z - x < 0.0 { 2 } else { 0 }) | (if z + y < 0.0 { 4 } else { 0 }) | (if z - y < 0.0 { 8 } else { 0 })
+        }
+    }
+    all == 0
+}
+
+fn Face.place(f: Face, u: f64, v: f64) -> [f64; 3] {
+    if f.axis == 0 { [f.offset, v, u] } else if f.axis == 1 { [u, f.offset, v] } else { [u, v, f.offset] }
+}
+
+/// `a` and `b` are a place in a custom image.
+fn Face.at(f: Face, u: f64, v: f64, a: f64, b: f64, ink: u32) -> screen.Corner {
+    let p = f.place(u, v)
+    screen.Corner { x: p[0].to_f32(), y: p[1].to_f32(), z: p[2].to_f32(), a: a.to_f32(), b: b.to_f32(), c: 0.0, side: 0.0, ink: ink }
+}
+
+/// Paint a rectangle of a face. An image runs from `left` to `right` across it.
+fn Canvas.tile(mut c: Canvas, f: Face, u: f64, v: f64, w: f64, h: f64, left: f64, right: f64, ink: u32) {
+    for p in [f.at(u, v, left, 1.0, ink), f.at(u + w, v, right, 1.0, ink), f.at(u + w, v + h, right, 0.0, ink), f.at(u, v + h, left, 0.0, ink)] { c.corners.push(p) }
+}
+
+fn Canvas.edge(mut c: Canvas, f: Face, u0: f64, v0: f64, u1: f64, v1: f64, ink: u32) {
+    let p = f.at(u0, v0, 0.0, 0.0, ink)
+    let to = f.at(u1, v1, 0.0, 0.0, ink)
+    p.a = to.x
+    p.b = to.y
+    p.c = to.z
+    for side in [1.0f32, 2.0, -2.0, -1.0] { c.corners.push(screen.Corner { side: side, ..p }) }
+}
+
+fn tile_size(scale: u32) -> f64 { if scale == 1 { 1.5 } else if scale == 2 { 0.5 } else { 1.0 } }
+
+/// Every other tile of a face, starting with the first or the second.
+fn Canvas.tiles(mut c: Canvas, f: Face, step: f64, first: i64, ink: u32) {
+    for i in 0..2 * (WALL / step).to_i64() {
+        for j in 0..2 * (f.high / step).to_i64() {
+            if (i + j) % 2 == first { c.tile(f, i.to_f64() * step - WALL, j.to_f64() * step - f.high, step, step, 0.0, 0.0, ink) }
+        }
+    }
+}
+
+/// What `face` leaves out: the colour behind everything else. Painting a pixel twice takes twice as long, so of tiles this is
+/// only every other one.
+fn Canvas.behind(mut c: Canvas, f: Face, scale: u32, texture: u32, base: u32) {
+    if texture == 1 { c.tiles(f, tile_size(scale), 1, ink(base, SOLID)) } else { c.tile(f, -WALL, -f.high, 2.0 * WALL, 2.0 * f.high, 0.0, 0.0, ink(base, SOLID)) }
+}
+
+/// `texture` counts through SURFACES. `slot` is 0 for walls, 1 the floor, 2 the ceiling.
+fn Canvas.face(mut c: Canvas, f: Face, scale: u32, texture: u32, slot: u32, base: u32) {
+    let step = tile_size(scale)
+    let cols = (WALL / step).to_i64()
+    let rows = (f.high / step).to_i64()
+    match texture {
+        0 => {
+            let line = ink(shift_channels(base, 0x0c1013), SOLID)
+            for i in 1 - cols..cols { c.edge(f, i.to_f64() * step, -f.high, i.to_f64() * step, f.high, line) }
+            for i in 1 - rows..rows { c.edge(f, -WALL, i.to_f64() * step, WALL, i.to_f64() * step, line) }
+        }
+        1 => c.tiles(f, step, 0, ink(shift_channels(base, 0x090b0d), SOLID))
+        // Brick: each row is half as high, with its joints moved along by half a brick.
+        3 => {
+            let line = ink(shift_channels(base, 0x10151a), SOLID)
+            for j in 0..4 * rows {
+                let v = j.to_f64() * step / 2.0 - f.high
+                c.edge(f, -WALL, v, WALL, v, line)
+                for i in 0..2 * cols {
+                    let u = (i.to_f64() + (j % 2).to_f64() / 2.0) * step - WALL
+                    c.edge(f, u, v, u, v + step / 2.0, line)
+                }
+            }
+        }
+        // Stripes lean one way, diamonds both.
+        4 | 5 => {
+            let line = ink(shift_channels(base, 0x10151a), SOLID)
+            for i in 1 - cols - rows..cols + rows {
+                let u = i.to_f64() * step
+                let from = std.f64.max(-WALL, u - f.high)
+                let to = std.f64.min(WALL, u + f.high)
+                c.edge(f, from, from - u, to, to - u, line)
+                if texture == 5 { c.edge(f, from, u - from, to, u - to, line) }
+            }
+        }
+        // A custom image in every tile.
+        6 => {
+            // Seen from inside, two walls run right to left.
+            let left = if (f.axis == 2 && f.offset < 0.0) || (f.axis == 0 && f.offset > 0.0) { 1.0 } else { 0.0 }
+            for i in 0..2 * cols {
+                for j in 0..2 * rows { c.tile(f, i.to_f64() * step - WALL, j.to_f64() * step - f.high, step, step, left, 1.0 - left, ink(0xffffff, SURFACE + slot)) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Everything the room itself depends on.
+@derive(Copy, Eq) struct Decor { boundary: f64 = 0.0, choices: [u32; 5], usable: [bool; 3] }
+
+/// Start a picture that has the room behind it. The GPU keeps the last one, so looking around only moves the eye.
+/// `usable` says which custom images are loaded. The rest stay plain.
+fn Canvas.room(mut c: Canvas, view: Camera, look: Look, usable: [bool; 3]) {
+    c.clear()
+    c.eye = .Some(view.eye())
+    c.back = look.palette().wall
+    let decor = Decor { boundary: view.boundary, choices: [look.choices[THEME], look.choices[SCALE], look.choices[WALLS], look.choices[FLOOR], look.choices[CEILING]], usable: usable }
+    if c.decor == .Some(decor) { return }
+    c.decor = .Some(decor)
+    c.build(look, usable, view.boundary)
+    c.built += 1
+}
+
+fn Canvas.build(mut c: Canvas, look: Look, usable: [bool; 3], boundary: f64) {
+    let t = look.palette()
+    let scale = look.choices[SCALE]
+    let texture: [u32; 3] = [look.choices[WALLS], look.choices[FLOOR], look.choices[CEILING]]
+    for i in 0..3u64 { if texture[i] == 6 && !usable[i] { texture[i] = 2 } }
+    c.corners.clear()
+    c.behind(FLOOR_FACE, scale, texture[1], t.floor)
+    c.face(FLOOR_FACE, scale, texture[1], 1, t.floor)
+    c.ends[0] = c.corners.len().to_u32()
+    c.behind(CEILING_FACE, scale, texture[2], t.ceiling)
+    c.face(CEILING_FACE, scale, texture[2], 2, t.ceiling)
+    c.ends[1] = c.corners.len().to_u32()
+    let trim = ink(shift_channels(t.wall, 0x19202a), SOLID)
+    for i in 0..2u64 {
+        let at = if i == 0 { -WALL } else { WALL }
+        let sides: [Face; 2] = [wall(0, at), wall(2, at)]
+        for k in 0..2u64 {
+            c.face(sides[k], scale, texture[0], 0, t.wall)
+            c.ends[2 + 3 * i + k] = c.corners.len().to_u32()
+        }
+        for y in [-CAP, CAP] {
+            let line = if y < 0.0 { ink(t.seam, SOLID) } else { trim }
+            c.edge(sides[1], -WALL, y, WALL, y, line)
+            c.edge(sides[0], -WALL, y, WALL, y, line)
+        }
+        for z in [-WALL, WALL] { c.edge(sides[0], z, -CAP, z, CAP, trim) }
+        c.ends[4 + 3 * i] = c.corners.len().to_u32()
+    }
+    // The final seam group is always visible and drawn over all six surfaces.
+    if boundary > 0.0 {
+        c.rails(boundary)
+        c.ends[7] = c.corners.len().to_u32()
+    }
+    for i in 0..4u64 {
+        c.behind(wall(2 * (i % 2), if i < 2 { -WALL } else { WALL }), scale, texture[0], t.wall)
+        c.ends[screen.PARTS + i] = c.corners.len().to_u32()
+    }
+}
+
+/// Amber rails with short distance ticks and corner posts down to the floor.
+fn Canvas.rails(mut c: Canvas, b: f64) {
+    let gold = ink(0xffc465, SOLID)
+    let shadow = ink(0x462e20, SOLID)
+    let y = -0.25 * b
+    for side in [-b, b] {
+        for axis in [0u64, 2] {
+            let face = wall(axis, side)
+            c.edge(face, -b, -CAP, b, -CAP, gold)
+            c.edge(face, -b, y - 0.01 * b, b, y - 0.01 * b, shadow)
+            c.edge(face, -b, y, b, y, gold)
+            for i in 1..10u64 {
+                let x = b * (i.to_f64() / 5.0 - 1.0)
+                c.edge(face, x, y, x, y - 0.045 * b, gold)
+            }
+            if axis == 0 {
+                for x in [-b, b] { c.edge(face, x, -CAP, x, y + 0.08 * b, gold) }
+            }
+        }
+    }
+}

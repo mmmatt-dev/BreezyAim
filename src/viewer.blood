@@ -1,0 +1,363 @@
+/// Interactive playback on the simulation clock.
+namespace aim
+
+const CHECKPOINT_MS: u64 = 100
+struct ReplayIndex { states: Vec<Run> = [], fovs: Vec<f64> = [] }
+
+/// Save whole ticks before inputs at that boundary. Leave out the growing score history.
+fn ReplayIndex.new(c: Config, events: [Input]) -> ReplayIndex {
+    let index = ReplayIndex {}
+    let run = Run.new(c)
+    let fov = c.fov
+    loop {
+        run.progress.clear()
+        index.states.push(run.clone())
+        index.fovs.push(fov)
+        let until = run.score.elapsed + CHECKPOINT_MS
+        if until > c.duration { break }
+        let first = run.next
+        run.advance(c, events, until)
+        for i in first..run.next { if events[i].button == AIM_FOV { fov = events[i].setting() } }
+    }
+    index
+}
+
+/// look_ahead advances incrementally or restores the checkpoint on rewind.
+fn ReplayIndex.seek(index: ReplayIndex, mut shown: Run, c: Config, events: [Input], ns: u64) -> f64 {
+    let at = ns / (CHECKPOINT_MS * MS)
+    let base = index.states[at]
+    shown.look_ahead(base, c, events, ns)
+    let fov = index.fovs[at]
+    for i in base.next..shown.next { if events[i].button == AIM_FOV { fov = events[i].setting() } }
+    fov
+}
+
+const SLOW_PERCENT: [u64; 4] = [10, 25, 50, 75]
+const SLOW_TEXT: [str; 4] = ["0.1x", "0.25x", "0.5x", "0.75x"]
+const ZOOM_TIMES: [u64; 4] = [2, 3, 4, 6]
+const ZOOM_TEXT: [str; 4] = ["2x", "3x", "4x", "6x"]
+const RATES: [u64; 4] = [1, 2, 4, 8]
+const SPEED_TEXT: [str; 4] = ["0.25x", "0.5x", "1x", "2x"]
+@derive(Eq) struct Viewer {
+    ns: u64 = 0, end: u64, playing: bool = false, dragging: bool = false, hidden: bool = false
+    rate: u64 = 2, slow_rate: u64 = 1, slow_key: bool = false, slow_on: bool = false
+    zoom_rate: u64 = 0, zoom_key: bool = false, zoom_on: bool = false
+    interval: u64 = 4166667
+    step_key: Option<u64> = .None, step_delay: u64 = 0
+    settings: bool = false, binding: Option<u64> = .None, hot: Act = .None
+    show_mouse: bool = false
+    keys: [u32; 14] = REPLAY_KEYS, save_failed: bool = false
+    /// The run's graph is open, how far it has slid up in nanoseconds, and the moment under the pointer.
+    graph: bool = false, rise: u64 = 0, over: Option<u64> = .None
+}
+
+/// Clicking the button keeps slow motion on. Holding its key lasts until release.
+fn Viewer.slow(v: Viewer) -> bool { v.slow_key || v.slow_on }
+
+fn Viewer.zoomed(v: Viewer) -> bool { v.zoom_key || v.zoom_on }
+
+/// The field of view that magnifies the middle of the screen by the zoom level.
+fn Viewer.fov(v: Viewer, recorded: f64) -> f64 {
+    if !v.zoomed() { return recorded }
+    2.0 * std.f64.atan(std.f64.tan(recorded * RAD / 2.0) / ZOOM_TIMES[v.zoom_rate].to_f64()) / RAD
+}
+
+/// Holding the slow motion key advances even a paused replay. Release restores the previous transport state.
+fn Viewer.running(v: Viewer) -> bool { v.playing || v.slow_key }
+
+fn Viewer.pause(mut v: Viewer) {
+    v.step_key = .None
+    v.playing = false
+    v.slow_key = false
+}
+
+fn Viewer.jump(mut v: Viewer, ns: u64) {
+    v.pause()
+    v.ns = std.num.min(ns, v.end)
+}
+
+fn Viewer.step(mut v: Viewer, forward: bool, amount: u64) {
+    v.jump(if forward { v.ns + amount } else { v.ns.saturating_sub(amount) })
+}
+
+fn Viewer.toggle(mut v: Viewer) {
+    v.step_key = .None
+    if v.ns == v.end { v.ns = 0 }
+    if v.running() { v.pause() } else { v.playing = true }
+}
+
+/// How long the graph takes to slide in or out.
+const RISE: u64 = 180 * MS
+
+fn Viewer.sliding(v: Viewer) -> bool { v.rise != (if v.graph { RISE } else { 0 }) }
+
+fn Viewer.toggle_graph(mut v: Viewer) {
+    // Asking for the graph brings hidden controls back with it.
+    v.graph = v.hidden || !v.graph
+    v.hidden = false
+    v.over = .None
+}
+
+fn Viewer.tick(mut v: Viewer, elapsed: u64) {
+    v.rise = if v.graph { std.num.min(RISE, v.rise + elapsed) } else { v.rise.saturating_sub(elapsed) }
+    // A tap already moved 5 ms. Only count time past the hold threshold,
+    // independent of the keyboard repeat rate and playback speed.
+    if v.step_key is .Some(i) {
+        let amount = elapsed.saturating_sub(v.step_delay)
+        v.step_delay = v.step_delay.saturating_sub(elapsed)
+        v.ns = if i == 2 { std.num.min(v.end, v.ns + amount) } else { v.ns.saturating_sub(amount) }
+        if v.ns == 0 || v.ns == v.end { v.step_key = .None }
+        return
+    }
+    if !v.running() { return }
+    let normal = elapsed * RATES[v.rate] / 4
+    let step = if v.slow() { normal * SLOW_PERCENT[v.slow_rate] / 100 } else { normal }
+    v.ns = std.num.min(v.end, v.ns + step)
+    if v.ns == v.end { v.pause() }
+}
+
+fn Viewer.track_part(v: Viewer, x: f64) -> f64 {
+    let left = v.track_left()
+    std.num.clamp((x - left) / (562.0 - left), 0.0, 1.0)
+}
+
+fn Viewer.scrub(mut v: Viewer, x: f64) {
+    v.jump(std.f64.round(v.track_part(x) * v.end.to_f64()).to_u64())
+}
+
+fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
+    match e {
+        .Blur => { v.pause(); v.zoom_key = false; v.dragging = false; v.binding = .None; v.over = .None }
+        .Point { x, y } => {
+            if v.hidden { return true }
+            if v.dragging { v.scrub((x - p.x) / p.s) }
+            else {
+                let local = (x - p.x) / p.s
+                let top = (y - p.y) / p.s
+                v.hot = v.control(local, top)
+                v.over = if top < 0.0 && v.hot is .Slide { .Some(std.f64.round(v.track_part(local) * v.end.to_f64()).to_u64()) } else { .None }
+            }
+        }
+        .Button { button: 1, down, x, y, .. } => {
+            if v.hidden { return true }
+            let local = (x - p.x) / p.s
+            let top = (y - p.y) / p.s
+            if !down {
+                if v.dragging { v.scrub(local) }
+                v.dragging = false
+            } else {
+                match v.control(local, top) {
+                    .Back => { return false }
+                    .Apply => v.toggle()
+                    .Skip { forward } => v.step(forward, 500 * MS)
+                    .Speed { .. } => { v.rate = (v.rate + 1) % 4 }
+                    .SlowToggle => { v.slow_on = !v.slow_on }
+                    .ZoomToggle => { v.zoom_on = !v.zoom_on }
+                    .Preset { n } => { v.slow_rate = n; v.binding = .None }
+                    .ZoomPreset { n } => { v.zoom_rate = n; v.binding = .None }
+                    .SlowRate => { v.slow_rate = (v.slow_rate + 1) % SLOW_PERCENT.len() }
+                    .ZoomRate => { v.zoom_rate = (v.zoom_rate + 1) % ZOOM_TIMES.len() }
+                    .Slide { .. } => {
+                        v.dragging = true
+                        v.over = .None
+                        v.scrub(local)
+                    }
+                    .Tab { .. } => v.toggle_graph()
+                    .MouseTrail => { v.show_mouse = !v.show_mouse }
+                    .Open => { v.settings = !v.settings; v.binding = .None; v.pause(); v.hot = .None; v.over = .None }
+                    .Pick { n } => { v.binding = .Some(n) }
+                    .Reset => { v.keys = REPLAY_KEYS; v.slow_key = false; v.zoom_key = false; v.binding = .None }
+                    _ => {}
+                }
+            }
+        }
+        .KeyUp { sym, .. } => {
+            if v.step_key is .Some(i) && sym == (v.keys[i] & 0x1fffffff) { v.step_key = .None }
+            if sym == (v.keys[SLOW_KEY] & 0x1fffffff) { v.slow_key = false }
+            if sym == (v.keys[ZOOM_KEY] & 0x1fffffff) { v.zoom_key = false }
+        }
+        .Key { sym, shift, ctrl, repeat, .. } => {
+            if sym == ESCAPE {
+                if repeat { return true }
+                if v.binding.is_some() { v.binding = .None }
+                else if v.settings { v.settings = false; v.hot = .None }
+                else { return false }
+                return true
+            }
+            if sym == 0 || sym >= 0x20000000 || (sym >= 0xffe1 && sym <= 0xffec) { return true }
+            let code = sym | (if shift { REVIEW_SHIFT } else { 0 }) | (if ctrl { REVIEW_CTRL } else { 0 })
+            if v.binding is .Some(i) {
+                if !repeat { v.bind(i, code) }
+                return true
+            }
+            if v.settings || v.dragging { return true }
+            for i in 0..v.keys.len() {
+                if code != v.keys[i] || repeat && (i <= 2 || i >= 9) { continue }
+                match i {
+                    0 => v.toggle()
+                    1 | 2 => {
+                        v.step(i == 2, 5 * MS)
+                        if v.ns > 0 && v.ns < v.end {
+                            v.step_key = .Some(i)
+                            v.step_delay = 150 * MS
+                        }
+                    }
+                    3 | 4 => v.step(i == 4, 1000 * MS)
+                    5 | 6 => v.step(i == 6, 5000 * MS)
+                    7 => v.jump(0)
+                    8 => v.jump(v.end)
+                    9 => { v.rate = (v.rate + 1) % 4 }
+                    10 => { v.hidden = !v.hidden; v.hot = .None; v.over = .None }
+                    11 => v.toggle_graph()
+                    13 => { v.zoom_key = true }
+                    _ => { v.step_key = .None; v.slow_key = v.ns < v.end }
+                }
+                break
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Rebuild the last second from its nearest checkpoint, so seeks and playback
+/// have the same path. Apply every report but draw at most one point per 2 ms.
+fn ReplayIndex.trace(index: ReplayIndex, mut trail: Vec<Aim>, v: Viewer, shown: Run, events: [Input]) {
+    trail.clear()
+    if !v.show_mouse { return }
+    let start = v.ns.saturating_sub(1000 * MS)
+    let base = index.states[start / (CHECKPOINT_MS * MS)]
+    let aim = base.aim
+    let sensitivity = base.sensitivity
+    let sample = start
+    for i in base.next..shown.next {
+        let e = events[i]
+        if e.apply >= sample {
+            if trail.is_empty() || trail[trail.len() - 1] != aim { trail.push(aim) }
+            sample = e.apply + 2 * MS
+        }
+        if e.button == AIM_SENS { sensitivity = e.setting() } else { apply_input(mut aim, e, sensitivity) }
+    }
+    if !trail.is_empty() && trail[trail.len() - 1] != aim { trail.push(aim) }
+}
+
+fn Game.draw_trail(mut g: Game, aim: Aim, trail: [Aim]) {
+    let view = camera(aim.yaw, aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
+    let cx = g.canvas.w / 2.0
+    let cy = g.canvas.h / 2.0
+    let x = cx
+    let y = cy
+    let front = true
+    let colour: u32 = 0xffcf4c
+    for i in 0..trail.len() {
+        let point = trail[trail.len() - 1 - i]
+        let (dx, dy, z) = view.direction(aim, point.yaw, point.pitch)
+        if z <= 0.01 { front = false; continue }
+        let nx = cx + cx * view.fx * dx / z
+        let ny = cy + cx * view.fx * dy / z
+        if front { g.canvas.smooth_line(x, y, nx, ny, 2.0 * g.canvas.d, colour) }
+        x = nx
+        y = ny
+        front = true
+    }
+}
+
+/// Wait for the screen in the plain way, for pictures that move on their own while the pointer is out. Frames that tear hold up
+/// the desktop's pointer, which then lags and jumps. `arrange` goes back to the player's settings.
+fn Desk.review(mut d: Desk) needs { Stage } {
+    d.window.pace(screen.Pacing {})
+    d.view.sync(mut d.window, screen.Sync { on: true })
+}
+
+fn play_back(mut g: Game, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    play_back_from(mut g, s, 0)?
+}
+
+fn play_back_from(mut g: Game, s: Saved, start_ms: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    view_run(mut g, s.rules.engine(), s.events, "Replay / ${s.rules.base.name}", start_ms, false)?
+}
+
+fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, autoplay: bool) -> bool
+        needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.prepare(c, MODE_WATCH)
+    g.title(title)
+    let index = ReplayIndex.new(c, events)
+    let shown = Run.new(c)
+    let trail: Vec<Aim> = []
+    let v = Viewer { playing: autoplay, ns: std.num.min(start_ms, c.duration) * MS, end: c.duration * MS }
+    v.graph = g.graph
+    v.show_mouse = g.show_mouse
+    if v.graph { v.rise = RISE }
+    let whole: Option<Overview> = .None
+    let home = home_folder()
+    v.keys = replay_keys(home)
+    v.slow_rate = replay_slow_rate(home)
+    v.zoom_rate = replay_zoom_rate(home)
+    if !g.desk.is_empty() { g.desk[0].review() }
+    defer { g.stop(); g.arrange() }
+    if autoplay { g.sound.begin(g.look, false) }
+    let last = std.sys.Clock.now()
+    let finished = false
+    let redraw = true
+    loop {
+        if redraw {
+            if !g.desk.is_empty() {
+                let interval = g.desk[0].window.interval()
+                if interval != 0 { v.interval = interval }
+            }
+            g.start_canvas()
+            let fov = index.seek(mut shown, c, events, v.ns)
+            g.look.fov = v.fov(fov)
+            index.trace(mut trail, v, shown, events)
+            g.draw_review(shown, trail)
+            g.look.fov = fov
+            // Most replays never open it, so it is only worked out then.
+            if v.graph && whole.is_none() { whole = .Some(Overview.new(c, events, g.look.numbers[GRAPH_SD].to_u64())) }
+            v.draw(mut g.canvas, whole)
+            g.show()?
+            if v.running() { g.sound.score(g.look, shown.score, last) }
+            if v.ns == v.end { finished = true }
+        }
+        let before = v
+        redraw = false
+        let was = v.running()
+        let event: Option<screen.Event> = .None
+        if !was && v.step_key.is_none() && !v.sliding() { event = .Some(g.wait()?) }
+        else if !g.desk.is_empty() {
+            let due = last + v.interval
+            g.desk[0].window.wait_for_refresh(due)
+            g.desk[0].pump(0)?
+        }
+        else { std.sys.Clock.sleep(std.time.millis(4)) }
+        let now = std.sys.Clock.now()
+        v.tick(now - last)
+        last = now
+        // Drain queued pointer motion before doing any simulation or drawing.
+        loop {
+            if event.is_none() { event = g.poll() }
+            let .Some(e) = event else { break }
+            if e is .Redraw { redraw = true }
+            if e is .Close { g.closed = true; return finished }
+            let keys = v.keys
+            let rate = v.slow_rate
+            let level = v.zoom_rate
+            if !v.input(e, viewer_place(g.canvas)) { return finished }
+            if v.keys != keys { v.save_failed = !(try save_replay_keys(home, v.keys)).is_ok() }
+            if v.slow_rate != rate { v.save_failed = !(try save_slow_rate(home, v.slow_rate)).is_ok() }
+            if v.zoom_rate != level { v.save_failed = !(try save_zoom_rate(home, v.zoom_rate)).is_ok() }
+            event = .None
+        }
+        g.graph = v.graph
+        g.show_mouse = v.show_mouse
+        redraw = redraw || v.running() || v != before
+        if was && !v.running() { g.sound.stop(); g.sound.rest(g.look) }
+        if !was && v.running() {
+            g.sound.begin(g.look, true)
+            let score = shown.score
+            g.sound.previous_hit = score.hit
+            g.sound.landed = score.landed
+            g.sound.kills = score.kills
+            last = std.sys.Clock.now()
+        }
+    }
+}

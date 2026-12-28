@@ -1,0 +1,35 @@
+namespace aim
+
+/// How far the crosshair is ahead of the ball sideways, in ball radiuses. Behind is negative.
+fn ahead_by(frames: [LessonFrame], ms: u64) -> f64 {
+    let way = if frames[ms + 1].target.yaw > frames[ms].target.yaw { 1.0 } else { -1.0 }
+    way * (frames[ms].aim.yaw - frames[ms].target.yaw) / frames[ms].target.radius
+}
+
+/// How fast the hand moves sideways compared with the ball, over the next 10 ms.
+fn speed_share(frames: [LessonFrame], ms: u64) -> f64 {
+    (frames[ms + 10].aim.yaw - frames[ms].aim.yaw) / (frames[ms + 10].target.yaw - frames[ms].target.yaw)
+}
+
+test "each Snapglide mistake is a real one" {
+    let guide = breezy_bench()[0].guide()?
+    let takes = guide.takes(Look.defaults())?
+    let over = takes[take_of(takes, guide.cues[4].seed)].frames.view_of()
+    let shaky = takes[take_of(takes, guide.cues[5].seed)].frames.view_of()
+    let stop = takes[take_of(takes, guide.cues[6].seed)].frames.view_of()
+    // The flick starts behind, goes past the far edge, then waits.
+    assert ahead_by(over, 50250) < -1.0 && ahead_by(over, 50360) > 1.2
+    assert speed_share(over, 50290) > 2.0 && speed_share(over, 50400) < 0.4
+    // The speed swings on the way in, and the turn is missed.
+    let swings: u64 = 0
+    let fast = speed_share(shaky, 42550) > 1.0
+    for ms in 42550..42800u64 {
+        if (speed_share(shaky, ms) > 1.0) != fast { swings += 1; fast = !fast }
+    }
+    assert swings >= 4
+    assert !touches(shaky[42960].aim, shaky[42960].target)
+    // The snap lands on the ball, stops while it leaves and needs a second flick.
+    assert touches(stop[3400].aim, stop[3400].target) && !touches(stop[3550].aim, stop[3550].target)
+    assert std.f64.abs(speed_share(stop, 3450)) < 0.1 && speed_share(stop, 3600) > 1.5
+    assert touches(stop[3760].aim, stop[3760].target)
+}

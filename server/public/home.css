@@ -1,0 +1,98 @@
+/* The home page fills the window, unlike the other pages' card. */
+nav { max-width: 1264px; }
+main { max-width: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+main p { margin: 0 0 16px; }
+main h2 { margin: 0 0 14px; font: clamp(26px, 3.2vw, 40px)/1.1 Titan, system-ui, sans-serif; text-wrap: balance; }
+img { display: block; max-width: 100%; height: auto; }
+.plain { background: #6a5074; color: #fff; }
+.ink { background: #17141f; color: #fff; }
+.big { padding: 12px 22px; font-size: 19px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions > * { margin: 0; }
+
+#hero { position: relative; display: grid; padding-left: max(32px, calc((100% - 1240px) / 2)); grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); min-height: min(720px, calc(100svh - 60px)); overflow: hidden; background: #101b28; border-bottom: 3px solid #17141f; }
+#arena { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pitch { position: relative; align-self: center; max-width: 560px; padding: 40px 0; }
+.pitch h1 { margin: 28px 0 14px; font-size: clamp(36px, 4.6vw, 58px); line-height: 1.04; color: #fff; text-wrap: balance; }
+.pitch > p { font-size: 19px; }
+#stage { position: relative; display: flex; align-items: flex-end; justify-content: center; min-height: 380px; padding: 20px; }
+#panel { width: 100%; max-width: 480px; padding: 16px 20px; background: #2e1f30; border: 3px solid #17141f; border-radius: 18px; }
+#panel p { margin: 0 0 10px; }
+#panel .actions { align-items: center; margin: 0; }
+#play { min-width: 84px; }
+#slow { min-width: 76px; }
+/* home.js paints where the player was on target along the track. */
+#seek { display: block; width: 100%; height: 28px; margin: 0 0 12px; appearance: none; border-radius: 6px; background: #ff5c9a; cursor: pointer; }
+#seek::-webkit-slider-thumb { appearance: none; width: 8px; height: 36px; border: 2px solid #17141f; border-radius: 4px; background: #fff; }
+#seek::-moz-range-thumb { width: 6px; height: 32px; border: 2px solid #17141f; border-radius: 4px; background: #fff; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: #c9bbd3; }
+.key span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: #3df27a; }
+.key .off::before { background: #ff5c9a; }
+
+nav.points { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; max-width: none; padding: 14px max(20px, calc((100% - 1264px) / 2)); background: #392a42; border-bottom: 3px solid #17141f; }
+.points a:not(.button) { align-self: start; padding: 10px 12px; font-size: 15px; line-height: 1.35; color: #c9bbd3; }
+.points strong { display: block; margin-bottom: 2px; font-size: 17px; color: #fff; }
+
+.band { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(28px, 4vw, 64px); align-items: center; padding: clamp(48px, 7vw, 96px) max(32px, calc((100% - 1240px) / 2)); }
+.pink { background: #ff5c9a; color: #17141f; }
+.dark { background: #1c1622; }
+.plum { background: #392a42; }
+.green { background: #3df27a; color: #17141f; }
+.last { display: block; text-align: center; }
+.last .actions { justify-content: center; }
+.words > :last-child { margin-bottom: 0; }
+.shot { width: 100%; border: 3px solid #17141f; border-radius: 18px; }
+.chat { margin: 22px 0 12px; }
+.chat p { width: fit-content; max-width: 92%; margin: 0 0 10px; padding: 12px 16px; border-radius: 16px; }
+.chat .you { margin-left: auto; background: #fff; border-bottom-right-radius: 4px; }
+.chat .agent { background: #17141f; color: #fff; border-bottom-left-radius: 4px; }
+main h3 { margin: 0 0 8px; font: 22px/1.2 Titan, system-ui, sans-serif; text-wrap: balance; }
+.wide, .band > .facts { grid-column: 1 / -1; }
+.wide h2 { margin: 0; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px clamp(28px, 4vw, 64px); }
+.facts h3 { color: #3df27a; }
+.facts p { margin: 0; }
+.facts code { font-size: 1em; }
+.band.green .figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 0; }
+.figures div { display: flex; flex-direction: column; }
+.figures dd { margin: 0; font: clamp(32px, 3.2vw, 46px)/1.1 Titan, system-ui, sans-serif; }
+#benchmarks { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+figure { margin: 0; }
+figure h3 { min-height: 2.4em; }
+figcaption, .note { font-size: 15px; }
+figcaption { margin-top: 12px; color: #c9bbd3; }
+#benchmarks .note { align-self: end; margin: 0; color: #c9bbd3; }
+.bars { margin: 0; }
+.bars div { margin-bottom: 12px; }
+.bars dt { font-size: 15px; }
+.bars dd { display: flex; align-items: center; gap: 10px; margin: 2px 0 0; }
+.bars dd span { flex: none; white-space: nowrap; }
+.bars i { flex: none; width: calc((100% - 100px) * var(--share)); height: 18px; min-width: 2px;  border-radius: 0 4px 4px 0; background: #7d6a88; }
+.bars .ours i { background: #3df27a; }
+.bars .ours dd span { font-size: 19px; color: #3df27a; }
+.drills div { padding: 18px 0; border-top: 3px solid #17141f; }
+.drills div:last-child { border-bottom: 3px solid #17141f; }
+.drills h3 { font-size: 28px; }
+.drills p { margin: 0; }
+.soon { padding: 14px 18px; border-radius: 16px; background: #17141f; color: #fff; }
+#paths { width: 100%; height: auto; }
+.connect pre { margin: 0; border: 3px solid #574660; }
+
+@media (max-width: 860px) {
+    #hero { padding-left: 0; }
+    #hero, .band { grid-template-columns: minmax(0, 1fr); }
+    .pitch { max-width: none; margin: 0; padding: 28px 20px 0; }
+    .pitch img { width: 280px; }
+    .pitch h1 { margin-top: 18px; }
+    #stage { min-height: 460px; padding: 16px; }
+    nav.points { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #benchmarks { grid-template-columns: minmax(0, 1fr); }
+    figure h3 { min-height: 0; }
+    .band { padding-inline: 20px; }
+}
+@media (max-width: 560px) {
+    .facts, .band.green .figures { grid-template-columns: minmax(0, 1fr); }
+    nav.points { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; }
+}
+
+.whole { white-space: nowrap; }

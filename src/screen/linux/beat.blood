@@ -1,0 +1,279 @@
+/// Enhanced VSync: one frame a refresh, drawn as late as the compositor allows. It says when each frame reached the
+/// screen, and this works out when to draw the next.
+namespace screen.linux
+
+// Nothing here is tuned to one computer. The lead is the time to allow for drawing and some to spare for the compositor,
+// and we learn the two apart. Drawing we measure: of the last few hundred frames, allow for all but those so slow that
+// waiting for them would cost more than showing them late. The time to spare is a share of a refresh, found by trying: we
+// keep count of how often frames are late with each, and use the one where any less would cost more in late frames than
+// it saves. A frame counts for what it really had to spare, so one the GPU was slow with says nothing against the plan.
+// Other windows make some frames late whatever we do, and this leaves those out, as they count against every share.
+
+/// How many steps a refresh is cut into for the time to spare.
+const STEPS: u64 = 16
+/// The most to spare short of a whole refresh. Any more and a frame reaches the compositor just after the
+/// refresh before, which gains nothing.
+const LONG: u64 = 12
+/// Time to spare that suits any compositor.
+const SAFE: u64 = 20
+/// A late frame is as bad as this many frames that are each a refresh older. It decides how few late frames we settle for.
+const COST: f64 = 64.0
+/// The same for the time to spare. How often that is too short we only guess from a few hundred frames, and a guess that
+/// is too high keeps us from finding out, while one that is too low is soon put right. So it takes half.
+const GUESS: f64 = 32.0
+/// Try a time to spare for this many frames before a shorter one.
+const TRIAL: u64 = 32
+/// The same until a frame is first late, so that a run soon settles.
+const QUICK: u64 = 8
+/// This many frames say how often a lead is late. With fewer, one late frame is as likely to be bad luck, so half as many
+/// that did as well as usual count along.
+const KNOWN: f64 = 256.0
+/// Counts fade over this many frames, so that a lead that failed gets another chance, less and less often the worse
+/// it was.
+const MEMORY: f64 = 8192.0
+/// How many frames we remember the drawing time of.
+const DRAWN: u64 = 256
+/// With no word from the compositor for this long, start again.
+const LOST: u64 = 250000000
+
+/// The refresh intervals we believe, from 2,000 down to 10 a second. A desktop may also say 0, for a rate that varies.
+const QUICKEST: u64 = 500000
+const SLOWEST: u64 = 100000000
+
+fn steady(refresh: u64) -> bool { refresh >= QUICKEST && refresh <= SLOWEST }
+
+/// The time in a report on a frame that looked for input at `read`, if it makes sense by `now`.
+fn moment(high: u32, low: u32, ns: u32, read: u64, now: u64) -> Option<u64> {
+    let seconds = (high.to_u64() << 32) | low.to_u64()
+    if ns.to_u64() >= SECOND || seconds > now / SECOND + 1 { return .None }
+    let at = seconds * SECOND + ns.to_u64()
+    if at < read || at > now + SECOND { .None } else { .Some(at) }
+}
+
+/// Whether the reports are good enough to time frames by. While they are not, plain VSync takes over.
+@derive(Copy) pub struct Trust {
+    pub blind: bool = false
+    bad: u64 = 0, good: u64 = 0
+    /// The first frame we asked about since the last good report, or 0.
+    asked: u64 = 0
+    /// How many good reports in a row it takes to try again. It doubles each time, as changing over costs a frame.
+    need: u64 = TRIAL
+}
+
+fn Trust.lose(mut t: Trust) {
+    if !t.blind { t.need = std.num.min(8192, t.need * 2) }
+    t.blind = true
+    t.good = 0
+    t.bad = 0
+    t.asked = 0
+}
+
+/// Asked about a frame at `now`.
+fn Trust.ask(mut t: Trust, now: u64) { if t.asked == 0 { t.asked = now } }
+
+/// Whether it has been too long without a good report, however many frames that was.
+fn Trust.unheard(t: Trust, now: u64) -> bool { t.asked != 0 && now > t.asked + LOST }
+
+/// A report came, `sound` or not.
+fn Trust.hear(mut t: Trust, sound: bool) {
+    if sound {
+        t.good += 1
+        t.bad = 0
+        t.asked = 0
+        if t.good >= t.need { t.blind = false }
+    } else {
+        t.good = 0
+        t.bad += 1
+        if t.bad >= 8 { t.lose() }
+    }
+}
+
+/// What we know of each time to spare, in steps, for frames that go to the screen one way: how many had it and were late.
+struct Tried { at: u64 = SAFE, since: u64 = 0, failed: bool = false, tries: [f64; 21] = [0.0; 21], lates: [f64; 21] = [0.0; 21] }
+
+/// Count a frame that was drawn `had` steps before its refresh, and choose what to spare for the next. More than `room`
+/// would have it drawn over a refresh ahead. True if it went up.
+fn Tried.count(mut t: Tried, late: bool, had: u64, room: u64) -> bool {
+    t.since += 1
+    // Drawn too late for any compositor.
+    if had == 0 { return false }
+    for i in 1..SAFE + 1 {
+        t.tries[i] -= t.tries[i] / MEMORY
+        t.lates[i] -= t.lates[i] / MEMORY
+    }
+    let i = std.num.min(had, SAFE)
+    t.tries[i] += 1.0
+    if late { t.lates[i] += 1.0; t.failed = true }
+    // How often frames are late for other reasons: the least of any time we know well, or all of them together.
+    let usual = 1.0
+    let tries = 0.0
+    let lates = 0.0
+    for i in 1..SAFE + 1 {
+        tries += t.tries[i]
+        lates += t.lates[i]
+        if t.tries[i] >= KNOWN { usual = std.num.min(usual, t.lates[i] / t.tries[i]) }
+    }
+    usual = std.num.min(usual, lates / tries)
+    // One step shorter at most, and not in a hurry. Longer at once.
+    let least = if t.since < (if t.failed { TRIAL } else { QUICK }) { t.at } else if t.at > LONG { std.num.clamp(room, 1, LONG) } else { std.num.max(1, t.at - 1) }
+    let best = t.at
+    let lowest = 1.0e9
+    // Drawing earlier never makes a frame later, so more to spare is at least as good as any less.
+    let bound = 1.0
+    for i in 1..SAFE + 1 {
+        let few = KNOWN / 2.0
+        let rate = std.num.min(bound, (t.lates[i] + few * usual) / (t.tries[i] + few))
+        if t.tries[i] >= KNOWN { bound = std.num.min(bound, t.lates[i] / t.tries[i]) }
+        if i < least || (i > LONG && i < SAFE) { continue }
+        let cost = i.to_f64() / STEPS.to_f64() + GUESS * rate
+        if cost < lowest { best = i; lowest = cost }
+    }
+    let up = best > t.at
+    if best != t.at { t.at = best; t.since = 0 }
+    up
+}
+
+pub struct Beat {
+    /// Whether there is a schedule to follow.
+    running: bool = false
+    /// The last refresh that showed one of our frames, and the time between refreshes, or 0 when it varies.
+    shown: u64 = 0, refresh: u64 = 0
+    /// The refresh the current frame is for, or 0 without a schedule, and how long before it to draw.
+    target: u64 = 0, lead: u64 = 0
+    /// How long drawing a frame has taken lately, from looking for input to the GPU being done.
+    work: u64 = 0
+    /// What the last ones took, going round, and how many there have been.
+    took: [u64; 256] = [0; 256], frames: u64 = 0
+    /// The times to spare tried for frames the compositor copied, and for those that went to the screen without.
+    copied: Tried = Tried {}, direct: Tried = Tried {}
+    /// Leave out the next refresh. Once we have, `ready` stays false until a frame is on time again.
+    hold: bool = false, ready: bool = true
+    /// The late frame a refresh was left out for before it was shown.
+    skipped: u64 = 0
+    /// How many frames in a row were late, and the lead when we last left a refresh out.
+    streak: u64 = 0, held: u64 = 0
+    /// How often a frame we took for late turned out to be on time. After three we wait for the news instead.
+    wrong: u64 = 0
+}
+
+/// When to draw the next frame. `None` for at once, while there is nothing to go by.
+fn Beat.next(mut b: Beat, now: u64) -> Option<u64> {
+    if !b.running || b.refresh == 0 || now > b.shown + LOST {
+        b.running = false
+        b.target = 0
+        return .None
+    }
+    // It may already be past the time to draw for the refresh after the last one, as when drawing takes most of a refresh
+    // or more. Waiting for the one after that would halve the rate, so draw at once, for whichever it can still make.
+    let following = b.target + b.refresh
+    let full = b.work >= b.refresh
+    if b.target != 0 && !b.hold && (full || (now < following && now + b.lead > following)) {
+        let ready = std.num.max(now + b.work, b.target + b.refresh / 2)
+        b.target = b.shown + (ready.saturating_sub(b.shown) + b.refresh - 1) / b.refresh * b.refresh
+        return .Some(now)
+    }
+    // Past the last frame's refresh, even if the times reported wander a little.
+    let from = std.num.max(now + b.lead, b.target + b.refresh / 2 + (if b.hold { b.refresh } else { 0 }))
+    b.target = b.shown + (from.saturating_sub(b.shown) + b.refresh - 1) / b.refresh * b.refresh
+    b.hold = false
+    .Some(b.target.saturating_sub(b.lead))
+}
+
+/// It is time to draw, and the last frame was for the refresh at `due`. If it should be on the screen by now and is
+/// not, it is waiting in the compositor and this one would wait behind it. Leave out a refresh and draw at the
+/// time returned instead.
+fn Beat.behind(mut b: Beat, now: u64, due: u64) -> Option<u64> {
+    if !b.running || b.target == 0 { return .None }
+    if !b.hold {
+        if due == 0 || !b.ready || b.work >= b.refresh || b.wrong >= 3 || b.shown + b.refresh / 2 > due || now < due + b.refresh / 8 || now > due + b.refresh { return .None }
+        b.skipped = due
+        b.held = b.lead
+        b.ready = false
+    }
+    b.hold = false
+    b.target += b.refresh
+    .Some(b.target.saturating_sub(b.lead))
+}
+
+/// A frame took `work` to draw. The GPU can slow down a lot when a game asks little of it, so go by the slowest of late.
+/// One slow frame on its own says nothing about the next, so it takes two in three.
+fn Beat.drew(mut b: Beat, work: u64) {
+    let x = b.took[(b.frames + DRAWN - 2) % DRAWN]
+    let y = b.took[(b.frames + DRAWN - 1) % DRAWN]
+    let middle = std.num.max(std.num.min(x, y), std.num.min(work, std.num.max(x, y)))
+    b.work = std.num.max(middle, b.work - b.work / 64)
+    b.took[b.frames % DRAWN] = work
+    b.frames += 1
+}
+
+/// How long to allow for drawing. Some frames take several times longer than the rest, as when another program has the
+/// GPU, and starting every frame early enough for the very slowest may not be worth it.
+fn Beat.allow(b: Beat) -> u64 {
+    let known = std.num.min(b.frames, DRAWN)
+    // The slowest first. Leaving out more than these costs more than it can save.
+    let slowest: [u64; 12] = [0; 12]
+    for i in 0..known {
+        let work = b.took[i]
+        if work <= slowest[11] { continue }
+        let at: u64 = 11
+        while at > 0 && slowest[at - 1] < work { slowest[at] = slowest[at - 1]; at -= 1 }
+        slowest[at] = work
+    }
+    let best: u64 = 0
+    let lowest = 1.0e9
+    for i in 0..std.num.min(known, 12) {
+        let cost = slowest[i].to_f64() / b.refresh.to_f64() + COST * i.to_f64() / known.to_f64()
+        if cost < lowest { best = slowest[i]; lowest = cost }
+    }
+    best
+}
+
+/// Work out the lead for the next frame.
+fn Beat.aim(mut b: Beat, direct: bool) { b.lead = b.allow() + b.refresh / STEPS * (if direct { b.direct.at } else { b.copied.at }) }
+
+/// A frame meant for the refresh at `due` and drawn by `drawn` reached the screen at `shown`, `direct` if without a copy.
+///
+/// Hyprland draws as soon as a frame arrives, unless it drew something at the last refresh. Then the frame waits
+/// for the next, and so does every one after it, until we leave one out. We start with the most to spare, because a
+/// window that has just opened is still moving.
+fn Beat.saw(mut b: Beat, shown: u64, refresh: u64, due: u64, drawn: u64, direct: bool) {
+    // Out of order, or from before the window changed monitor.
+    if shown <= b.shown { return }
+    b.shown = shown
+    if !steady(refresh) { b.refresh = 0; return }
+    if refresh > b.refresh + b.refresh / 50 || refresh < b.refresh - b.refresh / 50 { b = Beat { shown: shown } }
+    b.refresh = refresh
+    if !b.running {
+        b.running = true
+        b.target = 0
+        b.hold = false
+        b.ready = true
+        // A run that goes on after a pause keeps what the last one found.
+        b.aim(direct)
+        return
+    }
+    if due == 0 { return }
+    let late = shown > due + refresh / 2
+    // To the nearest step, because we always wake a little late. Rounding down would blame a shorter time than the one we
+    // chose, and then we would never choose a longer one.
+    let step = refresh / STEPS
+    let had = (due.saturating_sub(drawn) + step / 2) / step
+    // What the lead can spare without starting before the last refresh, where a frame may wait behind the one before.
+    let room = refresh.saturating_sub(b.allow()) / step
+    let up = if direct { b.direct.count(late, had, room) } else { b.copied.count(late, had, room) }
+    b.aim(direct)
+    if !late {
+        if b.skipped == due { b.wrong += 1 }
+        b.ready = true
+        b.streak = 0
+        return
+    }
+    // Something else on the screen may have moved, and then every frame waits behind the one before. One gap clears
+    // that, unless the lead was still too short, as when the GPU has just slowed down. So leave another once it is longer,
+    // or after a few late ones. More would only halve the rate, so after that wait a while.
+    b.streak += 1
+    if up || b.lead > b.held + step / 2 || b.streak % TRIAL == 4 { b.ready = true }
+    // When drawing takes a whole refresh, frames come too far apart to wait behind each other.
+    if b.work >= refresh { return }
+    if b.ready && b.skipped != due { b.hold = true; b.ready = false; b.held = b.lead }
+}

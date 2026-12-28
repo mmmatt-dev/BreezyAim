@@ -1,0 +1,204 @@
+/// Uncapped play: draw as fast as we can, but give the desktop only one frame a refresh, just before it needs it.
+namespace screen.linux
+
+// Hyprland takes the newest frame right after a refresh and shows it at the next. However many we give it, the one on the
+// screen is a whole refresh old. But if nothing has changed since the last refresh, it takes a frame as soon as one comes.
+// So hold every frame back until just before a refresh, and give it the newest one that is finished. Drawing never stops,
+// so one always is, and the GPU keeps its clock up. `Beat` knows the refreshes and learns how much time to spare.
+//
+// This only works while ours is the only picture that changes. When another window has the desktop draw at a refresh, our
+// next frame has to wait for the one after, and the last is shown twice. If that goes on we give the desktop every frame
+// again for some time, and the more often it happens the longer.
+//
+// The desktop says when it takes a frame. If it has not just before the refresh, it gets another, and more until it does take
+// one, so that one is about as fresh as if we had never held any. Then we get back in step. When the desktop was only held up
+// for a moment, that is all.
+
+/// The first rest after something went wrong, in nanoseconds, and the longest. Each is four times the last.
+const REST: u64 = 250000000
+const RESTS: u64 = 16000000000
+/// The rest gets half as long again for every so long without trouble.
+const CALM: u64 = 4000000000
+/// This many reports say how old frames are when we give the desktop all of them.
+const HEARD: u64 = 4
+/// How long it takes to forget a frame that was shown twice, when the desktop was held up and when another window was to
+/// blame, which soon happens again.
+const HITCH: u64 = 1000000000
+const OTHER: u64 = 4000000000
+/// With more than this to forget, holding does more harm than good.
+const ENOUGH: u64 = 4500000000
+
+/// How many steps a refresh is cut into for the time that the desktop takes to take a frame.
+const FINE: u64 = 64
+/// The most to allow for that. Holding frames would hardly help with more.
+const PATIENT: u64 = 48
+/// Showing a frame twice is as bad as this many frames that are each a refresh older.
+const TWICE: f64 = 1024.0
+
+/// How long the desktop took to take our frames: how many took each number of steps, fading. It is quick nearly always, but
+/// has something else to do now and then, and NVIDIA's driver holds it up for 2 ms every few hundred frames that it copies.
+///
+/// At first it is slow for reasons that soon pass, such as a window that goes to full screen. So we count from the start again
+/// once it has `settled`.
+struct Pickup { took: [f64; 49] = [0.0; 49], refresh: u64 = 0, allow: u64 = 0, since: u64 = 0, settled: bool = false }
+
+/// A frame was taken at `now`, which took this long.
+fn Pickup.count(mut p: Pickup, took: u64, refresh: u64, now: u64) {
+    // Another monitor.
+    if refresh > p.refresh + p.refresh / 50 || refresh < p.refresh - p.refresh / 50 { p = Pickup { refresh: refresh, since: now } }
+    if !p.settled && now > p.since + HITCH { p = Pickup { refresh: refresh, settled: true } }
+    let step = took / (refresh / FINE) + 1
+    if step > PATIENT { return }
+    for i in 0..PATIENT + 1 { p.took[i] -= p.took[i] / MEMORY }
+    p.took[step] += 1.0
+    // Allowing for the slowest makes every frame older, and not doing so repeats some.
+    let all = 0.0
+    for n in p.took { all += n }
+    let best: u64 = PATIENT
+    let lowest = 1.0e9
+    let over = 0.0
+    let i = PATIENT
+    while i > 0 {
+        let cost = i.to_f64() / FINE.to_f64() + TWICE * over / all
+        if cost <= lowest { best = i; lowest = cost }
+        over += p.took[i]
+        i -= 1
+    }
+    p.allow = refresh / FINE * best
+}
+
+/// What to do with the newest finished frame: keep it, give it to the desktop, or give it and ask when it is shown.
+@derive(Copy, Eq) pub enum Next { Keep, Give, Ask }
+
+pub struct Hold {
+    /// One frame a refresh, since `since`.
+    on: bool = false, since: u64 = 0
+    /// The refresh the next frame is for, or the last one if it was `given` already, and when to give another if the desktop
+    /// has not taken that by then.
+    target: u64 = 0, given: bool = false, more: u64 = 0
+    /// When the desktop took the last one we gave it, or 0, whether a frame had been `seen` at that refresh, and whether
+    /// it was before this one was taken.
+    taken: u64 = 0, seen: bool = false, behind: bool = false
+    /// The desktop had drawn another window at that refresh, and until when we remember the frames it showed twice.
+    busy: bool = false, trouble: u64 = 0
+    /// When to look whether holding frames would help, and how long to leave it after the next trouble.
+    again: u64 = 0, rest: u64 = REST
+    /// Since when we have looked, how many reports came and how old the freshest frame in them was.
+    asked: u64 = 0, heard: u64 = 0, age: u64 = 0
+    /// The refresh after which to start.
+    start: u64 = 0
+    /// When the last frame was shown that we asked about.
+    shown: u64 = 0
+    /// A frame that was taken after its refresh: how long that took and when it was, until we know why.
+    slow: u64 = 0, slow_at: u64 = 0
+    pickup: Pickup = Pickup {}
+}
+
+/// The first refresh at `at` or later.
+fn Beat.after(b: Beat, at: u64) -> u64 { b.shown + (at.saturating_sub(b.shown) + b.refresh - 1) / b.refresh * b.refresh }
+
+/// Give the desktop every frame from now on, and try again after a while.
+fn Hold.stop(mut h: Hold, now: u64) {
+    let calm = if h.on { std.num.min(now.saturating_sub(h.since) / CALM, 32) } else { 0 }
+    let rest = std.num.max(h.rest >> calm, REST)
+    h = Hold { again: now + rest, rest: std.num.min(rest * 4, RESTS), slow: h.slow, slow_at: h.slow_at, pickup: h.pickup }
+}
+
+/// The desktop took a frame at `now` that it got at `given`, the `last` one or the one before. It first says what a refresh
+/// showed and then draws again.
+fn Hold.took(mut h: Hold, b: Beat, given: u64, now: u64, last: bool) {
+    if b.refresh == 0 { return }
+    // If it was busy with another window, it takes all the frames that had to wait right after the refresh. But if it had
+    // started on the first one and was held up, it only sees the next later.
+    if last {
+        let at_once = now < h.target + b.refresh / 8 && (h.slow == 0 || now < h.slow_at + b.refresh / FINE)
+        if h.on && h.taken == 0 && now > h.target && !h.seen { h.busy = at_once }
+        if h.slow != 0 && !at_once { h.pickup.count(h.slow, b.refresh, now) }
+        h.slow = 0
+    }
+    if !h.on { return }
+    if last && h.taken == 0 { h.taken = now; h.behind = h.seen }
+    if now <= h.target { if !h.seen { h.pickup.count(now - given, b.refresh, now) } } else if !last && h.slow == 0 { h.slow = now - given; h.slow_at = now }
+}
+
+/// How long before a refresh to give the desktop a frame.
+fn Hold.lead(h: Hold, b: Beat) -> u64 { b.lead + h.pickup.allow }
+
+/// A frame that had looked for input at `read` was shown.
+fn Hold.saw(mut h: Hold, b: Beat, read: u64, shown: u64) {
+    if !h.on {
+        h.age = if h.heard == 0 { shown - read } else { std.num.min(h.age, shown - read) }
+        h.heard += 1
+        return
+    }
+    if shown + b.refresh / 2 > h.target { h.seen = true }
+    // The one before was still there at the last refresh.
+    if h.shown != 0 && shown > h.shown + b.refresh / 2 * 3 {
+        h.trouble = std.num.max(h.trouble, shown) + (if h.busy { OTHER } else { HITCH })
+        if h.trouble > shown + ENOUGH { h.stop(shown); return }
+    }
+    h.shown = shown
+}
+
+/// What to do with the newest finished frame at `now`.
+fn Hold.next(mut h: Hold, mut b: Beat, now: u64) -> Next {
+    if !h.on { return h.look(mut b, now) }
+    if !b.running || b.refresh == 0 || now > b.shown + LOST { h.stop(now); return .Give }
+    let lead = h.lead(b)
+    // How long the desktop takes is only counted while frames are held, so find that out afresh next time.
+    if lead >= b.refresh { h.stop(now); h.pickup = Pickup {}; return .Give }
+    if h.given {
+        if h.taken == 0 {
+            // It should have by a moment before the refresh. If it only takes one at the next, that has to be new too.
+            if now < h.more { return .Keep }
+            if now > h.target + 2 * b.refresh { h.stop(now); return .Give }
+            h.more += b.refresh / 4
+            return .Ask
+        }
+        // News of the refresh may still be on its way.
+        if h.taken > h.target && !h.seen && now < h.target + b.refresh / 4 { return .Keep }
+        // Taken at the refresh or later, so it shows at the next one. The desktop takes no other before then.
+        if h.behind || !h.seen && h.taken > h.target { h.target = b.after(std.num.max(h.taken, h.target + b.refresh / 2)) }
+        h.target += b.refresh
+        h.given = false
+    }
+    // The times reported wander a little, and we may have been held up.
+    h.target = b.after(std.num.max(h.target - b.refresh / 2, now))
+    // Frames come one after another, so a little early is better than one late.
+    if now + lead + b.refresh / STEPS / 4 < h.target { return .Keep }
+    h.given = true
+    h.more = h.target - b.refresh / 32
+    h.busy = false
+    h.taken = 0
+    h.seen = false
+    h.behind = false
+    .Ask
+}
+
+/// See how old frames are when the desktop gets them all, and start to hold them if that is most of a refresh.
+fn Hold.look(mut h: Hold, mut b: Beat, now: u64) -> Next {
+    if now < h.again { return .Give }
+    // The FPS meter may have asked about frames from long ago.
+    if h.asked == 0 { h.asked = now; h.heard = 0 }
+    if h.heard < HEARD || b.refresh == 0 {
+        if now > h.asked + LOST { h.stop(now); return .Give }
+        return .Ask
+    }
+    if h.age < b.refresh / 4 * 3 { h.stop(now); return .Give }
+    if h.start == 0 { h.start = b.after(now + b.refresh / 8) }
+    // The desktop takes this one at that refresh and shows it at the next. With nothing new by then it is ready for the
+    // refresh after.
+    if now + b.refresh / 32 < h.start { return .Ask }
+    // Start with plenty to spare, but not so much that it would make no difference.
+    if b.lead > b.refresh / 2 {
+        b.direct.at = std.num.min(b.direct.at, STEPS / 2)
+        b.copied.at = std.num.min(b.copied.at, STEPS / 2)
+        b.lead = b.refresh / 2
+    }
+    // Should another window be to blame for the first trouble, holding was a mistake.
+    h = Hold { on: true, since: now, trouble: now + HITCH, target: h.start + 2 * b.refresh, rest: h.rest, pickup: h.pickup }
+    .Keep
+}
+
+/// The refresh that the frame just given is for, or 0 while the desktop gets them all.
+fn Hold.due(h: Hold) -> u64 { if h.on { h.target } else { 0 } }

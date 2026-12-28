@@ -1,0 +1,253 @@
+/// Windows here are the quiet kind, and the events are made up and never posted, so nobody's work is disturbed.
+namespace screen.mac
+
+extern service Fake {
+    fn mouse(source: u64, kind: u32, move at: Point, button: u32) -> Id = "CGEventCreateMouseEvent"
+    fn set(e: Id, field: u32, value: f64) = "CGEventSetDoubleValueField"
+    @objc("eventWithCGEvent:") fn wrap(events: Id, e: Id) -> Id
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key(events: Id, kind: u64, move at: Point, modifiers: u64, seconds: f64, window: i64, context: Option<Id>, typed: Id, letters: Id, repeats: bool, code: u16) -> Id
+    @objc("pasteboardWithUniqueName") fn own_board(boards: Id) -> Id
+    @objc("releaseGlobally") fn drop_board(board: Id)
+    @objc("fileURLWithPath:") fn file_url(urls: Id, path: Id) -> Id
+    @objc("URLWithString:") fn url(urls: Id, address: Id) -> Id
+    @objc("fileReferenceURL") fn numbered(url: Id) -> Id
+    @objc("absoluteString") fn address(url: Id) -> Id
+    @objc("draggingEntered:") fn drag(window: Id, info: Id) -> u64
+    @objc("setContentSize:") fn resize(window: Id, move to: Size)
+    @objc("performClose:") fn click_close(window: Id, sender: Option<Id>)
+}
+
+fn quiet_window() -> Window needs { Kit, screen.C, std.Unsafe } fails { screen.Broken } { Window.open("Test", 640, 400, true)? }
+
+@target(os: "macos") test "mouse steps in a run are the raw ones, in order and with their time" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        while w.next().is_some() {}
+        w.aiming = true
+        // Moving, and dragging with a button held.
+        for step in [1.0f64, 2.0, 3.0] {
+            let e = Fake.mouse(0, if step == 2.0 { 6 } else { 5 }, Point { x: 10.0, y: 10.0 }, 0)
+            Fake.set(e, 4, 40.0)
+            Fake.set(e, RAW_X, 12.0 * step)
+            Fake.set(e, RAW_Y, -3.0)
+            w.handle(Fake.wrap(Kit.events(), e))
+            Kit.release(e)
+        }
+        let before: u64 = 0
+        for step in [1.0f32, 2.0, 3.0] {
+            let .Some(.Motion { dx, dy, at }) = w.next() else { assert false; return }
+            assert dx == 12.0 * step && dy == -3.0 && at >= before && at <= std.sys.Clock.now()
+            before = at
+        }
+        assert w.next().is_none()
+        // A time from another clock gives way to ours, and none goes backwards.
+        let now = std.sys.Clock.now()
+        assert w.when(0.5) >= now && w.when(now.to_f64()) >= now
+        w.aiming = false
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "keys have the names the game knows" {
+    assert symbol(53, "", false) == 0xff1b && symbol(49, " ", false) == 32 && symbol(76, "", false) == 0xff8d
+    assert symbol(123, "", false) == 0xff51 && symbol(123, "", true) == 0xff50 && symbol(124, "", true) == 0xff57
+    assert symbol(15, "R", false) == 'r' && symbol(18, "1", false) == '1'
+    // The key marked C on a Russian layout, F1, 9 on the keypad, and a key without a name.
+    assert symbol(8, "с", false) == 'c' && symbol(122, "", false) == 0xffbe && symbol(92, "9", false) == 0xffb9 && symbol(10, "§", false) == 0x1000000a
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        while w.next().is_some() {}
+        press(mut w, "c", COMMAND, 8)
+        press(mut w, "c", CONTROL, 8)
+        press(mut w, "7", 0, 26)
+        press(mut w, "A", SHIFT, 0)
+        let .Some(.Key { sym, text: letter, ctrl, .. }) = w.next() else { assert false; return }
+        assert sym == 'c' && letter == 0 && ctrl
+        let .Some(.Key { ctrl: also, .. }) = w.next() else { assert false; return }
+        assert also
+        let .Some(.Key { sym: seven, text: typed, ctrl: none, .. }) = w.next() else { assert false; return }
+        assert seven == '7' && typed == '7' && !none
+        let .Some(.Key { sym: a, text: upper, shift, .. }) = w.next() else { assert false; return }
+        assert a == 'a' && upper == 'A' && shift
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "a key coming up is the one that went down, and modifiers are keys too" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        while w.next().is_some() {}
+        // Shift was pressed in between, so it comes up as another letter.
+        press(mut w, ";", 0, 41)
+        w.handle(made_up(KEY_UP, ":", SHIFT, 41))
+        // One that went down in another window.
+        w.handle(made_up(KEY_UP, "a", 0, 0))
+        // Both Shift keys down, then the left one up. The last went down elsewhere.
+        for step in [(SHIFT | 2, 56u16), (SHIFT | 6, 60), (SHIFT | 4, 56)] { w.type_modifier(made_up(MODIFIER, "", step.0, step.1), true) }
+        w.type_modifier(made_up(MODIFIER, "", 0x20, 58), false)
+        w.type_modifier(made_up(MODIFIER, "", 0, 57), true)
+        let seen: Vec<(u32, bool)> = []
+        while w.next() is .Some(e) {
+            if e is .Key { sym, .. } { seen.push((sym, true)) }
+            if e is .KeyUp { sym, .. } { seen.push((sym, false)) }
+        }
+        assert seen == [(';', true), (';', false), (0xffe1, true), (0xffe2, true), (0xffe1, false), (0xffe5, true), (0xffe5, false)]
+        assert w.down == [(60, 0xffe2)]
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "monitors have names, and a quiet window never fills one" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let names = w.monitors()
+        assert !names.is_empty() && !names[0].is_empty()
+        w.fill(true, 1)
+        assert !w.is_full() && w.wish.is_none() && !w.turning
+        // No such monitor leaves it where it is.
+        w.monitor = 99
+        assert w.goal().is_none()
+        // A window waits for nothing, whatever is set.
+        w.wait_for_screen(true)
+        assert w.refresh == 0 && !Kit.is_synced(w.layer)
+        // Asked for in the middle of the animation: nothing yet. At the end it is already so.
+        w.turning = true
+        w.wish = .Some(false)
+        w.turn()
+        assert w.wish == .Some(false)
+        w.heard.write(Heard { flags: TURNED })
+        w.notice()
+        assert w.wish.is_none() && !w.turning
+        Window.close(move w)
+    }
+}
+
+fn press(mut w: Window, letter: str, modifiers: u64, code: u16) needs { Kit, Fake, std.sys.Clock } { w.type_key(made_up(KEY_DOWN, letter, modifiers, code)) }
+
+fn made_up(kind: u64, letter: str, modifiers: u64, code: u16) -> Id needs { Kit, Fake } {
+    Fake.key(Kit.events(), kind, Point { x: 0.0, y: 0.0 }, modifiers, 0.0, 0, .None, text(letter), text(letter), false, code)
+}
+
+@target(os: "macos") test "a window follows its size, says when it is closed, and measures from the top left" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        assert w.w.to_f64() == 640.0 * w.scale && w.h.to_f64() == 400.0 * w.scale && w.next() is .Some(.Redraw)
+        let at = w.place(Point { x: 100.0, y: 390.0 })
+        assert at.x == 100.0 * w.scale && at.y == 10.0 * w.scale
+        assert w.inside(at) && !w.inside(w.place(Point { x: 100.0, y: 401.0 }))
+        Fake.resize(w.window, Size { w: 800.0, h: 500.0 })
+        w.pump(0)
+        assert w.w.to_f64() == 800.0 * w.scale && w.h.to_f64() == 500.0 * w.scale
+        let resized = false
+        while w.next() is .Some(e) { if e is .Redraw { resized = true } }
+        assert resized
+        // Closing is only a request: the game saves first.
+        Fake.click_close(w.window, .None)
+        w.pump(0)
+        assert w.next() is .Some(.Close)
+        // The window passes drags on to our delegate, which offers to copy.
+        assert Fake.drag(w.window, w.window) == 1
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "copying, pasting and dropped files" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Host } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        // Not the clipboard someone is using.
+        w.board = Fake.own_board(Kit.boards())
+        assert w.paste() == ""
+        w.offer("0.03, 0.05")
+        assert w.paste() == "0.03, 0.05"
+        // Finder gives a file's number instead of its name.
+        let path = "${std.sys.temp_dir()}/aim my tile.png"
+        std.sys.Fs.write_atomic(path, "x")?
+        defer { let _ = (try std.sys.Fs.remove(path)).ok() }
+        let numbered = Fake.address(Fake.numbered(Fake.file_url(Kit.urls(), text(path))))
+        assert words(.Some(numbered)).contains("/.file/id=")
+        let _ = Kit.clear(w.board)
+        let _ = Kit.put(w.board, numbered, text("public.file-url"))
+        assert path_on(w.board).ends_with("/aim my tile.png")
+        Fake.drop_board(w.board)
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "a link ends the wait for an event" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Host } {
+        let w = quiet_window()?
+        let pool = Kit.push()
+        // What came with the window.
+        w.pump(200)
+        while w.next().is_some() {}
+        let _ = heard_link(w.delegate, 0, w.app, Kit.array_of(Kit.arrays(), Fake.url(Kit.urls(), text("breezyaim://replay/x"))))
+        let began = std.sys.Clock.now()
+        w.pump(20000)
+        assert std.sys.Clock.now() - began < 10000000000
+        assert w.link == "breezyaim://replay/x"
+        assert w.next() is .Some(.Redraw)
+        Kit.pop(pool)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "the pointer goes to the middle of the window on any screen" {
+    // On the main screen, 900 high, and on one to its left.
+    assert middle(Box { x: 100.0, y: 200.0, w: 640.0, h: 400.0 }, 900.0).x == 420.0
+    assert middle(Box { x: 100.0, y: 200.0, w: 640.0, h: 400.0 }, 900.0).y == 500.0
+    assert middle(Box { x: -1000.0, y: 1000.0, w: 100.0, h: 100.0 }, 900.0).y == -150.0
+}
+
+@target(os: "macos") test "an image waits through a pause, and goes back when the size changes" {
+    provide { Kit, Metal, Fake, screen.C, std.Unsafe, std.sys.Clock.Live } {
+        let w = quiet_window()?
+        let s = Screen.open(w, 1, 1, [255, 255, 255, 255])?
+        let shown: u64 = 0
+        // A new layer waits for the display, and a window should not.
+        assert !Kit.is_synced(w.layer)
+        for round in 0..12u64 {
+            // As going in and out of full screen does.
+            if round % 3 == 2 { w.sync(round % 6 == 2) }
+            // Asking again while one is held must not take another: there are only three.
+            for _ in 0..5u64 { let _ = s.begin(w.w, w.h, w.refresh, 1000) }
+            assert s.held()
+            if round % 4 == 3 {
+                Fake.resize(w.window, Size { w: 640.0 + round.to_f64(), h: 400.0 })
+                w.pump(0)
+                let _ = s.begin(w.w, w.h, w.refresh, 1000)
+                if !s.held() { let _ = s.begin(w.w, w.h, w.refresh, 1000) }
+            }
+            assert s.held() && s.w == w.w
+            s.present([], 0, .None)?
+            assert !s.held()
+            shown += 1
+        }
+        assert shown == 12
+        Screen.close(move s)
+        Window.close(move w)
+    }
+}
+
+@target(os: "macos") test "in full screen a frame is drawn just before each refresh" {
+    let ms: u64 = 1000000
+    // Refreshes at 100, 110, 120 ms and so on. A frame drawn at 106 is for 110, and the next one for 120.
+    assert next_draw(100 * ms, 106 * ms, 10 * ms) == 120 * ms - LEAD
+    // Woken a little late or early, or after not hearing of a refresh for a while, it keeps in step.
+    assert next_draw(100 * ms, 106 * ms + ms, 10 * ms) == 120 * ms - LEAD && next_draw(100 * ms, 105 * ms, 10 * ms) == 120 * ms - LEAD
+    assert next_draw(100 * ms, 206 * ms, 10 * ms) == 220 * ms - LEAD
+    // Too late for 110, so that frame is for 120.
+    assert next_draw(100 * ms, 109 * ms + ms / 2, 10 * ms) == 130 * ms - LEAD
+    // Nothing shown yet.
+    assert next_draw(0, 500 * ms, 10 * ms) > 500 * ms
+}

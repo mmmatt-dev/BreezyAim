@@ -1,0 +1,347 @@
+/// Enhanced VSync against pretend compositors.
+namespace screen.linux
+
+/// News of a frame that was shown, the refresh it was for and when it was drawn.
+@derive(Copy) struct News { shown: u64, due: u64, drawn: u64 }
+
+/// Pass on the news that has come by `now`.
+fn hear(mut b: Beat, mut news: Vec<News>, refresh: u64, now: u64) {
+    while !news.is_empty() && news[0].shown <= now { b.saw(news[0].shown, refresh, news[0].due, news[0].drawn, false); let _ = try news.remove(0) }
+}
+
+/// A GPU that takes `work` to draw a frame, `more` than that for every `often`th, and `slower` more from frame `since` on.
+@derive(Copy) struct Drawing { work: u64, often: u64 = 0, more: u64 = 0, since: u64 = 0, slower: u64 = 0 }
+
+fn Drawing.takes(g: Drawing, i: u64) -> u64 {
+    g.work + (if g.often != 0 && i % g.often == g.often - 1 { g.more } else { 0 }) + (if i >= g.since { g.slower } else { 0 })
+}
+
+/// Play `frames` frames. An `eager` compositor draws a frame that arrives while nothing waits, as Hyprland does. Any other
+/// takes what it has at `deadline` before each refresh. Returns the refreshes without a new frame, and the usual and
+/// highest age, all from the last half.
+fn rehearse(refresh: u64, deadline: u64, eager: bool, frames: u64, gpu: Drawing) -> (u64, u64, u64) {
+    let b = Beat {}
+    let start: u64 = 1000000000
+    let now = start
+    let due: u64 = 0
+    // Which refresh the last frame was shown at, and frames whose news is still to come.
+    let last: u64 = 0
+    let news: Vec<News> = []
+    let missed: u64 = 0
+    let ages: Vec<u64> = []
+    for i in 0..frames {
+        hear(mut b, mut news, refresh, now)
+        if b.next(now) is .Some(at) {
+            now = std.num.max(now, at)
+            hear(mut b, mut news, refresh, now)
+            if b.behind(now, due) is .Some(later) { now = std.num.max(now, later); hear(mut b, mut news, refresh, now) }
+        }
+        due = b.target
+        let read = now
+        now += gpu.takes(i)
+        b.drew(now - read)
+        // The first refresh this frame can make.
+        let n = (now - start + deadline) / refresh + 1
+        // The next refresh already has a picture, so this waits for the one after, or replaces what waits there.
+        if eager && last > (now - start) / refresh { n = (now - start) / refresh + 2 }
+        if n > last {
+            if last != 0 && i > frames / 2 { missed += n - last - 1; ages.push(start + n * refresh - read) }
+            news.push(News { shown: start + n * refresh, due: due, drawn: now })
+            last = n
+        }
+    }
+    ages.sort()
+    (missed, ages[ages.len() / 2], ages[ages.len() - 1])
+}
+
+test "frames settle just ahead of each refresh, from 60 to 500 Hz" {
+    for refresh in [2000000u64, 2777778, 4170838, 6944444, 16666667] {
+        // However late it takes frames, we end up within a few steps of that, and most tries at drawing later cost nothing.
+        for part in [1u64, 4, 8] {
+            for eager in [true, false] {
+                let deadline = refresh * part / 16
+                let (missed, usual, _) = rehearse(refresh, deadline, eager, 4000, Drawing { work: 300000 })
+                assert missed <= 12
+                assert usual <= deadline + 300000 + refresh / STEPS * 4
+            }
+        }
+        // One that takes them a whole refresh ahead still gets a frame almost every refresh. Each try at drawing
+        // later can cost a few.
+        let (missed, usual, _) = rehearse(refresh, refresh, false, 4000, Drawing { work: 300000 })
+        assert missed <= 8
+        assert usual <= refresh * 2
+    }
+}
+
+test "a stall costs a frame or two and then the timing recovers" {
+    let (missed, usual, _) = rehearse(4170838, 1000000, true, 4000, Drawing { work: 300000, often: 97, more: 3000000 })
+    // 20 stalls in the half that counts.
+    assert missed <= 45
+    assert usual <= 4170838 * 5 / 4
+}
+
+/// News of a frame that took no time to draw.
+fn Beat.told(mut b: Beat, shown: u64, refresh: u64, due: u64, direct: bool) { b.saw(shown, refresh, due, due.saturating_sub(b.lead), direct) }
+
+/// A beat that has settled at 250 Hz, and when the last frame was shown.
+fn settled(direct: bool) -> (Beat, u64) {
+    let b = Beat {}
+    let shown: u64 = 1000000000
+    b.told(shown, 4000000, 0, direct)
+    for _ in 0..400 {
+        let _ = b.next(shown + 100000)
+        shown = b.target
+        b.told(shown, 4000000, shown, direct)
+    }
+    (b, shown)
+}
+
+test "frames are drawn at once when the screen goes quiet or has no steady rate" {
+    let b = Beat {}
+    assert b.next(5).is_none()
+    b.told(1000000000, 4000000, 0, false)
+    let .Some(at) = b.next(1000100000) else { assert false; return }
+    assert at >= 1000100000 && at < 1000100000 + 4 * 4000000
+    assert b.next(at + 1) == .Some(at + 4000000)
+    assert b.next(1000000000 + LOST + 1).is_none()
+    b.told(3000000000, 0, 0, false)
+    assert b.next(3000000001).is_none()
+}
+
+test "the lead it found is kept over a pause" {
+    let (b, shown) = settled(true)
+    let lead = b.lead
+    assert lead < 4000000 / 2 && b.next(shown + LOST + 1).is_none()
+    let later = shown + 10 * LOST
+    b.told(later, 4000000, 0, true)
+    assert b.next(later + 100000) == .Some(later + 4000000 - lead)
+}
+
+test "frames with and without the compositor's copy each keep their own lead" {
+    let (b, shown) = settled(true)
+    let direct = b.lead
+    // With the copy they are late until the lead goes up.
+    for _ in 0..40 {
+        let _ = b.next(shown + 100000)
+        let due = b.target
+        shown = if b.lead < 1500000 { due + 4000000 } else { due }
+        b.told(shown, 4000000, due, false)
+    }
+    assert b.lead >= 1500000
+    let _ = b.next(shown + 100000)
+    shown = b.target
+    b.told(shown, 4000000, shown, true)
+    assert b.lead == direct
+}
+
+test "one late frame leaves out one refresh, and no more" {
+    let (b, shown) = settled(true)
+    let lead = b.lead
+    let _ = b.next(shown + 100000)
+    let late = b.target
+    // It should be on the screen by the next turn. No news means it waits.
+    let turn = b.next(late + 100000) ?? 0
+    assert b.behind(turn, late) == .Some(turn + 4000000)
+    assert b.behind(turn, late).is_none()
+    b.told(late + 4000000, 4000000, late, true)
+    let _ = b.next(turn + 4100000)
+    assert b.target == late + 12000000
+    // One is not enough to go back far.
+    assert b.lead <= lead + 4000000 / 4
+}
+
+test "frames that need a longer lead get one, not half the frames" {
+    for eager in [true, false] {
+        // Drawing takes 0.3 ms, so 3 ms is just too late.
+        let (missed, usual, _) = rehearse(4170838, 2900000, eager, 4000, Drawing { work: 300000 })
+        assert missed <= 12
+        assert usual <= 4170838 * 2
+    }
+}
+
+test "frames that are slow to draw now and then get time for that, and the compositor no more" {
+    for refresh in [2777778u64, 4170838, 16666667] {
+        // Every tenth takes most of a refresh, as when another program has the GPU. That is too often to show them late.
+        let more = refresh * 6 / 10
+        let (missed, usual, _) = rehearse(refresh, 60000, true, 4000, Drawing { work: 300000, often: 10, more: more })
+        assert missed <= 4
+        assert usual <= 300000 + more + refresh / STEPS * 2
+        // Every 500th is not worth drawing all the others earlier for.
+        let (some, least, _) = rehearse(refresh, 60000, true, 4000, Drawing { work: 300000, often: 500, more: more })
+        assert some <= 12
+        assert least <= 300000 + refresh / STEPS * 2
+    }
+}
+
+test "drawing that is slow from the start does not leave every frame a refresh early" {
+    for refresh in [2777778u64, 4170838, 16666667] {
+        for part in [1u64, 4] {
+            for often in [5u64, 15] {
+                let more = refresh * 4 / 10
+                let deadline = refresh * part / 16
+                let (missed, usual, _) = rehearse(refresh, deadline, true, 8000, Drawing { work: 300000, often: often, more: more })
+                assert missed <= 12
+                assert usual <= 300000 + more + deadline + refresh / STEPS * 2
+            }
+        }
+    }
+}
+
+test "a compositor that takes frames a refresh ahead gets them in time, however long they take to draw" {
+    for work in [100000u64, 1050000, 2500000] {
+        let (missed, _, _) = rehearse(4170838, 4170838, false, 4000, Drawing { work: work, often: 10, more: 300000 })
+        assert missed <= 10
+    }
+}
+
+test "a new run settles within half a second" {
+    let (_, _, highest) = rehearse(4170838, 60000, true, 240, Drawing { work: 300000 })
+    assert highest <= 300000 + 4170838 / STEPS * 2
+}
+
+test "the time allowed for drawing leaves out what costs more than it saves" {
+    let b = Beat { refresh: 4000000 }
+    assert b.allow() == 0
+    for _ in 0..DRAWN { b.drew(1000000) }
+    assert b.allow() == 1000000
+    // Waiting for one in 256 would make every frame half a refresh older.
+    b.drew(3000000)
+    assert b.allow() == 1000000
+    // Three are too many to show late.
+    b.drew(3000000)
+    b.drew(3000000)
+    assert b.allow() == 3000000
+    // They are forgotten in time.
+    for _ in 0..DRAWN { b.drew(1000000) }
+    assert b.allow() == 1000000
+}
+
+test "a GPU that slows down gets more time at once, and one slow frame does not" {
+    let b = Beat {}
+    for _ in 0..10 { b.drew(200000) }
+    b.drew(3000000)
+    assert b.work < 210000
+    for _ in 0..3 { b.drew(200000) }
+    b.drew(1700000)
+    b.drew(1700000)
+    assert b.work == 1700000
+    for _ in 0..1000 { b.drew(200000) }
+    assert b.work < 210000
+}
+
+test "late frames that no lead would help do not make it longer" {
+    let (b, shown) = settled(true)
+    // Now and then another window makes a few late whatever we do, and any lead under 1.5 ms is always late.
+    let leads: Vec<u64> = []
+    for i in 0..20000u64 {
+        let _ = b.next(shown + 100000)
+        let due = b.target
+        shown = if b.lead < 1500000 || i % 300 == 299 || (i % 1500 < 100 && i % 12 == 0) { due + 4000000 } else { due }
+        b.told(shown, 4000000, due, true)
+        if i >= 10000 { leads.push(b.lead) }
+    }
+    leads.sort()
+    assert leads[leads.len() / 2] >= 1500000 && leads[leads.len() / 2] <= 3000000
+}
+
+test "waking a little late does not hide that the time to spare is too short" {
+    let (b, shown) = settled(true)
+    assert b.lead == 4000000 / STEPS
+    // The compositor starts to need 0.4 ms, a little more than one step.
+    let late: u64 = 0
+    for _ in 0..200 {
+        let _ = b.next(shown + 100000)
+        let due = b.target
+        let drawn = due - b.lead + 50000
+        shown = if due - drawn < 400000 { due + 4000000 } else { due }
+        if shown != due { late += 1 }
+        b.saw(shown, 4000000, due, drawn, true)
+    }
+    assert late <= 3
+}
+
+test "a GPU that suddenly slows down holds up a few frames, not dozens" {
+    for refresh in [2777778u64, 4170838, 6944444, 16666667] {
+        for part in [1u64, 3] {
+            // The last half starts ten frames after.
+            let gpu = Drawing { work: 160000, since: 1000, slower: refresh / 4 }
+            let (_, _, highest) = rehearse(refresh, refresh * part / 16, true, 2020, gpu)
+            assert highest < refresh
+        }
+    }
+}
+
+test "old news and a new monitor do not upset the schedule" {
+    let (b, shown) = settled(true)
+    let before = b
+    b.told(shown - 4000000, 4000000, shown - 4000000, true)
+    b.told(shown, 4000000, shown, true)
+    assert b.shown == before.shown && b.lead == before.lead
+    // A 60 Hz monitor starts again with a safe lead.
+    b.told(shown + 9000000, 16666667, shown + 4000000, true)
+    assert b.lead == 16666667 / STEPS * SAFE
+    let _ = b.next(shown + 9100000)
+    assert (b.target - shown - 9000000) % 16666667 == 0
+}
+
+test "a compositor that is slow to tell does not keep costing frames" {
+    let (b, shown) = settled(true)
+    let skips: u64 = 0
+    let _ = b.next(shown + 100000)
+    for _ in 0..50 {
+        let due = b.target
+        let turn = b.next(due + 100000) ?? 0
+        if b.behind(turn, due).is_some() { skips += 1 }
+        b.told(due, 4000000, due, true)
+    }
+    assert skips == 3
+}
+
+test "a GPU that needs most of a refresh or more is never held back" {
+    let refresh: u64 = 4000000
+    for part in [80u64, 95, 99, 101, 110, 150, 250] {
+        for eager in [true, false] {
+            let work = refresh * part / 100
+            let frames: u64 = 4000
+            let (missed, _, _) = rehearse(refresh, 0, eager, frames, Drawing { work: work })
+            // How many refreshes that half would miss without waiting at all.
+            let least = (frames / 2 * std.num.max(refresh, work) / refresh).saturating_sub(frames / 2)
+            assert missed <= least + frames / 100
+        }
+    }
+}
+
+test "reports that make no sense are refused" {
+    let now: u64 = 50 * SECOND
+    assert moment(0, 50, 5, now, now) == .Some(now + 5)
+    assert moment(0, 49, 0, now, now).is_none()
+    assert moment(0, 50, 1000000000, now, now).is_none() && moment(0, 53, 0, now, now).is_none()
+    assert moment(4294967295, 4294967295, 4294967295, now, now).is_none()
+    for refresh in [0u64, 1, 10, 499999, 100000001, 4294967295] {
+        let (b, shown) = settled(true)
+        let _ = b.next(shown + 100000)
+        b.told(b.target, refresh, b.target, true)
+        assert b.next(shown + 4100000).is_none()
+        b.told(shown + 8000000, 4000000, 0, true)
+        assert b.next(shown + 8100000).is_some()
+    }
+}
+
+test "plain VSync takes over while reports are missing or useless, and hands back" {
+    let t = Trust {}
+    for _ in 0..7 { t.hear(false) }
+    t.hear(true)
+    assert !t.blind
+    for _ in 0..8 { t.hear(false) }
+    assert t.blind
+    // Longer each time, so a desktop that comes and goes does not make it flicker.
+    let waits: Vec<u64> = []
+    for _ in 0..3 {
+        let n: u64 = 0
+        while t.blind { t.hear(true); n += 1 }
+        waits.push(n)
+        t.lose()
+        t.lose()
+    }
+    assert waits == [64, 128, 256]
+}

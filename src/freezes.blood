@@ -1,0 +1,124 @@
+/// A log of the times the picture stood still during play, and what the computer was doing. FPS and p99 say nothing about
+/// one long wait.
+namespace aim
+
+/// Longer than any frame should take. The slowest FPS limit waits for 33 ms, and a mode change for a few refreshes.
+const FREEZE: u64 = 100 * MS
+/// How many the log keeps.
+const FREEZES: u64 = 200
+
+@derive(std.Json, Eq)
+struct Freeze {
+    /// When the picture moved again, in UTC, and how far into the run that was.
+    ended: str, scenario: str, run_ms: u64
+    /// From one frame we could draw to the next. `game_stuck_ms` is the longest that the game itself stood still meanwhile. When
+    /// that is much less, the game was running and the desktop took no frames.
+    frozen_ms: u64, game_stuck_ms: u64
+    /// Since the last look, up to half a second before the freeze: how long the game's main thread ran, and how long it was ready
+    /// to run but another program had the CPU. Only on Linux.
+    @std.Json(omit_empty) ran_ms: Option<u64> = .None
+    @std.Json(omit_empty) waited_for_cpu_ms: Option<u64> = .None
+    /// Share of the last 10 seconds in which something on the PC had to wait for each. Only on Linux.
+    @std.Json(omit_empty) cpu_pressure_pct: Option<f64> = .None
+    @std.Json(omit_empty) memory_pressure_pct: Option<f64> = .None
+    @std.Json(omit_empty) disk_pressure_pct: Option<f64> = .None
+    fullscreen: bool, tearing: bool, enhanced_vsync: bool, fps_limit: u32
+}
+
+/// `last` is when a frame was last drawn, or 0 before the first since the clocks started. `looked` is when the game last looked
+/// for input, and `stuck` the longest between two looks since that frame. `since` is which half second `used` is from.
+struct Watch { last: u64 = 0, looked: u64 = 0, stuck: u64 = 0, since: u64 = 0, used: Option<(u64, u64)> = .None, scenario: str = "", found: Vec<Freeze> = []
+    /// The last freeze, in case it is not over: when it began and ended, and what `used` was before it.
+    began: u64 = 0, ended: u64 = 0, before: Option<(u64, u64)> = .None }
+
+/// Nanoseconds the main thread has run, and has waited for a CPU.
+fn cpu_so_far() -> Option<(u64, u64)> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let text = (try std.sys.Fs.read("/proc/self/schedstat")).ok() ?? { return .None }
+    let words = std.text.split_whitespace(std.text.from_utf8_lossy(text))
+    if words.len() < 2 { return .None }
+    .Some((std.num.parse_u64(words[0]) ?? 0, std.num.parse_u64(words[1]) ?? 0))
+}
+
+/// From the kernel's "some avg10=1.23 avg60=...". Some kernels leave it out.
+fn pressure(of: str) -> Option<f64> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let text = (try std.sys.Fs.read("/proc/pressure/$of")).ok() ?? { return .None }
+    for word in std.text.split_whitespace(std.text.from_utf8_lossy(text)) {
+        if word.starts_with("avg10=") { return (try std.num.parse_f64(word["avg10=".len()..])).ok() }
+    }
+    .None
+}
+
+/// Start over, as after a pause. What was found stays until it is saved.
+fn Watch.restart(mut w: Watch) { w.last = 0; w.looked = 0; w.stuck = 0; w.since = 0; w.used = .None; w.began = 0; w.ended = 0; w.before = .None }
+
+/// The game looked for input at `at`.
+fn Watch.look(mut w: Watch, at: u64) {
+    if w.looked != 0 { w.stuck = std.num.max(w.stuck, at.saturating_sub(w.looked)) }
+    w.looked = at
+}
+
+/// Note a freeze if it has been too long since the last frame. The game stops waiting for a desktop that hangs and gives it
+/// another frame, which nobody sees. So one that begins within `FREEZE` of the end of another is the same one.
+fn Game.notice(mut g: Game, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if g.watch.last == 0 || at < g.watch.last + FREEZE || g.mode != MODE_PLAY && g.mode != MODE_SESSION { return }
+    g.watch.look(at)
+    let stuck = g.watch.stuck / MS
+    if g.watch.ended != 0 && g.watch.last < g.watch.ended + FREEZE && (try g.watch.found.pop()).ok() is .Some(f) { stuck = std.num.max(stuck, f.game_stuck_ms) } else {
+        g.watch.began = g.watch.last
+        g.watch.before = g.watch.used
+    }
+    g.watch.ended = at
+    let ran: Option<u64> = .None
+    let waited: Option<u64> = .None
+    if g.watch.before is .Some(before) && cpu_so_far() is .Some(now) {
+        ran = .Some(now.0.saturating_sub(before.0) / MS)
+        waited = .Some(now.1.saturating_sub(before.1) / MS)
+    }
+    g.watch.found.push(Freeze {
+        ended: std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ"), scenario: g.watch.scenario.clone(), run_ms: g.time() / MS
+        frozen_ms: (at - g.watch.began) / MS, game_stuck_ms: stuck, ran_ms: ran, waited_for_cpu_ms: waited
+        cpu_pressure_pct: pressure("cpu"), memory_pressure_pct: pressure("memory"), disk_pressure_pct: pressure("io")
+        fullscreen: g.look.choices[DISPLAY_MODE] == 1, tearing: g.look.tears(), enhanced_vsync: g.look.choices[ENHANCED_VSYNC] == 1, fps_limit: g.look.numbers[FPS_LIMIT]
+    })
+}
+
+/// A frame was drawn. Twice a second, see how much CPU time the game has had, to compare with after a freeze.
+fn Game.drew(mut g: Game) needs { std.sys.Fs, std.sys.Clock } {
+    let at = g.pace.last
+    g.notice(at)
+    g.watch.last = at
+    g.watch.stuck = 0
+    if g.watch.since != g.pace.since { g.watch.since = g.pace.since; g.watch.used = cpu_so_far() }
+}
+
+/// Play stops here. Save what was found now that nothing moves. A log that cannot be written is no reason to lose the run.
+fn Game.end_watch(mut g: Game) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    g.notice(std.sys.Clock.now())
+    g.watch.restart()
+    if g.watch.found.is_empty() { return }
+    let _ = (try save_freezes(home_folder(), g.watch.found)).ok()
+    g.watch.found.clear()
+}
+
+fn freezes_path(home: str) -> str { "$home/freezes.jsonl" }
+
+/// Oldest first. Lines that cannot be read are left out.
+fn read_freezes(home: str) -> Vec<Freeze> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Freeze> = []
+    if !std.sys.Fs.exists(freezes_path(home))? { return out }
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read(freezes_path(home))?).lines() {
+        if (try std.json.decode<Freeze>(line)).ok() is .Some(f) { out.push(f) }
+    }
+    out
+}
+
+fn save_freezes(home: str, new: [Freeze]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = read_freezes(home)?
+    for f in new { all.push(f.clone()) }
+    let text = ""
+    for f in all.view_of()[all.len().saturating_sub(FREEZES)..] { text.push("${std.json.encode(f)}\n") }
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(freezes_path(home), text)?
+}

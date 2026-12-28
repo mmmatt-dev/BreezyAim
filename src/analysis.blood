@@ -1,0 +1,163 @@
+/// Bounded replay queries. Angles in degrees, times relative to the run.
+namespace aim
+
+@derive(Copy, std.Json)
+struct RawEvent { ns: u64, applied_ns: u64, dx: f32, dy: f32, button: u32, down: u32 }
+
+@derive(std.Json)
+struct WindowReply {
+    run: str, samples: Vec<Sample>,
+    @std.Json(omit_empty: true) events: Vec<RawValue> = []
+}
+
+/// Already encoded JSON.
+@derive(std.Json) @std.Json(transparent: true)
+struct RawValue { @std.Json(raw: true) text: str }
+
+fn query_window(s: Saved, start: u64, end: u64, step: u64, raw: bool) -> WindowReply fails { Problem } {
+    if start >= end || end - start > 10000 || step < 1 {
+        fail Problem { message: "Choose up to 10 seconds and a positive step" }
+    }
+    if (end - start - 1) / step >= 1000 { fail Problem { message: "Request at most 1000 samples" } }
+    let run = s.replay(start, end)?
+    if run.samples.is_empty() { fail Problem { message: "Window starts after the run" } }
+    let reply = WindowReply { run: s.meta.run.clone(), samples: [] }
+    for x in run.samples { if (x.ms - start) % step == 0 { reply.samples.push(x.clone()) } }
+    if raw {
+        if end - start > 100 { fail Problem { message: "Limit raw mouse input to 100 ms per query" } }
+        for e in s.events {
+            if e.timestamp < start * MS || e.timestamp >= end * MS { continue }
+            let text = if e.button >= AIM_SENS && e.button <= AIM_UNIT { std.json.encode(aim_change(e)) } else {
+                std.json.encode(RawEvent { ns: e.timestamp, applied_ns: e.apply, dx: e.dx, dy: e.dy, button: e.button, down: e.down })
+            }
+            reply.events.push(RawValue { text: text })
+        }
+    }
+    reply
+}
+
+@derive(Copy, std.Json)
+struct Moment { start_ms: u64, end_ms: u64, duration_ms: u64, peak_ms: u64, peak_error_deg: f64 }
+
+/// The longest stretches off target.
+fn find_moments(s: Saved, limit: u64) -> Vec<Moment> fails { Problem } {
+    if limit < 1 || limit > 50 { fail Problem { message: "Use a limit from 1 to 50" } }
+    let samples = s.replay(0, 600000)?.samples
+    let gaps: Vec<Moment> = []
+    let open = false
+    for x in samples {
+        if x.error <= x.radius { open = false; continue }
+        if !open { gaps.push(Moment { start_ms: x.ms, end_ms: x.ms, duration_ms: 0, peak_ms: x.ms, peak_error_deg: x.error }) }
+        open = true
+        let last = gaps.len() - 1
+        gaps[last].end_ms = x.ms + 1
+        gaps[last].duration_ms = x.ms + 1 - gaps[last].start_ms
+        if x.error > gaps[last].peak_error_deg {
+            gaps[last].peak_error_deg = x.error
+            gaps[last].peak_ms = x.ms
+        }
+    }
+    gaps.sort_by { a, b => b.duration_ms.cmp(a.duration_ms).then(b.start_ms.cmp(a.start_ms)) }
+    gaps.truncate(limit)
+    for g in mut gaps { g.peak_error_deg = round_to(g.peak_error_deg, 4) }
+    gaps
+}
+
+@derive(Copy, std.Json)
+struct Change { @std.Json(omit_empty: true) points: Option<f64> = .None, score_pct: f64, on_target_pct: f64, mean_error_deg: f64 }
+
+@derive(std.Json)
+struct Comparison {
+    first: Verified, second: Verified, comparable: bool, same_seed: bool,
+    @std.Json(omit_empty: true) change: Option<Change> = .None
+}
+
+fn Saved.check(s: Saved) fails { Problem } { let _ = s.replay(0, 0)? }
+
+fn compare_runs(first: Saved, second: Saved) -> Comparison needs { std.tasks.Tasks } fails { Problem } {
+    all { first.check()?, second.check()? }
+    let a = first.verified()
+    let b = second.verified()
+    let comparable = a.row.variant == b.row.variant && a.row.kind == b.row.kind && a.row.kind != "aimbot" && a.row.complete && b.row.complete
+    let change: Option<Change> = if comparable {
+        .Some(Change { points: if b.row.points.is_some() { .Some(round_to(b.row.score() - a.row.score(), 3)) } else { .None }, score_pct: round_to(b.row.score_pct - a.row.score_pct, 6),
+            on_target_pct: round_to(b.row.on_target_pct - a.row.on_target_pct, 6),
+            mean_error_deg: round_to(b.row.mean_error_deg - a.row.mean_error_deg, 6) })
+    } else { .None }
+    Comparison { comparable: comparable, same_seed: a.row.seed == b.row.seed, first: a, second: b, change: change }
+}
+
+@derive(Copy, std.Json)
+struct Phase { start_ms: i64, end_ms: i64, pct: Option<f64> }
+@derive(std.Json)
+struct Turns { run: str, past_old_edge_at_100ms: u64, total_turns: u64, measured_turns: u64, on_target_pct: Vec<Phase> }
+
+fn wrap_degrees(x: f64) -> f64 { std.f64.rem_euclid(x + 180.0, 360.0) - 180.0 }
+
+/// End-of-tick tracking across isolated horizontal reversals, including yaw wrap.
+fn horizontal_reversals(samples: [Sample]) -> Vec<(u64, f64)> {
+    let reversals: Vec<(u64, f64)> = []
+    let direction: f64 = 0.0
+    for i in 1..samples.len() {
+        let delta = wrap_degrees(samples[i].target_yaw - samples[i - 1].target_yaw)
+        if delta == 0.0 { continue }
+        let sign: f64 = if delta > 0.0 { 1.0 } else { -1.0 }
+        if direction != 0.0 && sign != direction { reversals.push((samples[i].ms - 1, direction)) }
+        direction = sign
+    }
+    reversals
+}
+
+fn isolated_turn(reversals: [(u64, f64)], i: u64, n: u64) -> bool {
+    let at = reversals[i].0
+    let left = if i > 0 { reversals[i - 1].0 } else { 0 }
+    let right = if i + 1 < reversals.len() { reversals[i + 1].0 } else { n }
+    at >= left + 150 && right >= at + 450
+}
+
+fn analyse_turns(run: str, samples: [Sample]) -> Turns {
+    let reversals = horizontal_reversals(samples)
+    // Skip cut-off windows and windows that contain a second reversal.
+    let valid: Vec<(u64, f64)> = []
+    for i in 0..reversals.len() {
+        if isolated_turn(reversals, i, samples.len()) { valid.push(reversals[i]) }
+    }
+    let out = Turns { run: run.clone(), past_old_edge_at_100ms: 0, total_turns: reversals.len(), measured_turns: valid.len(), on_target_pct: [] }
+    for phase in 0u64..4 {
+        let hits: u64 = 0
+        for turn in valid {
+            let from = turn.0 + phase * 150 - 150
+            for x in samples[from..from + 150] { if x.error <= x.radius { hits += 1 } }
+        }
+        let start = phase.to_i64() * 150 - 150
+        out.on_target_pct.push(Phase { start_ms: start, end_ms: start + 150,
+            pct: if valid.is_empty() { .None } else { .Some(round_to((100 * hits).to_f64() / (150 * valid.len()).to_f64(), 2)) } })
+    }
+    // Compare yaw with the target's horizontal span, even when the aim is above or
+    // below it. Count only the side the target came from.
+    for turn in valid {
+        let x = samples[turn.0 + 100]
+        if std.f64.abs(x.target_pitch) + x.horizontal_radius >= 90.0 { continue }
+        let half = std.f64.asin(std.num.min(1.0, std.f64.sin(x.horizontal_radius * RAD) / std.f64.cos(x.target_pitch * RAD))) / RAD
+        if turn.1 * wrap_degrees(x.yaw - x.target_yaw) > half { out.past_old_edge_at_100ms += 1 }
+    }
+    out
+}
+
+@derive(Copy, std.Json)
+struct Point { ms: u64, score_pct: f64, @std.Json(omit_empty: true) points: Option<f64> = .None }
+@derive(std.Json)
+struct Scorecard {
+    @std.Json(flatten: true) row: Row, verified: bool = true, aim_changes: Vec<AimChange>,
+    best: Option<f64>, recent: Vec<f64>, timeline: Vec<Point>
+}
+
+fn scorecard(runs: Runs, s: Saved) -> Scorecard fails { Problem } {
+    let run = s.replay(0, 0)?
+    let v = s.verified()
+    let earlier = runs.earlier(v.row.run, v.row.variant, 0)
+    if v.row.kind == "player" && v.row.complete { earlier.best = .Some(std.num.max(earlier.best ?? v.row.score(), v.row.score())) }
+    let timeline: Vec<Point> = []
+    for p in run.progress { timeline.push(Point { ms: p.ms, points: if run.score.counted { .Some(round_to(p.points, 3)) } else { .None }, score_pct: round_to(p.hit.to_f64() / (p.ms * 10000).to_f64(), 5) }) }
+    Scorecard { row: v.row, aim_changes: v.aim_changes, best: earlier.best, recent: earlier.recent, timeline: timeline }
+}

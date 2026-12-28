@@ -1,0 +1,214 @@
+namespace aim
+
+/// A hand that speeds up, slows down and stops, as whole counts at `hz`, with a click now and then.
+fn swipes(mut t: std.Tape, ms: u64, hz: u64, unit: f64, first: u64, jitter: u64) -> Vec<Input> {
+    let out: Vec<Input> = []
+    let speed = [0.0f64, 0.0]
+    let rest = [0.0f64, 0.0]
+    let wanted = [0.0f64, 0.0]
+    let held = false
+    for i in 0..ms * hz / 1000 {
+        let at = first + i * 1000000000 / hz + (if jitter > 0 { t.uint_span(0, jitter) } else { 0 })
+        if at >= ms * MS { break }
+        if t.pick(200) == 0 { for a in 0..2u64 { wanted[a] = t.int_span(-3000, 3000).to_f64() / hz.to_f64() } }
+        let step = [0.0f64, 0.0]
+        for a in 0..2u64 {
+            speed[a] += (wanted[a] - speed[a]) * 0.02
+            rest[a] += speed[a]
+            step[a] = std.f64.floor(rest[a])
+            rest[a] -= step[a]
+        }
+        if step[0] != 0.0 || step[1] != 0.0 { out.push(move_at(at, (step[0] * unit).to_f32(), (step[1] * unit).to_f32())) }
+        if t.pick(300) == 0 { held = !held; out.push(press_at(at, if held { 1 } else { 0 })) }
+    }
+    out
+}
+
+fn alike(a: [Input], b: [Input]) -> bool { event_bytes(a).view_of() == event_bytes(b).view_of() }
+
+test "packed inputs come back exactly" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let ms = t.uint_span(1, 3000)
+    let unit = [1.0f64, 0.25, 2.0, 0.00390625][t.pick(4)]
+    let events = swipes(mut t, ms, [125u64, 1000, 1000, 8000][t.pick(4)], unit, t.uint_span(0, MS - 1), [0u64, 0, 90000][t.pick(3)])
+    // Whatever else a run can hold.
+    for _ in 0..t.pick(6) {
+        if events.is_empty() { break }
+        let i = t.pick(events.len())
+        let e = events[i]
+        match t.pick(4) {
+            0 => { events[i] = Input { dx: t.int_span(-100000, 100000).to_f64().to_f32(), dy: 0.0, button: 0, down: 0, ..e } }
+            1 => { events[i] = setting_at(e.apply, AIM_SENS, 0.0381); events[i].timestamp = e.timestamp }
+            2 => { events[i].timestamp = t.uint_span(0, e.timestamp) }
+            _ => { events[i] = Input { button: 256, dy: 0.1, ..e } }
+        }
+    }
+    let packed = pack_inputs(events)
+    assert packed.view_of()[0] == PACK_MOTION
+    let .Some(back) = unpack_inputs(packed, events.len()) else { assert false; return }
+    assert alike(back, events)
+}
+
+test "inputs that motion can't describe stay exact too" {
+    let odd: Vec<Vec<Input>> = [[], [move_at(MS, 0.1, 0.0)], [move_at(MS, -0.0, 1.0)], [move_at(2 * MS, 1.0, 0.0), move_at(MS, 1.0, 0.0)], [press_at(5, 1)]]
+    for events in odd {
+        let .Some(back) = unpack_inputs(pack_inputs(events), events.len()) else { assert false; return }
+        assert alike(back, events)
+    }
+}
+
+/// The seal only catches accidents, and a player can make a file by hand. It must still end, without a trap.
+test "nonsense in packed inputs is refused or ends" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let events = swipes(mut t, 300, 1000, 1.0, 0, 0)
+    let raw = pack_inputs(events).view_of().to_vec()
+    for _ in 0..t.uint_span(1, 8) {
+        if raw.is_empty() { break }
+        let at = t.pick(raw.len())
+        match t.pick(3) { 0 => { raw[at] = t.uint_span(0, 255).to_u8() }, 1 => { raw.truncate(at) }, _ => { raw[t.pick(std.num.min(20, raw.len()))] ^= 1 << t.pick(8).to_u8() } }
+    }
+    let count = if t.pick(3) == 0 { t.uint_span(0, MAX_EVENTS + 1) } else { events.len() }
+    let fine = true
+    if unpack_inputs(raw, count) is .Some(back) {
+        fine = back.len() == count
+        if !raw.is_empty() && raw[0] == PACK_MOTION {
+            for i in 0..back.len() { fine = fine && back[i].timestamp <= back[i].apply && back[i].apply < (MOST_SLOTS + 1) * MS }
+        }
+    }
+    assert fine
+}
+
+test "a 1000 Hz mouse is saved exactly, and a faster one adds up to it" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let first = t.uint_span(0, MS - 1)
+    let steady = swipes(mut t, 2000, 1000, 1.0, first, 0)
+    let kept = steady.clone()
+    assert !standardise(mut steady, 2000 * MS)
+    assert event_bytes(steady).view_of() == event_bytes(kept).view_of()
+
+    let events = swipes(mut t, 2000, 8000, 1.0, first % 125000, t.pick(2) * 20000)
+    let sum = [0.0f64, 0.0]
+    let clicks: u64 = 0
+    for e in events { if e.button == 0 { sum[0] += e.dx.to_f64(); sum[1] += e.dy.to_f64() } else { clicks += 1 } }
+    let before = events.len()
+    if events.len() < 200 { return }
+    assert standardise(mut events, 2000 * MS) && events.len() < before
+    let last: u64 = 0
+    let alone = true
+    for e in events {
+        assert e.apply >= last && e.apply < 2000 * MS
+        // Only a click can come between two motions in one millisecond.
+        if e.button == 0 { assert alone || e.apply > last; alone = false; sum[0] -= e.dx.to_f64(); sum[1] -= e.dy.to_f64() } else { alone = true; clicks -= 1 }
+        last = e.apply
+    }
+    assert sum[0] == 0.0 && sum[1] == 0.0 && clicks == 0
+}
+
+test "older replays shrink without changing, and leave their scenarios behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("compact")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        std.sys.Fs.make_dir_all("$home/runs")?
+        let names = ["20261227T173837594795Z-e1b4cd", "20261227T170157814254Z-d446aa"]
+        for name in names { std.sys.Fs.copy_file("tests/runs/$name.aat", "$home/runs/$name.aat")? }
+        let rows = std.json.encode(Runs.open(home)?.rows)
+        let runs = Runs.open(home)?
+        let done = runs.compact()?
+        assert done.packed == 2 && done.left.is_empty() && done.bytes_after * 2 < done.bytes_before
+        let old = Runs { folder: "tests/runs" }
+        for name in names {
+            let before = old.load(name)?
+            let after = runs.load(name)?
+            assert !is_old(std.sys.Fs.read("$home/runs/$name.aat")?)
+            assert alike(after.events, before.events) && after.meta.summary == before.meta.summary && after.meta.look == before.meta.look
+            assert std.json.encode(after.rules) == std.json.encode(before.rules)
+            after.replay(0, 0)?
+        }
+        assert runs.compact()?.already_small == 2
+        // The list comes out the same from the new files alone.
+        std.sys.Fs.remove("$home/runs/index.jsonl")?
+        assert std.json.encode(Runs.open(home)?.rows) == rows
+        // A damaged one stays as it is.
+        std.sys.Fs.write_atomic("$home/runs/${names[0]}.aat", "{}\n")?
+        assert runs.compact()?.left.len() == 1 && std.sys.Fs.read("$home/runs/${names[0]}.aat")?.len() == 3
+    }
+}
+
+test "stopping a run early leaves the target's path alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Snapglide picks some moves by how much of the run has gone.
+        let s = Runs { folder: "tests/runs" }.load(SAMPLE_RUN)?
+        let end: u64 = 17000
+        let full = Run.new(s.rules.engine())
+        full.advance(s.rules.engine(), s.events, end)
+        // As the benchmark plays it.
+        let c = s.stopping_at(end)
+        let part = Run.new(c)
+        part.advance(c, s.events, end)
+        assert c.duration == end && part.score.digest == full.score.digest
+        // As when the player leaves, which saves what they played.
+        let home = fresh("left-early")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let runs = Runs.open(home)?
+        let row = runs.save(s.meta.rules, Look.defaults(), full.score, s.events[..full.next], "player")?
+        let back = runs.load(row.run)?
+        assert !row.complete && back.rules.duration == end && back.replay(0, 0)?.score.digest == full.score.digest
+        assert replayed(back.rules.engine(), back.events)? == back.meta.summary
+    }
+}
+
+test "a real minute stays under 13 KB" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = Runs { folder: "tests/runs" }.load("20261227T170157814254Z-d446aa")?
+        assert write_replay(s.meta, s.events).len() < 13000
+    }
+}
+
+test "runs share one scenario file, which takes a new name but no other change" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("scenes")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let base = Scenario { id: .Some("steady"), ..still(1.0) }
+        let first = keep(home, make_rules(base, Setup {}, 3, Look.defaults())?, [move_at(MS, 1.0, 0.0)], "player")?
+        base.name = "Steadier"
+        let second = keep(home, make_rules(base, Setup {}, 4, Look.defaults())?, [move_at(MS, 2.0, 0.0)], "player")?
+        assert first.variant == second.variant && std.sys.Fs.list("$home/runs/scenarios")?.len() == 1
+        let runs = Runs.open(home)?
+        assert runs.load(first.run)?.rules.base.name == "Steadier"
+        let path = scene_path(runs.folder, first.variant)
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+        std.sys.Fs.write_atomic(path, text.replace("\"radius\":", "\"radius\":1"))?
+        let edited: Option<Saved> = try runs.load(first.run)
+        assert edited.is_none()
+        std.sys.Fs.remove(path)?
+        let missing: Option<Saved> = try runs.load(first.run)
+        assert missing.is_none()
+    }
+}
+
+test "a replay remembers how it was played" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("telemetry")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let look = Look.defaults()
+        look.sensitivity = 0.0381
+        look.fov = 95.0
+        look.numbers[HUD_OPACITY] = 37
+        let rules = make_rules(still(1.0), Setup {}, 3, look)?
+        let events = [move_at(MS, 1.0, 0.0)]
+        let how = Telemetry { started: "2026-12-28T01:02:03Z", utc_offset_min: 480, paused_ms: 1500, system: "linux", width: 2560, height: 1440, refresh_hz: 240.0,
+            fps: 1234.5, frame_p99_ms: 0.61, input_lag_ms: .Some(2.4), mouse_hz: 8000.0, mouse_adjusted: true }
+        let runs = Runs.open(home)?
+        let row = runs.save_played(rules, look, simulate(rules, events).score, events, "player", .Some(how.clone()))?
+        let s = runs.load(row.run)?
+        assert s.meta.played == .Some(how.clone()) && s.verified().played == .Some(how)
+        let shown = s.meta.look()?
+        assert shown.sensitivity == 0.0381 && shown.fov == 95.0 && shown.numbers[HUD_OPACITY] == 37 && s.meta.look == look.saved()
+    }
+}
+
+test "the report rate of a mouse is that of its motion" {
+    let out: Vec<Input> = []
+    for i in 0..200u64 { if i % 10 != 0 { out.push(move_at(i * 125000, 1.0, 0.0)) } else { out.push(press_at(i * 125000, 1)) } }
+    assert report_rate(out) == 8000.0 && report_rate([]) == 0.0
+}

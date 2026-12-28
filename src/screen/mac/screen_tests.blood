@@ -1,0 +1,25 @@
+namespace screen.mac
+
+/// Draws frames without a window and reads them back.
+pub struct Booth { paint: Paint }
+
+pub fn Booth.open(sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Booth needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    Booth { paint: Paint.new(RGBA8, sheet_w, sheet_h, sheet)? }
+}
+
+pub fn Booth.take(mut b: Booth, w: u32, h: u32, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>) -> Vec<u8> needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    // 4 is a texture that is drawn into.
+    let target = b.paint.texture(w, h, 4)?
+    let slot = b.paint.draw(target, w, h, verts, back, eye, .None)?
+    b.paint.finish(slot)?
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
+    Metal.download(target, mut out, w.to_u64() * 4, Region { w: w.to_u64(), h: h.to_u64() }, 0)
+    Kit.release(target)
+    out
+}
+
+pub fn Booth.close(move b: Booth) needs { Kit, Metal } { b.paint.close() }

@@ -1,0 +1,64 @@
+namespace screen.linux
+
+const US: u64 = 1000
+
+/// Play `seconds` against a monitor that behaves as a real one does, and count the frames and those that failed.
+///
+/// It is a 240 Hz monitor whose refreshes are really 50 us a second later than it says. The desktop says each frame is shown
+/// 0.1 ms after it got it, though it only is after up to 0.2 ms, and one it gets before then has to wait for a refresh. So does
+/// a second one between two scans.
+fn play(seconds: u64, care: bool) -> (u64, u64) {
+    let refresh: u64 = 4170837
+    let real = refresh + 209
+    let start: u64 = 5000000000
+    let g = Gap {}
+    let next = start + 1000 * US
+    let free = start
+    let frames: u64 = 0
+    let failed: u64 = 0
+    while next < start + seconds * SECOND {
+        let at = if care { g.after(next) ?? { next } } else { next }
+        let given = at + 50 * US
+        let shown = given + 100 * US
+        let into = (shown - start) % real
+        if given < free || into < 460 * US && shown - into <= free { shown = shown - into + real; failed += 1 }
+        free = shown + (if into < 460 * US { 0 } else { 100 * US })
+        g.saw(at, given, shown, refresh)
+        next = shown + 20 * US
+        frames += 1
+    }
+    (frames, failed)
+}
+
+test "frames that tear come neither too soon nor between two scans, also when the clock is a little off" {
+    let without = play(10, false)
+    let with = play(10, true)
+    // Most of the time goes to waiting without it.
+    assert without.1 > 1000
+    assert with.1 < 5 && with.0 > 25000
+}
+
+test "the gap starts afresh on another monitor, and is left alone where the rate varies" {
+    let ms: u64 = 1000000
+    let at: u64 = 5000000000
+    let g = Gap {}
+    // Those shown at once say nothing about when a refresh is.
+    g.saw(at, at + 70 * US, at + 200 * US, 4 * ms)
+    assert g.last == 0 && g.after(at + 400 * US).is_none()
+    // The next has to wait until this one is on the screen.
+    assert g.after(at + 220 * US) == .Some(at + 70 * US + FLIP)
+    g.saw(at, at + 70 * US, at + 4 * ms, 4 * ms)
+    g.saw(at, at + 70 * US, at + 4 * ms, 4 * ms)
+    // One that would get there 0.1 ms before the refresh at 8 ms gets there 0.5 ms after it, and one just before that goes ahead.
+    assert g.after(at + 8 * ms - 170 * US) == .Some(at + 8 * ms + 430 * US)
+    assert g.after(at + 8 * ms - 230 * US).is_none() && g.after(at + 8 * ms + 431 * US).is_none()
+    // The same rate, but its refreshes come at another time.
+    g.saw(at + 50 * ms, at + 50 * ms, at + 53 * ms, 4 * ms)
+    assert g.last == at + 53 * ms && g.count == 0
+    // At 60 Hz it lasts longer.
+    g.saw(at + 60 * ms, at + 60 * ms, at + 70 * ms, 16666667)
+    g.saw(at + 60 * ms, at + 60 * ms, at + 70 * ms, 16666667)
+    assert g.after(at + 70 * ms) == .Some(at + 70 * ms + 16666667 / 25 + 40 * US)
+    g.saw(at + 80 * ms, at + 80 * ms, at + 90 * ms, 0)
+    assert g.after(at + 90 * ms).is_none()
+}

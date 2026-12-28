@@ -1,0 +1,888 @@
+/// The scorecard: see-through panels over the paused arena.
+namespace aim
+
+struct Results { id: str, entry: Entry, run: Run, best: Option<f64>, history: Vec<Past>, preview: Option<RunPreview> = .None }
+struct RunPreview { index: u64, run: Run }
+
+fn Results.graph(r: Results) -> view Run from { r } {
+    if r.preview is .Some(p) { return p.run }
+    r.run
+}
+
+fn Results.previous(r: Results) -> Option<u64> {
+    if r.preview is .Some(p) { return .Some(p.index) }
+    .None
+}
+
+/// The run whose graph is showing.
+fn Results.shown_id(r: Results) -> str { if r.previous() is .Some(i) { r.history[i].id.clone() } else { r.id.clone() } }
+
+fn previous_row(n: u64) -> Option<u64> { if n == 0 { .None } else { .Some(n - 1) } }
+
+/// History uses the same row numbers as Your runs, skipping an unscored first row.
+fn Results.history_row(r: Results, i: u64) -> u64 { if r.run.assisted { i + 1 } else { i } }
+
+fn Results.history_count(r: Results) -> u64 {
+    std.num.min(100, r.history.len() + 1 - r.history_row(0))
+}
+
+fn Results.row_score(r: Results, n: u64) -> f64 {
+    if n == 0 { r.run.score.value() } else { r.history[n - 1].score }
+}
+
+/// Compare records and ties at the precision stored in the run summary.
+fn Results.saved_score(r: Results) -> f64 {
+    round_to(r.run.score.value(), if r.run.score.counted { 3 } else { 5 })
+}
+
+/// Rank against the History graph. Count only strictly higher scores so ties share a grade.
+fn Results.grade(r: Results, n: u64) -> str {
+    if n == 0 && r.run.assisted { return "" }
+    let current = r.saved_score()
+    let score = if n == 0 { current } else { r.row_score(n) }
+    if score >= (r.best ?? score) && (r.run.assisted || score >= current) { return "S" }
+    let count = r.history_count()
+    let higher: u64 = 0
+    for i in 0..count {
+        let row = r.history_row(i)
+        let other = if row == 0 { current } else { r.row_score(row) }
+        if other > score { higher += 1 }
+    }
+    if higher * 10 < count { "A" }
+    else if higher * 10 < count * 3 { "B" }
+    else if higher * 10 < count * 7 { "C" }
+    else if higher * 10 < count * 9 { "D" }
+    else { "F" }
+}
+
+@derive(Copy) enum After { Online { act: Act }, Submit, Share, Exit, Library, Retry { next: SeedChoice }, Technique, Select { previous: Option<u64> }, Watch { previous: Option<u64>, ms: u64 } }
+
+const THIS_RUN: u64 = 0
+const HISTORY: u64 = 1
+const TECHNIQUE: u64 = 2
+/// `settings` shows the graph's settings in place of the runs. `fit` fills `curve`.
+struct Chart { online: bool = false, scroll: f64 = 0.0, copied: Option<u64> = .None, tab: u64 = 0, settings: bool = false, sd: u64 = 0, curve: Vec<f64> = []
+    party_ms: u64 = PARTY_MS
+    shared: Option<SharedNote> = .None
+    /// The score at the top of the graph.
+    top: f64 = 100.0
+    /// Worked out the first time that its tab opens.
+    habits: Option<Habits> = .None }
+/// Steps along the curve, whatever its standard deviation. More than one for each unit of `PLOT_WIDTH`.
+const CURVE_STEPS: u64 = 304
+/// The standard deviation's slider moves in tenths of a second.
+const SD_STEP: u64 = 100
+const SD_TRACK: f64 = 447.0
+const SD_WIDTH: f64 = 154.0
+/// The panels fill a 640 by 360 window at scale 1, with 12 around them.
+const CARD_W: f64 = 616.0
+const CARD_H: f64 = 337.0
+const LEFT_EDGE: f64 = 36.0
+const PLOT_WIDTH: f64 = 233.0
+const PLOT_HEIGHT: f64 = 154.0
+const BASELINE: f64 = 276.0
+/// This run and those before it, eleven at a time.
+const RUN_ROWS: u64 = 11
+const ROWS_TOP: f64 = 66.0
+const ROW_H: f64 = 20.5
+const TECHNIQUE_TOP: f64 = 119.0
+/// A run starts away from the target, so its first two seconds are never its weakest. Reviewing a moment starts as long before it.
+const LEAD_MS: u64 = 2000
+
+/// As large as fits, in quarter steps, so that the panels use the height of any window.
+fn results_place(c: Canvas) -> Place {
+    let part = if c.menu_size == 0 { 1.0 } else if c.menu_size == 1 { 0.6667 } else { 0.5 }
+    let s = std.f64.max(1.0, std.f64.floor(std.f64.min(c.w / 640.0, c.h / 360.0) * part * 4.0 + 0.01) / 4.0)
+    Place { x: std.f64.floor((c.w - CARD_W * s) / 2.0), y: std.f64.floor((c.h - CARD_H * s) / 2.0), s: s }
+}
+
+fn technique_height(count: u64) -> f64 { 164.0 / std.num.max(8u64, count).to_f64() }
+
+/// Fit the browser leaderboard into the smaller results panel. Drawing and hits share this transform.
+const CARD_BOARD: Place = Place { x: 265.3, y: 12.0, s: 0.9 }
+
+fn Chart.buttons(chart: Chart, r: Results, board: Rankings) -> Vec<Button> {
+    let out = result_buttons(!r.graph().assisted && board.offers(r.shown_id()) && !(std.os.target() is .Wasm))
+    out.push(area(.CopySeed, 8.0, 310.5, 186.0, 22.0))
+    out.push(Button { act: .SameSeed, x: 201.0, y: 313.0, w: 66.0, h: 17.0, label: "Same seed" })
+    out.push(Button { act: .Tab { n: THIS_RUN }, x: 11.0, y: 85.0, w: 52.0, h: 17.0, label: if r.preview.is_some() { "Selected" } else { "This run" } })
+    out.push(Button { act: .Tab { n: HISTORY }, x: 66.0, y: 85.0, w: 48.0, h: 17.0, label: "History" })
+    out.push(Button { act: .Tab { n: TECHNIQUE }, x: 117.0, y: 85.0, w: 57.0, h: 17.0, label: "Technique" })
+    if chart.tab == TECHNIQUE && chart.habits is .Some(h) {
+        let count = h.measures().len()
+        let height = technique_height(count)
+        for i in 0..count { out.push(Button { act: .Explain { row: i }, x: 9.0, y: TECHNIQUE_TOP + height * i.to_f64(), w: 262.0, h: height, label: "" }) }
+    }
+    if chart.tab == THIS_RUN { out.push(Button { act: .Settings, x: 252.0, y: 85.0, w: 17.0, h: 17.0, label: "" }) }
+    if !r.graph().assisted && chart.moments(r.graph().score.elapsed).is_some() {
+        out.push(Button { act: .Moment { best: true }, x: 296.0, y: 202.0, w: 121.0, h: 36.0, label: "" })
+        out.push(Button { act: .Moment { best: false }, x: 296.0, y: 243.0, w: 121.0, h: 36.0, label: "" })
+    }
+    if chart.settings {
+        out.push(Button { act: .Settings, x: 572.0, y: 44.0, w: 38.0, h: 17.0, label: "" })
+        out.push(Button { act: .Slide { row: GRAPH_SD }, x: SD_TRACK - 8.0, y: 82.0, w: SD_WIDTH + 16.0, label: "" })
+        return out
+    }
+    if !(std.os.target() is .Wasm) {
+        out.push(area(.LocalScores, 439.0, 44.0, 82.0, 17.0))
+        out.push(area(.Rankings, 525.0, 44.0, 85.0, 17.0))
+    }
+    if chart.online {
+        let buttons: Vec<Button> = []
+        board.buttons(mut buttons)
+        let p = CARD_BOARD
+        for b in buttons { out.push(area(b.act, p.x + p.s * b.x, p.y + p.s * b.y, p.s * b.w, p.s * b.h)) }
+        return out
+    }
+    let first = chart.first(r)
+    for n in first..std.num.min(first + RUN_ROWS, r.history.len() + 1) {
+        let y = ROWS_TOP + ROW_H * (n - first).to_f64()
+        out.push(Button { act: .Pick { n: n }, x: 439.0, y: y, w: 151.0, h: ROW_H, label: "" })
+        out.push(Button { act: .PlayRow { n: n }, x: 590.0, y: y, w: 20.0, h: ROW_H, label: "" })
+    }
+    out
+}
+
+/// The first row in view.
+fn Chart.first(chart: Chart, r: Results) -> u64 { first_row(chart.scroll, r.history.len() + 1, RUN_ROWS) }
+
+/// Where the curve is highest and lowest, unless the run is too short or steady to tell.
+fn Chart.moments(chart: Chart, total: u64) -> Option<(u64, u64)> {
+    if total <= 2 * LEAD_MS || chart.curve.is_empty() { return .None }
+    let first = (LEAD_MS * CURVE_STEPS + total - 1) / total
+    let best = first
+    let worst = first
+    for i in first..chart.curve.len() {
+        if chart.curve[i] > chart.curve[best] { best = i }
+        if chart.curve[i] < chart.curve[worst] { worst = i }
+    }
+    if chart.curve[best] - chart.curve[worst] < chart.top / 100.0 { return .None }
+    .Some((best, worst))
+}
+
+/// Score if the whole run played like the moments around `centre`, weighted by a Gaussian. All times are in
+/// milliseconds. Normalize by available time so the edges carry no penalty.
+fn projected_score(samples: [f64], duration: u64, centre: u64, sigma: u64) -> f64 {
+    let hit: f64 = 0.0
+    let elapsed: f64 = 0.0
+    // Four standard deviations either side, including a partial final sample.
+    let first = centre.saturating_sub(4 * sigma) / SCORE_SAMPLE_MS
+    let end = std.num.min(samples.len() - 1, (centre + 4 * sigma + SCORE_SAMPLE_MS - 1) / SCORE_SAMPLE_MS)
+    for i in first..end {
+        let a = i * SCORE_SAMPLE_MS
+        let b = std.num.min(duration, a + SCORE_SAMPLE_MS)
+        let z = ((a + b).to_f64() / 2.0 - centre.to_f64()) / sigma.to_f64()
+        let weight = std.f64.exp(-0.5 * z * z)
+        hit += weight * (samples[i + 1] - samples[i])
+        elapsed += weight * (b - a).to_f64()
+    }
+    hit / (elapsed * 10000.0)
+}
+
+/// Work out the curve once for each standard deviation, outside pointer motion.
+fn Chart.fit(mut chart: Chart, run: Run, sd: u64) {
+    chart.sd = sd
+    chart.curve.clear()
+    for i in 0..=CURVE_STEPS {
+        chart.curve.push(projected_score(run.score_samples, run.score.elapsed, run.score.elapsed * i / CURVE_STEPS, sd))
+    }
+    if run.score.counted {
+        let most: f64 = 1.0
+        for x in chart.curve { most = std.f64.max(most, x) }
+        chart.top = 4.0 * round_up(most / 4.0)
+    }
+}
+
+/// Expand the results axis without changing which moments qualify for watch back.
+fn Chart.results_top(chart: Chart, best: Option<f64>) -> f64 {
+    if best is .Some(score) && score > chart.top { return 4.0 * round_up(score / 4.0) }
+    chart.top
+}
+
+/// The next number that reads well on an axis: 1, 2, 2.5 or 5 times a power of ten.
+fn round_up(x: f64) -> f64 {
+    let ten: f64 = 1.0
+    while ten * 10.0 <= x { ten *= 10.0 }
+    for by in [1.0f64, 2.0, 2.5, 5.0] { if x <= by * ten { return std.f64.ceil(by * ten) } }
+    ten * 10.0
+}
+
+/// Where a history graph starts, and the step between its lines. A few points matter, so the scores fill it instead of starting at 0.
+fn history_scale(low: f64, high: f64, counted: bool, lines: f64) -> (f64, f64) {
+    if counted {
+        let step = round_up(std.f64.max(1.0, (high - low) / (lines - 1.0)))
+        // Scores that are all the same sit on a line, not on the edge.
+        let from = std.f64.floor(low / step) * step
+        return (if low == high { std.f64.max(0.0, from - step) } else { from }, step)
+    }
+    let from = std.f64.max(0.0, std.f64.floor(low) - 1.0)
+    let step = std.f64.min(100.0 / lines, std.f64.max(1.0, std.f64.ceil((high + 1.0 - from) / lines)))
+    (std.f64.min(from, 100.0 - step * lines), step)
+}
+
+/// The standard deviation at `x` on its slider.
+fn sd_at(x: f64) -> u64 {
+    let low = NUMBERS[GRAPH_SD].1.to_f64()
+    let part = std.f64.clamp((x - SD_TRACK) / SD_WIDTH, 0.0, 1.0)
+    let steps = (low + part * (NUMBERS[GRAPH_SD].2.to_f64() - low)) / SD_STEP.to_f64()
+    std.f64.round_ties_even(steps).to_u64() * SD_STEP
+}
+
+fn stamp(ms: u64) -> str { "${digits(ms.to_f64() / 1000.0, 6)}s" }
+
+/// Position in milliseconds, or a row in Your runs (newest first).
+fn Chart.point(chart: Chart, r: Results, x: f64, y: f64) -> Option<u64> {
+    if chart.tab == TECHNIQUE { return .None }
+    if x < LEFT_EDGE - 3.0 || x > LEFT_EDGE + PLOT_WIDTH + 3.0 || y < BASELINE - PLOT_HEIGHT - 4.0 || y > BASELINE + 4.0 { return .None }
+    let part = std.f64.clamp((x - LEFT_EDGE) / PLOT_WIDTH, 0.0, 1.0)
+    if chart.tab == HISTORY {
+        let count = r.history_count()
+        if count == 0 { return .None }
+        return .Some(r.history_row(std.f64.round_ties_even((1.0 - part) * (count - 1).to_f64()).to_u64()))
+    }
+    if r.graph().assisted { return .None }
+    .Some(std.f64.round_ties_even(part * r.graph().score.elapsed.to_f64()).to_u64())
+}
+
+/// Small text, centred text and text ending at `x`.
+const NOTE: f64 = 0.85
+fn Canvas.note(mut c: Canvas, x: f64, y: f64, text: str, rgb: u32) { c.glyphs(x, y, BODY, text, NOTE, ink(rgb, GLYPH)) }
+fn Canvas.note_in(mut c: Canvas, x: f64, y: f64, text: str, rgb: u32) { c.note(x - width(BODY, text, NOTE) / 2.0, y, text, rgb) }
+fn Canvas.note_to(mut c: Canvas, x: f64, y: f64, text: str, rgb: u32) { c.note(x - width(BODY, text, NOTE), y, text, rgb) }
+
+/// `kind` for a solid colour at this opacity in per cent.
+fn see_through(percent: u32) -> u32 { FADED + percent * 63 / 100 }
+
+/// Which part of a longer list is in view. Nothing when all of it is.
+fn Canvas.scrollbar(mut c: Canvas, x: f64, y: f64, h: f64, first: u64, shown: u64, count: u64) {
+    if count <= shown { return }
+    let size = std.f64.max(8.0, h * shown.to_f64() / count.to_f64())
+    c.pane(x, y, 2.0, h, 1.0, ink(WHITE, see_through(10)))
+    c.box(x, y + (h - size) * first.to_f64() / (count - shown).to_f64(), 2.0, size, 1.0, c.t.muted)
+}
+
+const ARC: u64 = 6
+/// Point `i` of the outline of a rectangle with round corners, in pixels, clockwise from the left of the top edge.
+fn Canvas.outline(c: Canvas, x: f64, y: f64, w: f64, h: f64, r: f64, i: u64) -> (f64, f64) {
+    let corner = i / (ARC + 1) % 4
+    let turn = (corner.to_f64() + (i % (ARC + 1)).to_f64() / ARC.to_f64() - 1.0) * std.f64.PI / 2.0
+    let cx = if corner == 0 || corner == 1 { x + w - r } else { x + r }
+    let cy = if corner == 1 || corner == 2 { y + h - r } else { y + r }
+    (c.x + c.s * (cx + r * std.f64.cos(turn)), c.y + c.s * (cy + r * std.f64.sin(turn)))
+}
+
+/// A see-through rectangle with round corners. Unlike `box`, no part of it is painted twice.
+fn Canvas.pane(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, r: f64, ink: u32) {
+    let mx = c.x + c.s * (x + w / 2.0)
+    let my = c.y + c.s * (y + h / 2.0)
+    for i in 0..4 * (ARC + 1) {
+        let a = c.outline(x, y, w, h, r, i)
+        let b = c.outline(x, y, w, h, r, i + 1)
+        c.corner(mx, my, 0.0, 0.0, ink); c.corner(a.0, a.1, 0.0, 0.0, ink); c.corner(b.0, b.1, 0.0, 0.0, ink)
+    }
+}
+
+/// A panel with the arena showing through, and a thin light edge.
+fn Canvas.glass(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, opacity: u32) {
+    c.pane(x, y, w, h, 7.0, ink(c.t.well, see_through(opacity)))
+    let edge = ink(WHITE, see_through(16))
+    for i in 0..4 * (ARC + 1) {
+        let a = c.outline(x, y, w, h, 7.0, i)
+        let b = c.outline(x, y, w, h, 7.0, i + 1)
+        let p = c.outline(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 6.25, i)
+        let q = c.outline(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 6.25, i + 1)
+        c.corner(a.0, a.1, 0.0, 0.0, edge); c.corner(b.0, b.1, 0.0, 0.0, edge); c.corner(q.0, q.1, 0.0, 0.0, edge)
+        c.corner(a.0, a.1, 0.0, 0.0, edge); c.corner(q.0, q.1, 0.0, 0.0, edge); c.corner(p.0, p.1, 0.0, 0.0, edge)
+    }
+}
+
+/// A line through these points in menu units, fading out over a pixel or so on both sides to smooth it.
+fn Canvas.trace(mut c: Canvas, points: [(f64, f64)], rgb: u32) {
+    let half = 0.75 * c.s
+    let across = Vec.with_capacity<(f64, f64)>(points.len())
+    for i in 0..points.len() {
+        let a = points[i.saturating_sub(1)]
+        let b = points[std.num.min(points.len() - 1, i + 1)]
+        let len = std.f64.max(0.000001, std.f64.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)))
+        across.push(((a.1 - b.1) / len, (b.0 - a.0) / len))
+    }
+    let bands: [(f64, f64, u32); 5] = [(-half - 1.2, -half - 0.4, see_through(30)), (-half - 0.4, -half + 0.4, see_through(68)), (-half + 0.4, half - 0.4, SOLID),
+        (half - 0.4, half + 0.4, see_through(68)), (half + 0.4, half + 1.2, see_through(30))]
+    for band in bands {
+        let paint = ink(rgb, band.2)
+        for i in 1..points.len() {
+            let x0 = c.x + c.s * points[i - 1].0
+            let y0 = c.y + c.s * points[i - 1].1
+            let x1 = c.x + c.s * points[i].0
+            let y1 = c.y + c.s * points[i].1
+            let m = across[i - 1]
+            let n = across[i]
+            c.corner(x0 + m.0 * band.0, y0 + m.1 * band.0, 0.0, 0.0, paint); c.corner(x1 + n.0 * band.0, y1 + n.1 * band.0, 0.0, 0.0, paint); c.corner(x1 + n.0 * band.1, y1 + n.1 * band.1, 0.0, 0.0, paint)
+            c.corner(x0 + m.0 * band.0, y0 + m.1 * band.0, 0.0, 0.0, paint); c.corner(x1 + n.0 * band.1, y1 + n.1 * band.1, 0.0, 0.0, paint); c.corner(x0 + m.0 * band.1, y0 + m.1 * band.1, 0.0, 0.0, paint)
+        }
+    }
+}
+
+fn Canvas.dot(mut c: Canvas, x: f64, y: f64, r: f64, rgb: u32) {
+    c.box(x - r - 1.0, y - r - 1.0, 2.0 * r + 2.0, 2.0 * r + 2.0, r + 1.0, DARK)
+    c.box(x - r, y - r, 2.0 * r, 2.0 * r, r, rgb)
+}
+
+/// Where a run's graph goes. `y` is its baseline.
+@derive(Copy) struct Plot { x: f64, y: f64, w: f64, h: f64 }
+const CARD_PLOT: Plot = Plot { x: LEFT_EDGE, y: BASELINE, w: PLOT_WIDTH, h: PLOT_HEIGHT }
+
+/// How high a score is on this run's graph.
+fn Plot.height(p: Plot, score: f64, top: f64) -> f64 { p.y - std.f64.clamp(score / top, 0.0, 1.0) * p.h }
+
+/// Evenly spaced scores, tinted down to the baseline.
+fn Canvas.curve(mut c: Canvas, p: Plot, scores: [f64], top: f64) {
+    let tint = ink(c.t.main, see_through(30))
+    let step = p.w / (scores.len() - 1).to_f64()
+    let bottom = c.y + c.s * p.y
+    let points = Vec.with_capacity<(f64, f64)>(scores.len())
+    for i in 0..scores.len() { points.push((p.x + step * i.to_f64(), p.height(scores[i], top))) }
+    for i in 1..points.len() {
+        let x0 = c.x + c.s * points[i - 1].0
+        let x1 = c.x + c.s * points[i].0
+        let y0 = c.y + c.s * points[i - 1].1
+        let y1 = c.y + c.s * points[i].1
+        c.corner(x0, y0, 0.0, 0.0, tint); c.corner(x1, y1, 0.0, 0.0, tint); c.corner(x1, bottom, 0.0, 0.0, tint)
+        c.corner(x0, y0, 0.0, 0.0, tint); c.corner(x1, bottom, 0.0, 0.0, tint); c.corner(x0, bottom, 0.0, 0.0, tint)
+    }
+    c.trace(points, c.t.main)
+}
+
+fn Canvas.score_line(mut c: Canvas, p: Plot, y: f64, color: u32, offset: f64) {
+    let dash = p.x + offset
+    while dash < p.x + p.w - 1.0 {
+        c.image(dash, y - 0.35, 2.7, 0.7, 0.0, 0.0, 0.0, 0.0, ink(color, see_through(75)))
+        dash += 5.0
+    }
+}
+
+/// This run's curve, with its own score and its best and weakest moments.
+fn Canvas.run_curve(mut c: Canvas, p: Plot, s: Score, chart: Chart, top: f64, best: Option<f64>) {
+    c.curve(p, chart.curve, top)
+    c.score_line(p, p.height(s.value(), top), WHITE, 0.0)
+    // Stagger the dashes so both scores are visible even on a tie.
+    if best is .Some(score) { c.score_line(p, p.height(score, top), GOLD, 2.5) }
+    let .Some(m) = chart.moments(s.elapsed) else { return }
+    let marks: [(u64, str, f64); 2] = [(m.0, "Best", -11.0), (m.1, "Weakest", if p.h < 50.0 { 5.0 } else { 7.0 })]
+    for at in marks {
+        let x = p.x + p.w * at.0.to_f64() / CURVE_STEPS.to_f64()
+        let y = p.height(chart.curve[at.0], top)
+        let text = "${at.1} ${s.brief(chart.curve[at.0])}"
+        let reach = width(BODY, text, NOTE) / 2.0
+        c.dot(x, y, 2.3, WHITE)
+        c.note_in(std.f64.clamp(x, p.x + reach + 1.0, p.x + p.w - reach - 1.0), if y + at.2 > p.y - 8.0 { y - 11.0 } else { y + at.2 }, text, WHITE)
+    }
+}
+
+/// When a run was saved, on the player's own clock.
+fn saved_at(id: str) -> Option<std.time.DateTime> needs { std.sys.Clock } {
+    if !valid_run_id(id) { return .None }
+    let at = std.time.parse_rfc3339("${id[0..4]}-${id[4..6]}-${id[6..8]}T${id[9..11]}:${id[11..13]}:${id[13..15]}Z") ?? { return .None }
+    .Some(std.time.local(at) ?? std.time.utc(at))
+}
+
+fn Canvas.plot(mut c: Canvas, r: Results, chart: Chart, cursor: Option<u64>) needs { std.sys.Clock } {
+    let history = chart.tab == HISTORY
+    let t = c.t
+    let middle = LEFT_EDGE + PLOT_WIDTH / 2.0
+    let count = r.history_count()
+    if history && count == 0 || !history && r.graph().assisted {
+        c.note_in(140.0, BASELINE - PLOT_HEIGHT / 2.0, if history { "No scores with this setup" } else { "Aimbot runs aren't scored" }, t.muted)
+        return
+    }
+    let low: f64 = 0.0
+    let best = r.graph_best()
+    let top = chart.results_top(best)
+    let step: f64 = top / 4.0
+    let counted = r.graph().score.counted
+    if history {
+        low = r.row_score(r.history_row(0))
+        let high = low
+        for i in 1..count {
+            let score = r.row_score(r.history_row(i))
+            low = std.f64.min(low, score)
+            high = std.f64.max(high, score)
+        }
+        let scale = history_scale(low, high, counted, 4.0)
+        low = scale.0
+        step = scale.1
+    }
+    for k in 0..5u64 {
+        let y = BASELINE - PLOT_HEIGHT * k.to_f64() / 4.0
+        c.image(LEFT_EDGE, y, PLOT_WIDTH, 0.7, 0.0, 0.0, 0.0, 0.0, ink(WHITE, see_through(13)))
+        c.note_to(31.0, y - 3.0, if counted { points(low + k.to_f64() * step) } else { "${low.to_u64() + k * step.to_u64()}%" }, t.muted)
+    }
+    let total = r.graph().score.elapsed
+    let label = "Score if the whole run went like this"
+    if history {
+        label = "Click a score to watch"
+        let points = Vec.with_capacity<(f64, f64)>(count)
+        for j in 0..count {
+            let x = LEFT_EDGE + PLOT_WIDTH * (if count == 1 { 0.5 } else { j.to_f64() / (count - 1).to_f64() })
+            points.push((x, BASELINE - (r.row_score(r.history_row(count - 1 - j)) - low) * PLOT_HEIGHT / (4.0 * step)))
+        }
+        // One at a time, since a line would pinch at corners this sharp. The dots cover the joins.
+        for j in 1..count { c.trace([points[j - 1], points[j]], t.second) }
+        for j in 0..count {
+            let i = r.history_row(count - 1 - j)
+            let lit = cursor == .Some(i)
+            c.dot(points[j].0, points[j].1, if lit { 3.0 } else if count > 40 { 1.2 } else { 2.0 }, if lit { WHITE } else { t.second })
+            if lit {
+                let at = if i == 0 { saved_at(r.id) } else { saved_at(r.history[i - 1].id) }
+                if at is .Some(date) { label = "${std.time.format_civil(date, "%b %d %Y  %H:%M")}    ${r.run.score.shown(r.row_score(i))}" }
+            }
+        }
+        c.note(LEFT_EDGE, 283.0, if count == 1 { "1 run" } else { "$count runs" }, t.muted)
+        c.note_to(LEFT_EDGE + PLOT_WIDTH, 283.0, "Last", t.muted)
+    } else {
+        // Quarters only where they are whole seconds.
+        let parts: u64 = if total % 4000 == 0 { 4 } else { 1 }
+        for k in 0..=parts {
+            let x = LEFT_EDGE + PLOT_WIDTH * k.to_f64() / parts.to_f64()
+            let when = stamp(total * k / parts)
+            if k == 0 { c.note(x, 283.0, when, t.muted) } else if k == parts { c.note_to(x, 283.0, when, t.muted) } else { c.note_in(x, 283.0, when, t.muted) }
+        }
+        c.run_curve(CARD_PLOT, r.graph().score, chart, top, best)
+        if cursor is .Some(ms) {
+            let pct = projected_score(r.graph().score_samples, total, ms, chart.sd)
+            let x = LEFT_EDGE + PLOT_WIDTH * ms.to_f64() / total.to_f64()
+            c.fill(x - 0.35, BASELINE - PLOT_HEIGHT, 0.7, PLOT_HEIGHT, t.second)
+            c.dot(x, CARD_PLOT.height(pct, top), 2.3, WHITE)
+            label = "${stamp(ms)}    ${r.graph().score.shown(pct)}"
+        }
+    }
+    c.note_in(middle, 109.0, label, if cursor.is_some() { t.second } else { t.muted })
+}
+
+/// What the player's movements were like, with the earlier runs beside them.
+fn Canvas.technique(mut c: Canvas, r: Results, chart: Chart, hot: Act) {
+    let t = c.t
+    if r.run.assisted { c.note_in(140.0, BASELINE - PLOT_HEIGHT / 2.0, "Aimbot runs aren't measured", t.muted); return }
+    let .Some(h) = chart.habits else { return }
+    let rows = h.measures()
+    if rows.is_empty() { c.note_in(140.0, BASELINE - PLOT_HEIGHT / 2.0, "Not enough movement to measure", t.muted); return }
+    c.note_to(203.0, 108.0, "This run", t.muted)
+    if !h.usual.is_empty() { c.note_to(265.0, 108.0, if h.usual.len() == 1 { "Last run" } else { "Last ${h.usual.len()} avg" }, t.muted) }
+    let about = if h.now.tenser() { "Shakier by the end. Check your tension management." } else { "Point at a line to see what it means" }
+    let height = technique_height(rows.len())
+    let inset = (height - ROW_H) / 2.0
+    for i in 0..rows.len() {
+        let y = TECHNIQUE_TOP + height * i.to_f64()
+        let lit = hot == Act.Explain { row: i }
+        if lit { c.box(9.0, y, 262.0, height, 4.0, t.button); about = rows[i].hint() }
+        else if i % 2 == 0 { c.pane(9.0, y, 262.0, height, 4.0, ink(WHITE, see_through(6))) }
+        c.note(15.0, y + inset + 7.2, rows[i].name, WHITE)
+        c.glyphs(203.0 - width(LOUD, rows[i].now, 1.0), y + inset + 6.4, LOUD, rows[i].now, 1.0, ink(t.main, GLYPH))
+        if !h.usual.is_empty() { c.note_to(265.0, y + inset + 7.2, rows[i].usual, t.muted) }
+    }
+    c.note_in(140.0, 287.0, about, if hot is .Explain || h.now.tenser() { t.second } else { t.muted })
+}
+
+fn result_buttons(submit: bool) -> Vec<Button> {
+    let out = [scenarios_button(MODE_SESSION)
+        Button { act: .Open, x: 396.0, y: 310.5, w: 92.0, label: "Watch replay" }
+        Button { act: .Apply, x: 496.0, y: 310.5, w: 112.0, label: "Retry  [Enter]" }]
+    if submit { out.push(Button { act: .Submit, x: 343.0, y: 313.0, w: 47.0, h: 17.0, label: "Submit" }) }
+    // A browser would have to download the file.
+    if !(std.os.target() is .Wasm) { out.push(Button { act: .Share, x: 273.0, y: 313.0, w: 64.0, h: 17.0, label: "Share replay" }) }
+    out
+}
+
+/// A score without its decimals.
+fn Score.brief(s: Score, x: f64) -> str { if s.counted { points(x) } else { "${std.f64.round_ties_even(x).to_u64()}%" } }
+
+fn percent(x: f64) -> str { "${std.text.fmt_f64_fixed_ties_even(x, 2)}%" }
+
+/// A cog 12 across, with `back` showing through its middle.
+fn Canvas.cog(mut c: Canvas, x: f64, y: f64, rgb: u32, back: u32) {
+    let teeth: [[f64; 2]; 4] = [[6.0, 0.0], [4.24, 4.24], [0.0, 6.0], [-4.24, 4.24]]
+    for t in teeth { c.line(x - t[0], y - t[1], x + t[0], y + t[1], 2.6, ink(rgb, SOLID)) }
+    c.box(x - 4.4, y - 4.4, 8.8, 8.8, 4.4, rgb)
+    c.box(x - 1.9, y - 1.9, 3.8, 3.8, 1.9, back)
+}
+
+/// Beside the graph, so that it can be seen changing.
+fn Canvas.graph_settings(mut c: Canvas, sd: u64, hot: Act) {
+    let t = c.t
+    let low = NUMBERS[GRAPH_SD].1.to_f64()
+    let along = std.f64.clamp((sd.to_f64() - low) / (NUMBERS[GRAPH_SD].2.to_f64() - low), 0.0, 1.0) * SD_WIDTH
+    c.loud(444.0, 49.0, "Graph settings", WHITE)
+    c.note_to(604.0, 49.5, "Done", if hot is .Settings { WHITE } else { t.second })
+    c.note(444.0, 71.0, "Standard deviation", WHITE)
+    c.note_to(604.0, 71.0, "${std.text.fmt_f64_fixed_ties_even(sd.to_f64() / 1000.0, 1)}s", t.second)
+    c.slider(SD_TRACK, 82.0, SD_WIDTH, along, t.tile, hot is .Slide)
+    c.note(444.0, 113.0, "Width of the bell curve around", t.muted)
+    c.note(444.0, 124.0, "each moment. Higher is smoother.", t.muted)
+}
+
+/// A line of the breakdown.
+fn Canvas.fact(mut c: Canvas, y: f64, name: str, value: str) {
+    c.note(296.0, y + 1.0, name, c.t.muted)
+    c.glyphs(417.0 - width(LOUD, value, 1.05), y, LOUD, value, 1.05, ink(WHITE, GLYPH))
+    c.image(296.0, y + 15.0, 121.0, 0.7, 0.0, 0.0, 0.0, 0.0, ink(WHITE, see_through(10)))
+}
+
+/// One run in the list. The run on the scorecard is `mine`.
+priv fn Canvas.run_row(mut c: Canvas, y: f64, n: u64, id: str, s: Score, grade: str, score: Option<f64>, selected: bool, hot: bool) needs { std.sys.Clock } {
+    let mine = n == 0
+    let text = if selected { DARK } else { WHITE }
+    if selected { c.box(439.0, y, 151.0, ROW_H, 4.0, c.t.main) }
+    else if hot { c.box(439.0, y, 151.0, ROW_H, 4.0, c.t.button) }
+    else if n % 2 == 0 { c.pane(439.0, y, 151.0, ROW_H, 4.0, ink(WHITE, see_through(6))) }
+    if saved_at(id) is .Some(at) {
+        c.note(445.0, y + 7.2, if mine { "This run" } else { std.time.format_civil(at, "%b %d") }, text)
+        c.note(490.0, y + 7.2, std.time.format_civil(at, "%H:%M"), if selected { DARK } else { c.t.muted })
+    } else { c.note(445.0, y + 7.2, if mine { "This run" } else { "Earlier" }, text) }
+    let color = if selected { DARK } else if grade == "S" { GOLD } else if grade == "A" { c.t.second } else { WHITE }
+    c.note_in(532.0, y + 7.2, grade, color)
+    c.note_to(585.0, y + 7.2, if score is .Some(v) { s.shown(v) } else { "--" }, text)
+}
+
+fn Canvas.play_row(mut c: Canvas, b: Button, hot: bool) {
+    c.box(b.x + 2.0, b.y + 2.25, 16.0, 16.0, 4.0, if hot { c.t.second } else { c.t.tile })
+    let paint = ink(if hot { DARK } else { c.t.second }, SOLID)
+    let x = c.x + (b.x + 7.5) * c.s
+    let y = c.y + (b.y + ROW_H / 2.0) * c.s
+    c.corner(x, y - 4.0 * c.s, 0.0, 0.0, paint)
+    c.corner(x + 6.5 * c.s, y, 0.0, 0.0, paint)
+    c.corner(x, y + 4.0 * c.s, 0.0, 0.0, paint)
+}
+
+/// A link to the best or weakest moment.
+fn Canvas.moment(mut c: Canvas, b: Button, name: str, value: str, ms: u64, hot: bool) {
+    if hot { c.box(b.x, b.y, b.w, b.h, 5.0, c.t.button) } else { c.pane(b.x, b.y, b.w, b.h, 5.0, ink(c.t.tile, see_through(80))) }
+    c.note(b.x + 8.0, b.y + 8.0, name, c.t.muted)
+    c.glyphs(b.x + 8.0, b.y + 20.5, LOUD, value, 1.05, ink(WHITE, GLYPH))
+    c.note(b.x + 14.0 + width(LOUD, value, 1.05), b.y + 21.5, "at ${std.text.fmt_f64_fixed_ties_even(ms.to_f64() / 1000.0, 1)}s", WHITE)
+    c.text_to(b.x + b.w - 8.0, b.y + 14.5, ">", c.t.second)
+}
+
+const PARTY_MS: u64 = 2300
+const GOLD: u32 = 0xffda49
+
+fn Results.pb(r: Results) -> bool {
+    !r.run.assisted && r.best is .Some(best) && r.saved_score() > best
+}
+
+/// Include the completed run in the record even while previewing an older run.
+fn Results.graph_best(r: Results) -> Option<f64> {
+    if r.pb() { return .Some(r.run.score.value()) }
+    r.best
+}
+
+fn Results.chart(r: Results, fresh: bool) -> Chart {
+    Chart { party_ms: if fresh && r.pb() { 0 } else { PARTY_MS } }
+}
+
+/// Two confetti cannons. Reconstruct each piece from elapsed time so skipped
+/// frames don't change the flight or leave any particles to clean up.
+fn Canvas.party(mut c: Canvas, ms: u64, score: str) {
+    let t = ms.to_f64() / 1000.0
+    let out = std.f64.clamp((t - 1.05) / 0.35, 0.0, 1.0)
+    let cx = CARD_W / 2.0
+    let cy = CARD_H / 2.0
+    if out < 1.0 {
+        c.image(-c.x / c.s, -c.y / c.s, c.w / c.s, c.h / c.s, 0.0, 0.0, 0.0, 0.0, ink(DARK, see_through((68.0 * (1.0 - out)).to_u32())))
+    }
+    let colors = [GOLD, c.t.main, c.t.second, WHITE, 0x47dcff, 0xb78aff]
+    let rng = std.rand.seeded(437)
+    let fade = see_through(std.f64.min(100.0, (2.3 - t) * 400.0).to_u32())
+    for i in 0..220u64 {
+        let age = t - rng.range_f64(0.0, 0.32)
+        let vx = rng.range_f64(18.0, 335.0)
+        let vy = rng.range_f64(245.0, 480.0)
+        let spin = rng.range_f64(5.0, 16.0)
+        if age <= 0.0 { continue }
+        let across = vx * age + 6.0 * std.f64.sin(age * spin)
+        let x = if i % 2 == 0 { across } else { CARD_W - across }
+        let y = 270.0 - vy * age + 215.0 * age * age
+        let a = spin * age + i.to_f64()
+        let dx = 3.4 * std.f64.cos(a)
+        let dy = 3.4 * std.f64.sin(a)
+        let wide = 0.6 + 2.0 * std.f64.abs(std.f64.cos(a * 1.7))
+        c.line(x - dx, y - dy, x + dx, y + dy, wide, ink(colors[(i / 2) % colors.len()], fade))
+    }
+    if out >= 1.0 { return }
+    let pop = 1.0 - 0.38 * std.f64.exp(-8.0 * t) * std.f64.cos(19.0 * t)
+    let k = pop * (1.0 - out * out)
+    for i in 0..18u64 {
+        let a = i.to_f64() * std.f64.PI / 9.0 + 0.2 * t
+        let dx = k * std.f64.cos(a)
+        let dy = k * std.f64.sin(a)
+        let reach = 235.0 + 14.0 * std.f64.sin(8.0 * t + i.to_f64())
+        c.line(cx + 202.0 * dx, cy + 81.0 * dy, cx + reach * dx, cy + 0.4 * reach * dy, 3.0 * k, ink(if i % 2 == 0 { GOLD } else { WHITE }, SOLID))
+    }
+    let title = "NEW PERSONAL BEST!"
+    let size = 377.0 * k / width(LOUD, title, 1.0)
+    c.heading(cx - 188.5 * k, cy - 38.0 * k, title, size, GOLD)
+    let big = std.f64.min(5.2, 290.0 / width(LOUD, score, 1.0)) * k
+    c.heading(cx - width(LOUD, score, big) / 2.0, cy + 4.0 * k, score, big, WHITE)
+}
+
+fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Option<u64>) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_canvas()
+    g.shape = r.entry.shape
+    g.draw_arena(r.run, false, [])
+    let place = results_place(g.canvas)
+    g.canvas.frame(place.x, place.y, place.s)
+    let t = g.canvas.t
+    // Every theme is dark, but the player's own pictures may not be.
+    let custom = CHOICES[WALLS].1.split(" ").len() - 1
+    let opacity: u32 = if g.look.choices[WALLS].to_u64() == custom || g.look.choices[FLOOR].to_u64() == custom || g.look.choices[CEILING].to_u64() == custom { 68 } else { 45 }
+    g.canvas.glass(0.0, 0.0, CARD_W, 33.0, opacity)
+    g.canvas.glass(0.0, 39.0, 280.0, 261.0, opacity)
+    g.canvas.glass(286.0, 39.0, 141.0, 261.0, opacity)
+    g.canvas.glass(433.0, 39.0, 183.0, 261.0, opacity)
+    g.canvas.glass(0.0, 306.0, CARD_W, 31.0, opacity)
+
+    let seed = "Seed  ${r.graph().seed}"
+    g.canvas.note_to(192.0, 318.5, if chart.copied == .Some(r.graph().seed) { "Copied" } else { "Copy" }, if hot == .CopySeed { WHITE } else { t.muted })
+    let seed_size = std.f64.min(1.0, 144.0 / width(BODY, seed, 1.0))
+    g.canvas.glyphs(9.0, 321.5 - 3.5 * seed_size, BODY, seed, seed_size, ink(t.second, GLYPH))
+    let s = r.run.score
+    let elapsed = s.elapsed.to_f64()
+    let assisted = r.run.assisted
+    let score = s.value()
+    let name = cut(r.entry.name, 42)
+    let size = std.f64.min(1.35, 235.0 / width(LOUD, name, 1.0))
+    g.canvas.glyphs(113.0, 5.5, LOUD, name, size, ink(WHITE, GLYPH))
+    let elevation = if r.entry.elevation == 0.0 { "" } else { "  /  ${digits(r.entry.elevation, 4)} deg" }
+    let far = if r.entry.distance == 100.0 { "" } else { "  /  ${digits(r.entry.distance, 5)}% distance" }
+    let turns = if r.entry.acceleration == 100.0 || r.entry.accel == 0.0 { "" } else { "  /  ${r.entry.accel_name()} accel" }
+    g.canvas.fit_note(113.0, 21.0, 370.0, "${stamp(s.elapsed)}  /  ${digits(r.entry.speed, 6)}% speed  /  ${digits(r.entry.size, 6)}% size  /  ${shape_name(r.entry.shape)}$far$turns$elevation", t.muted)
+    let pb = r.pb()
+    let record = !assisted && (r.best is .None || pb)
+    let badge = if assisted { "Aimbot, no score" } else if r.best is .None { "First result!" } else if record { "Personal best!" } else { "Run complete" }
+    if record {
+        let wide = width(LOUD, badge, 1.0) + 18.0
+        g.canvas.sticker(605.0 - wide, 6.5, wide, 20.0, if pb { GOLD } else { t.second })
+        g.canvas.loud(614.0 - wide, 13.0, badge, DARK)
+    } else { g.canvas.loud_to(605.0, 13.0, badge, t.second) }
+
+    g.canvas.heading(11.0, 51.0, if assisted { "--" } else { s.shown(score) }, 2.7, t.main)
+    if r.best is .Some(best) {
+        g.canvas.note(150.0, 53.0, "Previous best", t.muted)
+        g.canvas.note(150.0, 64.0, s.shown(best), if chart.tab == THIS_RUN && !assisted && !pb { GOLD } else { WHITE })
+        if !assisted {
+            // Between the scores as shown, so that they add up.
+            let gap = std.f64.abs(round_to(score, 2) - round_to(best, 2))
+            let change = "${if score >= best { "+" } else { "-" }}${if s.counted { points(gap) } else { std.text.fmt_f64_fixed_ties_even(gap, 2) }}"
+            g.canvas.note(156.0 + width(BODY, s.shown(best), NOTE), 64.0, change, if score >= best { t.second } else { t.muted })
+        }
+    }
+    if chart.tab == TECHNIQUE { g.canvas.technique(r, chart, hot) } else { g.canvas.plot(r, chart, cursor) }
+
+    if s.reaction.appearances > 0 && !assisted {
+        g.canvas.loud(296.0, 49.0, "Reaction averages", WHITE)
+        g.canvas.fact(70.0, "First motion", s.reaction.movement.label())
+        g.canvas.fact(94.0, "First shot", s.reaction.shot.label())
+        g.canvas.fact(118.0, "First hit", s.reaction.hit.label())
+        g.canvas.fact(142.0, "Targets hit", "${s.reaction.hit.count} / ${s.reaction.appearances}")
+    } else {
+        g.canvas.loud(296.0, 49.0, "Breakdown", WHITE)
+        g.canvas.fact(70.0, "Accuracy", if s.accuracy() is .Some(x) && !assisted { percent(x) } else { "--" })
+        if s.movement && !assisted {
+            g.canvas.fact(94.0, "Distance", "${std.text.fmt_f64_fixed_ties_even(s.travel / 100.0, 1)} m")
+            if s.custom_walk { g.canvas.fact(118.0, "Turns", "${s.turns}") }
+            else { g.canvas.fact(118.0, "While hitting", "${std.text.fmt_f64_fixed_ties_even(s.hit_travel / 100.0, 1)} m") }
+        } else if s.counted && !assisted {
+            g.canvas.fact(94.0, "Kills", "${s.kills}")
+            if s.shots > 0 { g.canvas.fact(118.0, "Shots hit", "${s.landed} / ${s.shots}") }
+            else { g.canvas.fact(118.0, "Trigger held", "${std.text.fmt_f64_fixed_ties_even(s.fired.to_f64() / 1000000000.0, 1)}s") }
+        } else {
+            g.canvas.fact(94.0, "On target", if assisted { "--" } else { percent(s.tracked.to_f64() / (elapsed * 10000.0)) })
+            g.canvas.fact(118.0, "Time on target", if assisted { "--" } else { "${std.text.fmt_f64_fixed_ties_even(s.tracked.to_f64() / 1000000000.0, 1)}s" })
+        }
+        if r.run.walk.add && !assisted { g.canvas.fact(142.0, "Move bonus", points(s.bonus)) }
+        else { g.canvas.fact(142.0, "Average error", if assisted { "--" } else { "${std.text.fmt_f64_fixed_ties_even(s.error_sum / (elapsed * 1000000.0), 2)} deg" }) }
+    }
+
+    if chart.shared is .Some(note) && note.run == r.shown_id() {
+        g.canvas.fit_note(296.0, 288.0, 121.0, cut(ascii(note.text), 64), if note.failed { GOLD } else { t.second })
+    } else if g.shelf.board.posts.get_view(r.shown_id()) is .Some(post) {
+        g.canvas.fit_note(296.0, 288.0, 121.0, cut(ascii(post.line()), 48), if post.state == .Failed { GOLD } else { t.second })
+    }
+    if !chart.settings && !chart.online { g.canvas.scrollbar(611.5, ROWS_TOP, ROW_H * RUN_ROWS.to_f64(), chart.first(r), RUN_ROWS, r.history.len() + 1) }
+    if chart.settings { g.canvas.graph_settings(chart.sd, hot) }
+    else if chart.online {
+        let p = CARD_BOARD
+        g.canvas.frame(place.x + place.s * p.x, place.y + place.s * p.y, place.s * p.s)
+        g.canvas.rankings(g.shelf.board, hot)
+        g.canvas.frame(place.x, place.y, place.s)
+    } else if std.os.target() is .Wasm {
+        g.canvas.loud(444.0, 49.0, "Your runs", WHITE)
+        g.canvas.note_in(532.0, 49.5, "Grade", t.muted)
+        g.canvas.note_to(604.0, 49.5, "Play", t.muted)
+    }
+    for b in chart.buttons(r, g.shelf.board) {
+        if b.act is .LocalScores | .Rankings {
+            g.canvas.chip(b, if b.act == .Rankings { "Leaderboard" } else { "Your runs" }, hot, chart.online == (b.act == .Rankings))
+        } else if b.act is .SameSeed | .Submit | .Share {
+            g.canvas.chip(b, b.label, hot, false)
+        } else if b.act is .Pick { n } {
+            if n == 0 {
+                g.canvas.run_row(b.y, n, r.id, s, r.grade(n), if assisted { .None } else { .Some(score) }, r.preview.is_none(), hot == b.act)
+            } else {
+                let past = r.history[n - 1]
+                g.canvas.run_row(b.y, n, past.id, s, r.grade(n), .Some(past.score), r.previous() == .Some(n - 1), hot == b.act)
+            }
+        } else if b.act is .PlayRow {
+            g.canvas.play_row(b, hot == b.act)
+        } else if b.act is .Moment { best } {
+            if best { g.canvas.loud(296.0, 189.0, "Watch back", WHITE) }
+            if chart.moments(r.graph().score.elapsed) is .Some(m) {
+                let at = if best { m.0 } else { m.1 }
+                g.canvas.moment(b, if best { "Best moment" } else { "Weakest moment" }, s.brief(chart.curve[at]), r.graph().score.elapsed * at / CURVE_STEPS, hot == b.act)
+            }
+        } else if b.act is .Tab {
+            let active = b.act == Act.Tab { n: chart.tab }
+            g.canvas.box(b.x, b.y, b.w, b.h, 4.5, if active { t.main } else if hot == b.act { t.button } else { t.tile })
+            g.canvas.note_in(b.x + b.w / 2.0, b.y + 5.5, b.label, if active { DARK } else { WHITE })
+        } else if !b.label.is_empty() { g.canvas.button(b.x, b.y, b.w, b.label, ButtonStyle { hot: hot == b.act, primary: b.act == Act.Apply }) }
+    }
+    if chart.tab == THIS_RUN {
+        let back = if chart.settings { t.main } else if hot is .Settings { t.button } else { t.tile }
+        g.canvas.box(252.0, 85.0, 17.0, 17.0, 4.5, back)
+        g.canvas.cog(260.5, 93.5, if chart.settings { DARK } else { WHITE }, back)
+    }
+    if pb && chart.party_ms < PARTY_MS { g.canvas.party(chart.party_ms, s.shown(score)) }
+    g.show()?
+}
+
+/// Smooth the curve this much from now on.
+fn Game.smooth(mut g: Game, mut chart: Chart, r: Results, sd: u64) {
+    g.look.numbers[GRAPH_SD] = sd.to_u32()
+    chart.fit(r.graph(), sd)
+}
+
+fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -> After needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    g.title("BreezyAim / Results")
+    let hot = Act.None
+    let cursor: Option<u64> = .None
+    let sliding = false
+    chart.fit(r.graph(), g.look.numbers[GRAPH_SD].to_u64())
+    g.draw_results(r, chart, hot, cursor)?
+    g.sound.close()
+    let start = std.sys.Clock.now()
+    let last = start
+    loop {
+        // A new personal best has just gone up.
+        if chart.online && g.shelf.board.id.is_empty() { g.shelf.board.fetch(q, r.entry.variant, true) }
+        let e = if chart.party_ms >= PARTY_MS || g.desk.is_empty() { g.board_event(q, chart.online && !chart.settings && g.shelf.board.pending || g.shelf.board.sending(r.shown_id()))? }
+            else if g.poll() is .Some(event) { event }
+            else {
+                g.shelf.board.collect(q)
+                let interval = g.desk[0].window.interval()
+                g.desk[0].window.wait_for_refresh(last + std.num.max(interval, 8333333))
+                g.desk[0].pump(0)?
+                last = std.sys.Clock.now()
+                chart.party_ms = (last - start) / MS
+                screen.Event.Redraw
+            }
+        if !(e is .Button { button: 1, .. }) {
+            if g.look.pressed(e, SAME_SEED) { return .Retry { next: .Fixed { seed: r.graph().seed } } }
+            if g.look.pressed(e, RESTART) { return .Retry { next: .Random } }
+        }
+        if e is .Point { x, y } { g.mouse = [x, y] }
+        if e is .Button { x, y, .. } { g.mouse = [x, y] }
+        match e {
+            .Close => { return .Exit }
+            .Wheel { dy, .. } => {
+                let p = results_place(g.canvas)
+                if chart.settings || (g.mouse[0] - p.x) / p.s < 433.0 { continue }
+                let moved = if chart.online { scroll(mut g.shelf.board.scroll, dy.to_f64(), g.shelf.board.count(), BOARD_ROWS) }
+                    else { scroll(mut chart.scroll, dy.to_f64(), r.history.len() + 1, RUN_ROWS) }
+                if !moved { continue }
+                hot = hit(chart.buttons(r, g.shelf.board), p, g.mouse[0], g.mouse[1])
+            }
+            .Key { sym, repeat: false, .. } => {
+                if sym == ESCAPE {
+                    if !chart.settings { return .Library }
+                    chart.settings = false
+                    sliding = false
+                    hot = .None
+                    g.draw_results(r, chart, hot, cursor)?
+                    continue
+                }
+                if sym == RETURN || sym == KEYPAD_ENTER { return .Retry { next: .Default } }
+                continue
+            }
+            .Button { button: 1, down: true, x, y, .. } => {
+                let p = results_place(g.canvas)
+                if chart.point(r, (x - p.x) / p.s, (y - p.y) / p.s) is .Some(at) {
+                    if chart.tab == HISTORY { return .Watch { previous: previous_row(at), ms: 0 } }
+                    g.graph = true
+                    return .Watch { previous: r.previous(), ms: at }
+                }
+                hot = hit(chart.buttons(r, g.shelf.board), p, x, y)
+                cursor = .None
+                match hot {
+                    .Quit => { return .Exit }
+                    .LocalScores => { chart.online = false }
+                    .Rankings => {
+                        if chart.online { continue }
+                        chart.online = true
+                        g.shelf.board.fetch(q, r.entry.variant, false)
+                    }
+                    .RefreshBoard => { g.shelf.board.fetch(q, r.entry.variant, true) }
+                    .WatchOnline | .Discord => { return .Online { act: hot } }
+                    .Submit => { return .Submit }
+                    .Share => { return .Share }
+                    .ToList => { return .Library }
+                    .Open => { return .Watch { previous: r.previous(), ms: 0 } }
+                    .PlayRow { n } => { return .Watch { previous: previous_row(n), ms: 0 } }
+                    .Pick { n } => {
+                        chart.tab = THIS_RUN
+                        let previous = previous_row(n)
+                        if previous != r.previous() { return .Select { previous: previous } }
+                    }
+                    .Moment { best } => {
+                        let .Some(m) = chart.moments(r.graph().score.elapsed) else { continue }
+                        return .Watch { previous: r.previous(), ms: (r.graph().score.elapsed * (if best { m.0 } else { m.1 }) / CURVE_STEPS).saturating_sub(LEAD_MS) }
+                    }
+                    .Tab { n } => {
+                        chart.tab = n
+                        chart.settings = false
+                        if n == TECHNIQUE && chart.habits.is_none() && !r.run.assisted { return .Technique }
+                        if n != THIS_RUN && r.preview.is_some() { return .Select { previous: .None } }
+                    }
+                    .Explain { row } => {
+                        let .Some(h) = chart.habits else { continue }
+                        let .Some(at) = h.measures()[row].at else { continue }
+                        return .Watch { previous: .None, ms: at.saturating_sub(LEAD_MS / 2) }
+                    }
+                    .Settings => { chart.settings = !chart.settings }
+                    .Slide { .. } => { sliding = true; g.smooth(mut chart, r, sd_at((x - p.x) / p.s)) }
+                    .Apply => { return .Retry { next: .Default } }
+                    .SameSeed => { return .Retry { next: .Fixed { seed: r.graph().seed } } }
+                    .CopySeed => { g.share("${r.graph().seed}")?; chart.copied = .Some(r.graph().seed) }
+                    _ => { continue }
+                }
+            }
+            .Button { button: 1, down: false, .. } | .Blur => { sliding = false; continue }
+            .Point { x, y } => {
+                let p = results_place(g.canvas)
+                if sliding {
+                    let sd = sd_at((x - p.x) / p.s)
+                    if sd == chart.sd { continue }
+                    g.smooth(mut chart, r, sd)
+                    g.draw_results(r, chart, hot, cursor)?
+                    continue
+                }
+                let over = hit(chart.buttons(r, g.shelf.board), p, x, y)
+                let near = chart.point(r, (x - p.x) / p.s, (y - p.y) / p.s)
+                if over == hot && near == cursor { continue }
+                hot = over
+                cursor = near
+            }
+            .Redraw => {}
+            _ => { continue }
+        }
+        g.draw_results(r, chart, hot, cursor)?
+    }
+}

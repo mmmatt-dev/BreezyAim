@@ -1,0 +1,169 @@
+/// The parts of AppKit, CoreGraphics and the Objective-C runtime this window uses. Signatures are copied from
+/// Apple's headers by hand, and nothing checks them.
+namespace screen.mac
+
+/// Any Objective-C object or class. One from a call named `new` or `init` is ours to release; the rest last
+/// until the pool around the call is popped. Blood stops the program if one comes back nil, so calls that can
+/// do that say `Option`.
+@derive(Copy) @repr(transparent) pub struct Id { priv raw: u64 }
+/// For structs shared with C, where nil is 0.
+fn Id.from(raw: u64) -> Option<Id> { if raw == 0 { .None } else { .Some(Id { raw: raw }) } }
+/// The name of a method.
+@derive(Copy) @repr(transparent) pub struct Method { priv raw: u64 }
+@derive(Copy) @repr(transparent) pub struct Pool { priv raw: u64 }
+
+@derive(Copy) @repr(C) pub struct Point { x: f64, y: f64 }
+@derive(Copy) @repr(C) pub struct Size { w: f64, h: f64 }
+@derive(Copy) @repr(C) pub struct Box { x: f64, y: f64, w: f64, h: f64 }
+
+pub extern service Kit {
+    fn push() -> Pool = "objc_autoreleasePoolPush"
+    fn pop(p: Pool) = "objc_autoreleasePoolPop"
+    fn retain(i: Id) -> Id = "objc_retain"
+    fn release(i: Id) = "objc_release"
+    fn autorelease(i: Id) -> Id = "objc_autorelease"
+    fn method(name: std.ffi.CStr) -> Method = "sel_registerName"
+    @objc("new") fn new(class: Id) -> Id
+    @objc("alloc") fn alloc(class: Id) -> Id
+
+    // Our one class, which hears what AppKit only tells a delegate.
+    fn class_named(name: std.ffi.CStr) -> Option<Id> = "objc_getClass"
+    fn new_class(parent: Id, name: std.ffi.CStr, extra: u64) -> Id = "objc_allocateClassPair"
+    fn add_answer(class: Id, m: Method, f: std.ffi.CFn<fn(Id, u64, Id) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    /// For a method with two arguments.
+    fn add_long_answer(class: Id, m: Method, f: std.ffi.CFn<fn(Id, u64, Id, Id) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn finish_class(class: Id) = "objc_registerClassPair"
+    fn new_instance(class: Id, extra: u64) -> Id = "class_createInstance"
+    fn extra(i: Id) -> std.ffi.MutPtr<Notes> = "object_getIndexedIvars"
+    @c_symbol("aim_closing") fn on_close() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_blurred") fn on_blur() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_resized") fn on_resize() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_turning") fn on_turn() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_turned") fn on_turned() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_dragged") fn on_drag() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_dropped") fn on_drop() -> std.ffi.CFn<fn(Id, u64, Id) -> u64>
+    @c_symbol("aim_linked") fn on_link() -> std.ffi.CFn<fn(Id, u64, Id, Id) -> u64>
+
+    @objc_class("NSObject") fn objects() -> Id
+    @objc_class("NSString") fn strings() -> Id
+    @objc("initWithBytes:length:encoding:") fn init_string(s: Id, @ptr bytes: [u8], n: u64, encoding: u64) -> Id
+    @objc("UTF8String") fn utf8(s: Id) -> Option<str>
+    @objc_class("NSArray") fn arrays() -> Id
+    @objc("count") fn count(array: Id) -> u64
+    @objc("objectAtIndex:") fn item(array: Id, i: u64) -> Id
+    @objc("arrayWithObject:") fn array_of(class: Id, one: Id) -> Id
+    @objc_class("NSData") fn datas() -> Id
+    @objc("dataWithBytes:length:") fn data(class: Id, @ptr bytes: [u8], n: u64) -> Id
+    @objc_class("NSDate") fn dates() -> Id
+    @objc("distantFuture") fn never(class: Id) -> Id
+    @objc("dateWithTimeIntervalSinceNow:") fn from_now(class: Id, seconds: f64) -> Id
+    @objc_class("NSURL") fn urls() -> Id
+    @objc("URLFromPasteboard:") fn url_on(class: Id, board: Id) -> Option<Id>
+    @objc("filePathURL") fn as_path_url(url: Id) -> Option<Id>
+    @objc("absoluteString") fn address(url: Id) -> Option<Id>
+    @objc("path") fn path(url: Id) -> Option<Id>
+    @objc_class("NSImage") fn images() -> Id
+    @objc("initWithData:") fn init_image(i: Id, data: Id) -> Option<Id>
+
+    @objc_class("NSApplication") fn apps() -> Id
+    @objc("sharedApplication") fn app(class: Id) -> Id
+    @objc("setActivationPolicy:") fn set_policy(app: Id, policy: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(app: Id)
+    @objc("activateIgnoringOtherApps:") fn activate(app: Id, force: bool)
+    @objc("setApplicationIconImage:") fn set_icon(app: Id, image: Id)
+    @objc("setDelegate:") fn set_delegate(to: Id, d: Option<Id>)
+    @objc("setMainMenu:") fn set_menu(app: Id, menu: Id)
+    @objc("mainMenu") fn menu(app: Id) -> Option<Id>
+    @objc("performKeyEquivalent:") fn try_shortcut(menu: Id, e: Id) -> bool
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(app: Id, mask: u64, until: Option<Id>, mode: Id, take: bool) -> Option<Id>
+    @objc("sendEvent:") fn send(app: Id, e: Id)
+    @objc("postEvent:atStart:") fn post(app: Id, e: Id, first: bool)
+
+    @objc_class("NSMenu") fn menus() -> Id
+    @objc("initWithTitle:") fn init_menu(m: Id, title: Id) -> Id
+    @objc("addItem:") fn add_item(m: Id, item: Id)
+    @objc_class("NSMenuItem") fn items() -> Id
+    @objc("initWithTitle:action:keyEquivalent:") fn init_item(i: Id, title: Id, does: Method, key: Id) -> Id
+    @objc("setKeyEquivalentModifierMask:") fn set_modifiers(i: Id, mask: u64)
+    @objc("setSubmenu:") fn set_submenu(i: Id, m: Id)
+
+    @objc_class("NSWindow") fn windows() -> Id
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Id, move at: Box, style: u64, backing: u64, later: bool) -> Option<Id>
+    @objc("setReleasedWhenClosed:") fn set_released(w: Id, on: bool)
+    @objc("setTitle:") fn set_title(w: Id, s: Id)
+    @objc("setContentMinSize:") fn set_least(w: Id, move s: Size)
+    @objc("center") fn center(w: Id)
+    @objc("setAcceptsMouseMovedEvents:") fn accept_moves(w: Id, on: bool)
+    @objc("setIgnoresMouseEvents:") fn ignore_mouse(w: Id, on: bool)
+    @objc("registerForDraggedTypes:") fn accept_drops(w: Id, types: Id)
+    /// Of a window or a screen.
+    @objc("frame") fn frame(of: Id) -> Box
+    @objc("setFrameOrigin:") fn move_to(w: Id, move at: Point)
+    @objc("convertRectToScreen:") fn on_screen(w: Id, move at: Box) -> Box
+    @objc("backingScaleFactor") fn scale(w: Id) -> f64
+    @objc("styleMask") fn style(w: Id) -> u64
+    @objc("isKeyWindow") fn is_key(w: Id) -> bool
+    @objc("makeKeyAndOrderFront:") fn show(w: Id, sender: Option<Id>)
+    @objc("orderFrontRegardless") fn show_quietly(w: Id)
+    @objc("close") fn close(w: Id)
+    @objc("contentView") fn view(w: Id) -> Id
+    @objc("bounds") fn bounds(v: Id) -> Box
+    @objc("setLayer:") fn set_layer(v: Id, l: Id)
+    @objc("setWantsLayer:") fn set_wants_layer(v: Id, on: bool)
+    @objc_class("CAMetalLayer") fn layers() -> Id
+    @objc("setContentsScale:") fn set_scale(layer: Id, scale: f64)
+    @objc("setDisplaySyncEnabled:") fn set_sync(layer: Id, on: bool)
+    @objc("displaySyncEnabled") fn is_synced(layer: Id) -> bool
+    @objc("toggleFullScreen:") fn toggle_full(w: Id, sender: Option<Id>)
+    @objc_class("NSScreen") fn monitors() -> Id
+    @objc("screens") fn all_screens(class: Id) -> Id
+    @objc("localizedName") fn screen_name(screen: Id) -> Option<Id>
+    @objc("screen") fn screen_of(w: Id) -> Option<Id>
+    @objc("maximumFramesPerSecond") fn refreshes(screen: Id) -> i64
+
+    @objc_class("NSEvent") fn events() -> Id
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn own_event(class: Id, kind: u64, move at: Point, modifiers: u64, seconds: f64, window: i64, context: Option<Id>, subtype: i16, a: i64, b: i64) -> Id
+    @objc("setMouseCoalescingEnabled:") fn set_coalescing(class: Id, on: bool)
+    @objc("type") fn kind(e: Id) -> u64
+    @objc("window") fn window_of(e: Id) -> Option<Id>
+    @objc("timestamp") fn seconds(e: Id) -> f64
+    @objc("locationInWindow") fn location(e: Id) -> Point
+    @objc("buttonNumber") fn button(e: Id) -> i64
+    @objc("keyCode") fn key_code(e: Id) -> u16
+    @objc("modifierFlags") fn modifiers(e: Id) -> u64
+    @objc("isARepeat") fn repeats(e: Id) -> bool
+    @objc("characters") fn typed(e: Id) -> Option<Id>
+    @objc("charactersIgnoringModifiers") fn letters(e: Id) -> Option<Id>
+    @objc("hasPreciseScrollingDeltas") fn is_fine(e: Id) -> bool
+    @objc("scrollingDeltaX") fn scroll_x(e: Id) -> f64
+    @objc("scrollingDeltaY") fn scroll_y(e: Id) -> f64
+    /// Belongs to its NSEvent.
+    @objc("CGEvent") fn raw_event(e: Id) -> Option<Id>
+    fn field(raw_event: Id, field: u32) -> f64 = "CGEventGetDoubleValueField"
+
+    @objc_class("NSCursor") fn cursors() -> Id
+    @objc("hide") fn hide(cursors: Id)
+    @objc("unhide") fn unhide(cursors: Id)
+    /// Whether moving the mouse moves the pointer. macOS turns this back on when the program ends.
+    fn attach_pointer(on: bool) -> i32 = "CGAssociateMouseAndMouseCursorPosition"
+    fn put_pointer(move at: Point) -> i32 = "CGWarpMouseCursorPosition"
+    fn main_display() -> u32 = "CGMainDisplayID"
+    fn display_bounds(d: u32) -> Box = "CGDisplayBounds"
+
+    @objc_class("NSPasteboard") fn boards() -> Id
+    @objc("generalPasteboard") fn clipboard(class: Id) -> Id
+    @objc("draggingPasteboard") fn dragged_board(drag: Id) -> Id
+    @objc("draggingLocation") fn dragged_to(drag: Id) -> Point
+    @objc("clearContents") fn clear(board: Id) -> i64
+    @objc("setString:forType:") fn put(board: Id, s: Id, kind: Id) -> bool
+    @objc("stringForType:") fn get(board: Id, kind: Id) -> Option<Id>
+}
+
+/// An NSString, which lasts until the pool is popped.
+fn text(s: str) -> Id needs { Kit } {
+    let bytes = std.bytes.of_str(s)
+    Kit.autorelease(Kit.init_string(Kit.alloc(Kit.strings()), bytes, bytes.len(), 4))
+}
+
+fn words(s: Option<Id>) -> str needs { Kit } { if s is .Some(t) { Kit.utf8(t) ?? "" } else { "" } }

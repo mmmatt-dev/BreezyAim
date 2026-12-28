@@ -1,0 +1,307 @@
+/// Vulkan 1.3 as libvulkan exports it: only the calls and structs this renderer uses.
+/// Struct fields keep Vulkan's order. Defaults fill in the type tag and everything we never set, and a
+/// pointer that is always null here is a plain `u64 = 0`. `vulkan_tests.blood` checks the sizes.
+namespace screen.linux
+
+// Handles. The `priv` field is what makes the compiler pass these as C pointers. `Image {}` is null,
+// and null traps wherever a call does not say `Option`, even when C writes it into a `mut` one after failing.
+@derive(Copy) @repr(transparent) pub struct Instance { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Physical { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Device { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Queue { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Surface { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Swapchain { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Image { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct ImageView { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Buffer { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Memory { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Sampler { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct SetLayout { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct DescriptorPool { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct DescriptorSet { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Shader { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct PipelineLayout { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Pipeline { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct CommandPool { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Commands { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Semaphore { priv raw: u64 = 0 }
+@derive(Copy) @repr(transparent) pub struct Fence { priv raw: u64 = 0 }
+// For Windows, whose presenter is in a folder of its own.
+pub fn Swapchain.none() -> Swapchain { Swapchain {} }
+pub fn Image.of(raw: u64) -> Image { Image { raw: raw } }
+pub fn Commands.of(raw: u64) -> Commands { Commands { raw: raw } }
+
+pub const TIMEOUT: i32 = 2
+pub const NOT_READY: i32 = 1
+pub const SUBOPTIMAL: i32 = 1000001003
+pub const OUT_OF_DATE: i32 = -1000001004
+pub const API_1_3: u32 = 0x403000
+pub const RGBA8: u32 = 37
+pub const BGRA8: u32 = 44
+pub const R32F: u32 = 100
+pub const RG32F: u32 = 103
+pub const RGB32F: u32 = 106
+pub const IMMEDIATE: u32 = 0
+pub const MAILBOX: u32 = 1
+pub const FIFO: u32 = 2
+pub const LAYOUT_NONE: u32 = 0
+pub const LAYOUT_GENERAL: u32 = 1
+pub const LAYOUT_COLOR: u32 = 2
+pub const LAYOUT_SHADER: u32 = 5
+pub const LAYOUT_COPY_FROM: u32 = 6
+pub const LAYOUT_COPY_TO: u32 = 7
+pub const LAYOUT_PRESENT: u32 = 1000001002
+pub const STAGE_TOP: u32 = 0x1
+pub const STAGE_INDIRECT: u32 = 0x2
+pub const STAGE_VERTICES: u32 = 0x4
+pub const STAGE_FRAGMENT: u32 = 0x80
+pub const STAGE_COLOR: u32 = 0x400
+pub const STAGE_COPY: u32 = 0x1000
+pub const STAGE_BOTTOM: u32 = 0x2000
+pub const STAGE_HOST: u32 = 0x4000
+pub const STAGE_ALL: u32 = 0x10000
+pub const READ_INDIRECT: u32 = 0x1
+pub const READ_VERTICES: u32 = 0x4
+pub const READ_SHADER: u32 = 0x20
+pub const WRITE_COLOR: u32 = 0x100
+pub const READ_COPY: u32 = 0x800
+pub const WRITE_COPY: u32 = 0x1000
+pub const READ_HOST: u32 = 0x2000
+pub const WRITE_HOST: u32 = 0x4000
+pub const USE_COPY_FROM: u32 = 0x1
+pub const USE_COPY_TO: u32 = 0x2
+pub const IMAGE_SAMPLED: u32 = 0x4
+pub const IMAGE_COLOR: u32 = 0x10
+pub const BUFFER_INDEX: u32 = 64
+pub const BUFFER_VERTEX: u32 = 0x80
+pub const BUFFER_INDIRECT: u32 = 0x100
+pub const MEM_DEVICE: u32 = 0x1
+pub const MEM_VISIBLE: u32 = 0x2
+pub const MEM_COHERENT: u32 = 0x4
+pub const MEM_CACHED: u32 = 0x8
+pub const SHADER_VERTEX: u32 = 0x1
+pub const SHADER_FRAGMENT: u32 = 0x10
+/// Memory that other programs can use, and a tiling described by a number they understand too.
+pub const DMA_BUF: u32 = 0x200
+pub const TILING_MODIFIER: u32 = 1000158000
+
+@derive(Copy) @repr(C) pub struct Extent { w: u32 = 0, h: u32 = 0 }
+@derive(Copy) @repr(C) pub struct Rect { x: i32 = 0, y: i32 = 0, size: Extent }
+@derive(Copy) @repr(C) pub struct Viewport { x: f32 = 0.0, y: f32 = 0.0, w: f32, h: f32, near: f32 = 0.0, far: f32 = 1.0 }
+@derive(Copy) @repr(C) pub struct Range { aspect: u32 = 1, mip: u32 = 0, mips: u32 = 1, layer: u32 = 0, layers: u32 = 1 }
+
+// Instance and device.
+@derive(Copy) @repr(C) pub struct AppInfo { s: u32 = 0, next: u64 = 0, name: u64 = 0, version: u32 = 0, engine: u64 = 0, engine_version: u32 = 0, api: u32 = API_1_3 }
+@derive(Copy) @repr(C) pub struct InstanceInfo { s: u32 = 1, next: u64 = 0, flags: u32 = 0, app: std.ffi.Ptr<AppInfo>, layer_count: u32 = 0, layers: u64 = 0, ext_count: u32, exts: std.ffi.Ptr<u64> }
+/// VkWin32SurfaceCreateInfoKHR: the program and its window.
+@derive(Copy) @repr(C) pub struct WindowsSurfaceInfo { s: u32 = 1000009000, next: u64 = 0, flags: u32 = 0, program: Proxy, window: Proxy }
+@derive(Copy) @repr(C) pub struct SurfaceInfo { s: u32 = 1000006000, next: u64 = 0, flags: u32 = 0, display: Proxy, surface: Proxy }
+@repr(C) pub struct Properties {
+    api: u32 = 0, driver: u32 = 0, vendor: u32 = 0, device: u32 = 0, kind: u32 = 0
+    name: [u8; 256] = [0; 256], cache: [u8; 16] = [0; 16], limits: [u64; 66] = [0; 66]
+}
+@derive(Copy) @repr(C) pub struct Family { flags: u32 = 0, count: u32 = 0, timestamp_bits: u32 = 0, grain: [u32; 3] = [0; 3] }
+@derive(Copy) @repr(C) pub struct MemoryType { flags: u32 = 0, heap: u32 = 0 }
+@derive(Copy) @repr(C) pub struct MemoryHeap { size: u64 = 0, flags: u32 = 0 }
+@repr(C) pub struct MemoryTypes { count: u32 = 0, types: [MemoryType; 32] = [MemoryType {}; 32], heap_count: u32 = 0, heaps: [MemoryHeap; 16] = [MemoryHeap {}; 16] }
+@derive(Copy) @repr(C) pub struct QueueInfo { s: u32 = 2, next: u64 = 0, flags: u32 = 0, family: u32, count: u32 = 1, priorities: std.ffi.Ptr<f32> }
+/// VkPhysicalDeviceFragmentShadingRateFeaturesKHR and what it hangs from. `pipeline` is one colour for several pixels.
+@derive(Copy) @repr(C) pub struct CoarseFeatures { s: u32 = 1000226003, next: u64 = 0, pipeline: u32 = 0, primitive: u32 = 0, attachment: u32 = 0 }
+@repr(C) pub struct Features { s: u32 = 1000059000, next: u64, all: [u32; 55] = [0; 55] }
+/// How many pixels share a colour. `size` alone decides.
+@derive(Copy) @repr(C) pub struct Coarseness { s: u32 = 1000226001, next: u64 = 0, size: Extent, combine: [u32; 2] = [0; 2] }
+/// VkPhysicalDeviceVulkan13Features. The 15 switches in order; `rendering` is number 13.
+@repr(C) pub struct Features13 { s: u32 = 53, next: u64 = 0, before: [u32; 12] = [0; 12], rendering: u32 = 0, after: [u32; 2] = [0; 2] }
+@repr(C) pub struct DeviceInfo { s: u32 = 3, next: std.ffi.Ptr<Features13>, flags: u32 = 0, queue_count: u32 = 1, queues: std.ffi.Ptr<QueueInfo>, layer_count: u32 = 0, layers: u64 = 0, ext_count: u32, exts: std.ffi.Ptr<u64>, features: u64 = 0 }
+
+// Swapchain.
+@derive(Copy) @repr(C) pub struct SurfaceCaps { min_images: u32 = 0, max_images: u32 = 0, now: Extent = Extent {}, min: Extent = Extent {}, max: Extent = Extent {}, layers: u32 = 0, transforms: u32 = 0, transform: u32 = 0, alphas: u32 = 0, usage: u32 = 0 }
+@derive(Copy) @repr(C) pub struct SurfaceFormat { format: u32 = 0, space: u32 = 0 }
+@repr(C) pub struct SwapchainInfo { s: u32 = 1000001000, next: u64 = 0, flags: u32 = 0, surface: Surface, min_images: u32, format: u32, space: u32 = 0, size: Extent, layers: u32 = 1, usage: u32 = IMAGE_COLOR, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0, transform: u32, alpha: u32 = 1, mode: u32, clipped: u32 = 1, old: Swapchain }
+@derive(Copy) @repr(C) pub struct PresentInfo { s: u32 = 1000001001, next: u64 = 0, wait_count: u32 = 1, waits: std.ffi.Ptr<Semaphore>, chain_count: u32 = 1, chains: std.ffi.Ptr<Swapchain>, images: std.ffi.Ptr<u32>, results: u64 = 0 }
+
+// Memory, buffers and images.
+@derive(Copy) @repr(C) pub struct AllocInfo { s: u32 = 5, next: u64 = 0, size: u64, kind: u32 }
+@derive(Copy) @repr(C) pub struct Needs { size: u64 = 0, align: u64 = 0, kinds: u32 = 0 }
+@derive(Copy) @repr(C) pub struct BufferInfo { s: u32 = 12, next: u64 = 0, flags: u32 = 0, size: u64, usage: u32, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0 }
+@repr(C) pub struct ImageInfo { s: u32 = 14, next: u64 = 0, flags: u32 = 0, kind: u32 = 1, format: u32, size: Extent, depth: u32 = 1, mips: u32 = 1, layers: u32 = 1, samples: u32 = 1, tiling: u32 = 0, usage: u32, sharing: u32 = 0, family_count: u32 = 0, families: u64 = 0, layout: u32 = 0 }
+@repr(C) pub struct ViewInfo { s: u32 = 15, next: u64 = 0, flags: u32 = 0, image: Image, kind: u32 = 1, format: u32, swizzle: [u32; 4] = [0; 4], range: Range = Range {} }
+@repr(C) pub struct SamplerInfo { s: u32 = 31, next: u64 = 0, flags: u32 = 0, mag: u32 = 1, min: u32 = 1, mip: u32 = 0, wrap: [u32; 3] = [2; 3], bias: f32 = 0.0, aniso: u32 = 0, max_aniso: f32 = 1.0, compare: u32 = 0, compare_op: u32 = 0, min_lod: f32 = 0.0, max_lod: f32 = 0.0, border: u32 = 0, texels: u32 = 0 }
+@derive(Copy) @repr(C) pub struct Region { offset: u64 = 0, row: u32 = 0, rows: u32 = 0, aspect: u32 = 1, mip: u32 = 0, layer: u32 = 0, layers: u32 = 1, at: [i32; 3] = [0; 3], size: Extent, depth: u32 = 1 }
+
+// Images shared with the desktop. The driver writes to some of these, so they hold addresses as plain numbers.
+@repr(C) pub struct Extension { name: [u8; 256] = [0; 256], version: u32 = 0 }
+@derive(Copy) @repr(C) pub struct DrmDevice { s: u32 = 1000353000, next: u64 = 0, has_primary: u32 = 0, has_render: u32 = 0, primary: [i64; 2] = [0; 2], render_major: i64 = 0, render_minor: i64 = 0 }
+@repr(C) pub struct Properties2 { s: u32 = 1000059001, next: u64, about: Properties = Properties {} }
+@derive(Copy) @repr(C) pub struct Modifier { code: u64 = 0, planes: u32 = 0, features: u32 = 0 }
+@derive(Copy) @repr(C) pub struct Modifiers { s: u32 = 1000158000, next: u64 = 0, count: u32, list: std.ffi.MutPtr<Modifier> }
+@derive(Copy) @repr(C) pub struct FormatAbout { s: u32 = 1000059002, next: u64, features: [u32; 3] = [0; 3] }
+@derive(Copy) @repr(C) pub struct ModifierList { s: u32 = 1000158003, next: u64 = 0, count: u32, list: std.ffi.Ptr<u64> }
+@derive(Copy) @repr(C) pub struct ModifierUsed { s: u32 = 1000158005, next: u64 = 0, code: u64 = 0 }
+@derive(Copy) @repr(C) pub struct SharedImage { s: u32 = 1000072001, next: std.ffi.Ptr<ModifierList>, kinds: u32 = DMA_BUF }
+@derive(Copy) @repr(C) pub struct OnlyFor { s: u32 = 1000127001, next: u64 = 0, image: Image, buffer: u64 = 0 }
+@derive(Copy) @repr(C) pub struct SharedMemory { s: u32 = 1000072002, next: std.ffi.Ptr<OnlyFor>, kinds: u32 = DMA_BUF }
+@derive(Copy) @repr(C) pub struct MemoryFile { s: u32 = 1000074002, next: u64 = 0, memory: Memory, kind: u32 = DMA_BUF }
+@derive(Copy) @repr(C) pub struct Part { aspect: u32 = 0x80, mip: u32 = 0, layer: u32 = 0 }
+@derive(Copy) @repr(C) pub struct PartLayout { offset: u64 = 0, size: u64 = 0, row: u64 = 0, array: u64 = 0, depth: u64 = 0 }
+
+// Descriptors: `PICTURES` combined images and samplers in one binding.
+@derive(Copy) @repr(C) pub struct Binding { binding: u32 = 0, kind: u32 = 1, count: u32 = 4, stages: u32 = SHADER_FRAGMENT, samplers: u64 = 0 }
+@derive(Copy) @repr(C) pub struct SetLayoutInfo { s: u32 = 32, next: u64 = 0, flags: u32 = 0, count: u32 = 1, bindings: std.ffi.Ptr<Binding> }
+@derive(Copy) @repr(C) pub struct PoolSize { kind: u32 = 1, count: u32 = 4 }
+@derive(Copy) @repr(C) pub struct DescriptorPoolInfo { s: u32 = 33, next: u64 = 0, flags: u32 = 0, sets: u32 = 1, count: u32 = 1, sizes: std.ffi.Ptr<PoolSize> }
+@derive(Copy) @repr(C) pub struct SetInfo { s: u32 = 34, next: u64 = 0, pool: DescriptorPool, count: u32 = 1, layouts: std.ffi.Ptr<SetLayout> }
+@derive(Copy) @repr(C) pub struct ImageBinding { sampler: Sampler, view: ImageView, layout: u32 = LAYOUT_SHADER }
+@derive(Copy) @repr(C) pub struct WriteSet { s: u32 = 35, next: u64 = 0, set: DescriptorSet, binding: u32 = 0, element: u32 = 0, count: u32 = 1, kind: u32 = 1, images: std.ffi.Ptr<ImageBinding>, buffers: u64 = 0, texels: u64 = 0 }
+
+// Pipeline.
+@derive(Copy) @repr(C) pub struct PushRange { stages: u32 = SHADER_VERTEX, offset: u32 = 0, size: u32 }
+@derive(Copy) @repr(C) pub struct LayoutInfo { s: u32 = 30, next: u64 = 0, flags: u32 = 0, set_count: u32 = 1, sets: std.ffi.Ptr<SetLayout>, push_count: u32 = 1, pushes: std.ffi.Ptr<PushRange> }
+@derive(Copy) @repr(C) pub struct ShaderInfo { s: u32 = 16, next: u64 = 0, flags: u32 = 0, size: u64, code: std.ffi.Ptr<u8> }
+@derive(Copy) @repr(C) pub struct Stage { s: u32 = 18, next: u64 = 0, flags: u32 = 0, stage: u32, shader: Shader, entry: u64, special: u64 = 0 }
+@derive(Copy) @repr(C) pub struct VertexBinding { binding: u32 = 0, stride: u32, rate: u32 = 0 }
+@derive(Copy) @repr(C) pub struct Attribute { location: u32, binding: u32 = 0, format: u32, offset: u32 }
+@derive(Copy) @repr(C) pub struct VertexInput { s: u32 = 19, next: u64 = 0, flags: u32 = 0, binding_count: u32 = 1, bindings: std.ffi.Ptr<VertexBinding>, count: u32, attributes: std.ffi.Ptr<Attribute> }
+@derive(Copy) @repr(C) pub struct Assembly { s: u32 = 20, next: u64 = 0, flags: u32 = 0, topology: u32 = 3, restart: u32 = 0 }
+@derive(Copy) @repr(C) pub struct ViewportState { s: u32 = 22, next: u64 = 0, flags: u32 = 0, viewport_count: u32 = 1, viewports: u64 = 0, scissor_count: u32 = 1, scissors: u64 = 0 }
+@derive(Copy) @repr(C) pub struct Raster { s: u32 = 23, next: u64 = 0, flags: u32 = 0, clamp: u32 = 0, discard: u32 = 0, fill: u32 = 0, cull: u32 = 0, front: u32 = 1, bias: u32 = 0, bias_values: [f32; 3] = [0.0; 3], line: f32 = 1.0 }
+@derive(Copy) @repr(C) pub struct Samples { s: u32 = 24, next: u64 = 0, flags: u32 = 0, count: u32 = 1, shading: u32 = 0, min_shading: f32 = 0.0, mask: u64 = 0, to_coverage: u32 = 0, to_one: u32 = 0 }
+/// Straight alpha: source alpha over one minus source alpha.
+@derive(Copy) @repr(C) pub struct Blend { on: u32 = 1, src: u32 = 6, dst: u32 = 7, op: u32 = 0, src_a: u32 = 1, dst_a: u32 = 7, op_a: u32 = 0, mask: u32 = 15 }
+@derive(Copy) @repr(C) pub struct BlendState { s: u32 = 26, next: u64 = 0, flags: u32 = 0, logic: u32 = 0, logic_op: u32 = 0, count: u32 = 1, targets: std.ffi.Ptr<Blend>, constants: [f32; 4] = [0.0; 4] }
+@derive(Copy) @repr(C) pub struct Dynamic { s: u32 = 27, next: u64 = 0, flags: u32 = 0, count: u32, states: std.ffi.Ptr<u32> }
+@derive(Copy) @repr(C) pub struct Targets { s: u32 = 1000044002, next: u64 = 0, views: u32 = 0, count: u32 = 1, formats: std.ffi.Ptr<u32>, depth: u32 = 0, stencil: u32 = 0 }
+@repr(C) pub struct PipelineInfo {
+    s: u32 = 28, next: std.ffi.Ptr<Targets>, flags: u32 = 0, stage_count: u32 = 2, stages: std.ffi.Ptr<Stage>
+    vertices: std.ffi.Ptr<VertexInput>, assembly: std.ffi.Ptr<Assembly>, tessellation: u64 = 0, viewport: std.ffi.Ptr<ViewportState>
+    raster: std.ffi.Ptr<Raster>, samples: std.ffi.Ptr<Samples>, depth: u64 = 0, blend: std.ffi.Ptr<BlendState>, dynamic: std.ffi.Ptr<Dynamic>
+    layout: PipelineLayout, pass: u64 = 0, subpass: u32 = 0, base: u64 = 0, base_index: i32 = 0
+}
+
+// Commands and synchronisation.
+@derive(Copy) @repr(C) pub struct CommandPoolInfo { s: u32 = 39, next: u64 = 0, flags: u32 = 0, family: u32 }
+@derive(Copy) @repr(C) pub struct CommandsInfo { s: u32 = 40, next: u64 = 0, pool: CommandPool, level: u32 = 0, count: u32 = 1 }
+@derive(Copy) @repr(C) pub struct BeginInfo { s: u32 = 42, next: u64 = 0, flags: u32 = 0, inherit: u64 = 0 }
+@derive(Copy) @repr(C) pub struct SemaphoreInfo { s: u32 = 9, next: u64 = 0, flags: u32 = 0 }
+/// Makes a semaphore a count that only goes up, once the device was asked for `CountFeature`. `Turn` is what a submission waits for it to reach.
+@derive(Copy) @repr(C) pub struct CountFeature { s: u32 = 1000207000, next: u64 = 0, on: u32 = 1 }
+@derive(Copy) @repr(C) pub struct Counting { s: u32 = 1000207002, next: u64 = 0, kind: u32 = 1, from: u64 = 0 }
+@derive(Copy) @repr(C) pub struct Turn { s: u32 = 1000207003, next: u64 = 0, count: u32 = 1, values: u64, signal_count: u32 = 0, signals: u64 = 0 }
+@derive(Copy) @repr(C) pub struct Signal { s: u32 = 1000207005, next: u64 = 0, on: Semaphore, value: u64 }
+@derive(Copy) @repr(C) pub struct FenceInfo { s: u32 = 8, next: u64 = 0, flags: u32 = 0 }
+@derive(Copy) @repr(C) pub struct MemoryBarrier { s: u32 = 46, next: u64 = 0, src: u32, dst: u32 }
+@repr(C) pub struct Barrier { s: u32 = 45, next: u64 = 0, src: u32, dst: u32, old: u32, new: u32, from_family: u32 = 0xffffffff, to_family: u32 = 0xffffffff, image: Image, range: Range = Range {} }
+@repr(C) pub struct Attachment { s: u32 = 1000044001, next: u64 = 0, view: ImageView, layout: u32 = LAYOUT_COLOR, resolve: u32 = 0, resolve_view: ImageView = ImageView {}, resolve_layout: u32 = 0, load: u32 = 1, store: u32 = 0, clear: [f32; 4] }
+@repr(C) pub struct Rendering { s: u32 = 1000044000, next: u64 = 0, flags: u32 = 0, area: Rect, layers: u32 = 1, views: u32 = 0, count: u32 = 1, colors: std.ffi.Ptr<Attachment>, depth: u64 = 0, stencil: u64 = 0 }
+/// `waits` and `signals` may be null when their count is 0.
+@repr(C) pub struct Submit { s: u32 = 4, next: u64 = 0, wait_count: u32, waits: std.ffi.Ptr<Semaphore>, stages: std.ffi.Ptr<u32>, count: u32 = 1, commands: std.ffi.Ptr<Commands>, signal_count: u32, signals: std.ffi.Ptr<Semaphore> }
+
+/// `alloc` is the unused allocator argument every create and destroy call takes: always `.None`.
+/// Blood lets C fill a slice of plain numbers but not of handles, so three calls return handles as `u64`s.
+pub extern service Vk {
+    // Nested Vulkan pointers must point into scratch memory for the duration of the call.
+    fn copy_features(to: std.ffi.MutPtr<Features13>, from: Features13, n: u64) -> std.ffi.Ptr<Features13> = "memcpy"
+    fn copy_attachment(to: std.ffi.MutPtr<Attachment>, from: Attachment, n: u64) -> std.ffi.Ptr<Attachment> = "memcpy"
+    fn create_instance(info: InstanceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Instance>) -> i32 = "vkCreateInstance"
+    fn destroy_instance(i: Instance, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyInstance"
+    fn physicals(i: Instance, mut n: u32, @ptr mut out: [u64]) -> i32 = "vkEnumeratePhysicalDevices"
+    fn properties(p: Physical, mut out: Properties) = "vkGetPhysicalDeviceProperties"
+    fn families(p: Physical, mut n: u32, @ptr mut out: [Family]) = "vkGetPhysicalDeviceQueueFamilyProperties"
+    fn memory_types(p: Physical, mut out: MemoryTypes) = "vkGetPhysicalDeviceMemoryProperties"
+    fn create_device(p: Physical, info: DeviceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Device>) -> i32 = "vkCreateDevice"
+    fn destroy_device(d: Device, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyDevice"
+    fn wait_idle(d: Device) -> i32 = "vkDeviceWaitIdle"
+    fn extensions(p: Physical, layer: Option<std.ffi.Ptr<u8>>, mut n: u32, @ptr mut out: [Extension]) -> i32 = "vkEnumerateDeviceExtensionProperties"
+    fn features(p: Physical, mut out: Features) = "vkGetPhysicalDeviceFeatures2"
+    fn properties2(p: Physical, mut out: Properties2) = "vkGetPhysicalDeviceProperties2"
+    fn format_about(p: Physical, format: u32, mut out: FormatAbout) = "vkGetPhysicalDeviceFormatProperties2"
+    /// Where the driver keeps a call that libvulkan does not export.
+    fn find(d: Device, name: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "vkGetDeviceProcAddr"
+    fn queue(d: Device, family: u32, index: u32, mut out: Queue) = "vkGetDeviceQueue"
+
+    fn create_surface(i: Instance, info: SurfaceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Surface>) -> i32 = "vkCreateWaylandSurfaceKHR"
+    fn create_windows_surface(i: Instance, info: WindowsSurfaceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Surface>) -> i32 = "vkCreateWin32SurfaceKHR"
+    fn destroy_surface(i: Instance, s: Surface, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroySurfaceKHR"
+    fn can_present(p: Physical, family: u32, s: Surface, mut yes: u32) -> i32 = "vkGetPhysicalDeviceSurfaceSupportKHR"
+    fn surface_caps(p: Physical, s: Surface, mut out: SurfaceCaps) -> i32 = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
+    fn surface_formats(p: Physical, s: Surface, mut n: u32, @ptr mut out: [SurfaceFormat]) -> i32 = "vkGetPhysicalDeviceSurfaceFormatsKHR"
+    fn present_modes(p: Physical, s: Surface, mut n: u32, @ptr mut out: [u32]) -> i32 = "vkGetPhysicalDeviceSurfacePresentModesKHR"
+    fn create_swapchain(d: Device, info: SwapchainInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Swapchain>) -> i32 = "vkCreateSwapchainKHR"
+    fn destroy_swapchain(d: Device, s: Swapchain, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroySwapchainKHR"
+    fn swapchain_images(d: Device, s: Swapchain, mut n: u32, @ptr mut out: [u64]) -> i32 = "vkGetSwapchainImagesKHR"
+    fn acquire(d: Device, s: Swapchain, ns: u64, signal: Option<Semaphore>, fence: Option<Fence>, mut image: u32) -> i32 = "vkAcquireNextImageKHR"
+    fn present(q: Queue, info: PresentInfo) -> i32 = "vkQueuePresentKHR"
+
+    fn alloc(d: Device, info: AllocInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Memory>) -> i32 = "vkAllocateMemory"
+    fn free(d: Device, m: Memory, alloc: Option<std.ffi.Ptr<u8>>) = "vkFreeMemory"
+    fn map(d: Device, m: Memory, offset: u64, size: u64, flags: u32, mut out: Option<std.ffi.MutPtr<u8>>) -> i32 = "vkMapMemory"
+    fn create_buffer(d: Device, info: BufferInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Buffer>) -> i32 = "vkCreateBuffer"
+    fn destroy_buffer(d: Device, b: Buffer, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyBuffer"
+    fn buffer_needs(d: Device, b: Buffer, mut out: Needs) = "vkGetBufferMemoryRequirements"
+    fn bind_buffer(d: Device, b: Buffer, m: Memory, offset: u64) -> i32 = "vkBindBufferMemory"
+    fn create_image(d: Device, info: ImageInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Image>) -> i32 = "vkCreateImage"
+    fn destroy_image(d: Device, i: Image, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyImage"
+    fn image_needs(d: Device, i: Image, mut out: Needs) = "vkGetImageMemoryRequirements"
+    fn part_layout(d: Device, i: Image, part: Part, mut out: PartLayout) = "vkGetImageSubresourceLayout"
+    fn bind_image(d: Device, i: Image, m: Memory, offset: u64) -> i32 = "vkBindImageMemory"
+    fn create_view(d: Device, info: ViewInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<ImageView>) -> i32 = "vkCreateImageView"
+    fn destroy_view(d: Device, v: ImageView, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyImageView"
+    fn create_sampler(d: Device, info: SamplerInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Sampler>) -> i32 = "vkCreateSampler"
+    fn destroy_sampler(d: Device, s: Sampler, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroySampler"
+
+    fn create_set_layout(d: Device, info: SetLayoutInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<SetLayout>) -> i32 = "vkCreateDescriptorSetLayout"
+    fn destroy_set_layout(d: Device, l: SetLayout, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyDescriptorSetLayout"
+    fn create_descriptors(d: Device, info: DescriptorPoolInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<DescriptorPool>) -> i32 = "vkCreateDescriptorPool"
+    fn destroy_descriptors(d: Device, p: DescriptorPool, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyDescriptorPool"
+    fn alloc_set(d: Device, info: SetInfo, mut out: Option<DescriptorSet>) -> i32 = "vkAllocateDescriptorSets"
+    fn write_set(d: Device, n: u32, write: WriteSet, copies: u32, copy: Option<std.ffi.Ptr<u8>>) = "vkUpdateDescriptorSets"
+    fn create_shader(d: Device, info: ShaderInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Shader>) -> i32 = "vkCreateShaderModule"
+    fn destroy_shader(d: Device, s: Shader, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyShaderModule"
+    fn create_layout(d: Device, info: LayoutInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<PipelineLayout>) -> i32 = "vkCreatePipelineLayout"
+    fn destroy_layout(d: Device, l: PipelineLayout, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyPipelineLayout"
+    fn create_pipeline(d: Device, cache: u64, n: u32, info: PipelineInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Pipeline>) -> i32 = "vkCreateGraphicsPipelines"
+    fn destroy_pipeline(d: Device, p: Pipeline, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyPipeline"
+
+    fn create_pool(d: Device, info: CommandPoolInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<CommandPool>) -> i32 = "vkCreateCommandPool"
+    fn destroy_pool(d: Device, p: CommandPool, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyCommandPool"
+    fn alloc_commands(d: Device, info: CommandsInfo, @ptr mut out: [u64]) -> i32 = "vkAllocateCommandBuffers"
+    fn free_commands(d: Device, p: CommandPool, n: u32, @ptr c: [u64]) = "vkFreeCommandBuffers"
+    fn create_semaphore(d: Device, info: SemaphoreInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Semaphore>) -> i32 = "vkCreateSemaphore"
+    fn destroy_semaphore(d: Device, s: Semaphore, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroySemaphore"
+    fn create_fence(d: Device, info: FenceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Fence>) -> i32 = "vkCreateFence"
+    fn destroy_fence(d: Device, f: Fence, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyFence"
+    fn wait_fence(d: Device, n: u32, @ptr f: [Fence], all: u32, ns: u64) -> i32 = "vkWaitForFences"
+    fn reset_fence(d: Device, n: u32, @ptr f: [Fence]) -> i32 = "vkResetFences"
+    fn submit(q: Queue, n: u32, info: Submit, fence: Option<Fence>) -> i32 = "vkQueueSubmit"
+    fn submit_all(q: Queue, n: u32, @ptr list: [Submit], fence: Option<Fence>) -> i32 = "vkQueueSubmit"
+    fn signal(d: Device, info: Signal) -> i32 = "vkSignalSemaphore"
+
+    fn begin(c: Commands, info: BeginInfo) -> i32 = "vkBeginCommandBuffer"
+    fn end(c: Commands) -> i32 = "vkEndCommandBuffer"
+    fn barrier(c: Commands, from: u32, to: u32, flags: u32, n: u32, memory: Option<std.ffi.Ptr<u8>>, m: u32, buffers: Option<std.ffi.Ptr<u8>>, count: u32, b: Barrier) = "vkCmdPipelineBarrier"
+    fn wait_for(c: Commands, from: u32, to: u32, flags: u32, n: u32, memory: MemoryBarrier, m: u32, buffers: Option<std.ffi.Ptr<u8>>, count: u32, images: Option<std.ffi.Ptr<u8>>) = "vkCmdPipelineBarrier"
+    fn begin_rendering(c: Commands, info: Rendering) = "vkCmdBeginRendering"
+    fn end_rendering(c: Commands) = "vkCmdEndRendering"
+    fn bind_pipeline(c: Commands, point: u32, p: Pipeline) = "vkCmdBindPipeline"
+    fn bind_set(c: Commands, point: u32, l: PipelineLayout, first: u32, n: u32, @ptr sets: [DescriptorSet], m: u32, offsets: Option<std.ffi.Ptr<u8>>) = "vkCmdBindDescriptorSets"
+    fn bind_vertices(c: Commands, first: u32, n: u32, @ptr b: [Buffer], @ptr offsets: [u64]) = "vkCmdBindVertexBuffers"
+    fn set_viewport(c: Commands, first: u32, n: u32, v: Viewport) = "vkCmdSetViewport"
+    fn set_scissor(c: Commands, first: u32, n: u32, r: Rect) = "vkCmdSetScissor"
+    fn push(c: Commands, l: PipelineLayout, stages: u32, offset: u32, size: u32, @ptr v: [f32]) = "vkCmdPushConstants"
+    fn bind_indices(c: Commands, b: Buffer, offset: u64, kind: u32) = "vkCmdBindIndexBuffer"
+    fn draw_indexed_indirect(c: Commands, b: Buffer, offset: u64, n: u32, stride: u32) = "vkCmdDrawIndexedIndirect"
+    fn draw_indirect(c: Commands, b: Buffer, offset: u64, n: u32, stride: u32) = "vkCmdDrawIndirect"
+    fn copy_to_image(c: Commands, from: Buffer, to: Image, layout: u32, n: u32, r: Region) = "vkCmdCopyBufferToImage"
+    fn copy_to_buffer(c: Commands, from: Image, layout: u32, to: Buffer, n: u32, r: Region) = "vkCmdCopyImageToBuffer"
+}
+
+/// Vulkan reports errors as negative results.
+@inline
+pub fn ok(code: i32, what: str) fails { screen.Broken } { if code < 0 { fail screen.Broken { what: what.clone(), code: code } } }
+
+/// The handle a create call wrote.
+pub fn made<T: std.Copy>(code: i32, move out: Option<T>, what: str) -> T fails { screen.Broken } {
+    ok(code, what)?
+    let .Some(v) = move out else { fail screen.Broken { what: what.clone(), code: code } }
+    v
+}

@@ -1,0 +1,123 @@
+/// A browser tab. `web/window.js` answers these calls: it owns the canvas, WebGL and the DOM's events.
+///
+/// Some of them suspend. The page goes on while the game waits inside the call, thanks to WebAssembly's JS Promise
+/// Integration, so the rest of the game can loop and wait as it does on a desktop.
+namespace screen.web
+
+pub extern service Page {
+    /// Nanoseconds on the page's clock, which its events also use.
+    fn now() -> f64 = "aim_web_now"
+    /// Suspends for this many milliseconds.
+    fn sleep(ms: f64) = "aim_web_sleep"
+    /// Suspends until there is an event or `ms` have passed. For ever below zero.
+    fn wait(ms: i32) = "aim_web_wait"
+    /// Suspends until it is time to draw a frame of play. 0 while the tab is hidden.
+    fn frame() -> i32 = "aim_web_frame"
+    /// Move the oldest events into `out`, `WORDS` numbers each. How many there were.
+    fn events(mut out: [f64]) -> u32 = "aim_web_events"
+    /// The canvas's width and height in pixels, and how many of them make a CSS pixel.
+    fn size(mut out: [f64]) = "aim_web_size"
+    fn title(words: [u8]) = "aim_web_title"
+    fn fill(on: i32) = "aim_web_fill"
+    /// Draw each frame of play late in its refresh, or at the start.
+    fn pace(late: i32) = "aim_web_pace"
+    /// Suspends until the mouse is ours. 0 if the browser refuses.
+    fn grab() -> i32 = "aim_web_grab"
+    fn release() = "aim_web_release"
+    fn offer(words: [u8]) = "aim_web_offer"
+    /// Put the pasted text, or the dropped file's path, in `out`. Its whole length.
+    fn paste(mut out: [u8]) -> u32 = "aim_web_paste"
+    fn dropped(mut out: [u8]) -> u32 = "aim_web_dropped"
+    /// Upload one of the pictures as straight RGBA.
+    fn picture(at: u32, w: u32, h: u32, pixels: [u8]) = "aim_web_picture"
+    /// The room, and where each part of it ends.
+    fn build(room: [screen.Corner], ends: [u32]) = "aim_web_build"
+    /// Draw over the colour `back`. `eye` has the three rows of a `screen.Eye`, or nothing to leave out the room.
+    fn draw(vertices: [screen.Vertex], back: u32, eye: [f32], shown: u32) = "aim_web_draw"
+    /// The time between refreshes, in nanoseconds.
+    fn period() -> f64 = "aim_web_period"
+}
+
+/// An event is its kind, four numbers whose meaning depends on it, and when it happened.
+const WORDS: u64 = 6
+const ROOM: u64 = 128
+
+pub struct Window {
+    pub w: u32 = 1, pub h: u32 = 1, pub scale: f64 = 1.0
+    events: Vec<screen.Event> = [], next: u64 = 0
+    raw: Vec<f64>
+}
+
+pub fn Window.open() -> Window needs { Page } {
+    let w = Window { raw: Vec.filled<f64>(WORDS * ROOM, 0.0) }
+    w.measure()
+    w
+}
+
+fn Window.measure(mut w: Window) needs { Page } {
+    let size: [f64; 3] = [0.0; 3]
+    Page.size(mut size)
+    w.w = size[0].to_u32()
+    w.h = size[1].to_u32()
+    w.scale = size[2]
+}
+
+pub fn Window.next(mut w: Window) -> Option<screen.Event> {
+    if w.next == w.events.len() {
+        w.events.clear()
+        w.next = 0
+        return .None
+    }
+    w.next += 1
+    .Some(w.events[w.next - 1])
+}
+
+pub fn Window.pump(mut w: Window, ms: i32) needs { Page } {
+    if ms != 0 { Page.wait(ms) }
+    loop {
+        let n = Page.events(mut w.raw).to_u64()
+        for i in 0..n { w.hear(i * WORDS) }
+        if n < ROOM { return }
+    }
+}
+
+/// The kinds of event, as `web/window.js` numbers them.
+fn Window.hear(mut w: Window, i: u64) needs { Page } {
+    let a = w.raw[i + 1]
+    let b = w.raw[i + 2]
+    let c = w.raw[i + 3]
+    let d = w.raw[i + 4]
+    let at = w.raw[i + 5].to_u64()
+    let kind = w.raw[i].to_u32()
+    if kind == 3 { screen.point(mut w.events, w.next, a, b); return }
+    let event = match kind {
+        1 => { w.measure(); screen.Event.Redraw }
+        2 => screen.Event.Blur
+        4 => screen.Event.Motion { dx: a.to_f32(), dy: b.to_f32(), at: at }
+        5 => screen.Event.Button { button: a.to_u32(), down: b != 0.0, x: c, y: d, at: at }
+        6 => screen.Event.Wheel { dx: a.to_f32(), dy: b.to_f32(), at: at }
+        // The last number has a bit each for Control, Shift and repeating.
+        7 => screen.Event.Key { sym: a.to_u32(), text: b.to_u8(), ctrl: (c.to_u32() & 1) != 0, shift: (c.to_u32() & 2) != 0, repeat: (c.to_u32() & 4) != 0, at: at }
+        8 => screen.Event.KeyUp { sym: a.to_u32(), at: at }
+        9 => screen.Event.Drop { x: a, y: b }
+        _ => { return }
+    }
+    w.events.push(event)
+}
+
+/// Losing the mouse, or never getting it, is a `Blur`, which pauses the run.
+pub fn Window.grab(mut w: Window) needs { Page } { if Page.grab() == 0 { w.events.push(.Blur) } }
+
+fn text(n: u32, bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes[..std.num.min(n.to_u64(), bytes.len())]) }
+
+pub fn paste() -> str needs { Page } {
+    let bytes = Vec.filled<u8>(4096, 0)
+    let n = Page.paste(mut bytes)
+    text(n, bytes)
+}
+
+pub fn dropped() -> str needs { Page } {
+    let bytes = Vec.filled<u8>(1024, 0)
+    let n = Page.dropped(mut bytes)
+    text(n, bytes)
+}

@@ -1,0 +1,55 @@
+/// Links and files that open the game. An installed game registers both with the system.
+///
+/// Links such as `breezyaim://replay/RUN` come from the website's leaderboards. Any page can send one, so they name a run on the
+/// leaderboard server and nothing else. Files are replays that someone shared (`sharing.blood`).
+namespace aim
+
+const REPLAY_LINK: str = "breezyaim://replay/"
+
+/// The run that a link names.
+fn linked_run(link: str) -> Option<str> {
+    if !link.starts_with(REPLAY_LINK) { return .None }
+    let run = link[REPLAY_LINK.len()..].clone()
+    if run.len() == 32 && all_hex(run) { .Some(run) } else { .None }
+}
+
+/// Whether macOS has handed the open game a link or a file. Other systems start another copy of the game for each.
+fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked() }
+
+/// Check the run that a link or a file leads to, then watch it in this window. The system gives a file as a path or an address.
+fn Game.watch_from(mut g: Game, home: str, link: str)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?)? }
+    let .Some(run) = linked_run(link) else { fail Problem { message: "This link doesn't lead to a replay" } }
+    let answer = g.request(Online.open(home)?, .Run { run: run }, "Opening replay")?
+    if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
+}
+
+/// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
+fn open_link(home: str, link: str)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let g = Game.open(read_settings(home)?)?
+    let problem = try { g.watch_from(home, link)?; "" } catch {
+        Problem { message } => message.clone()
+    }
+    if !problem.is_empty() && !g.closed {
+        if g.desk.is_empty() { fail Problem { message: problem } }
+        g.show_broken_link(problem)?
+    }
+    Game.close(move g)?
+}
+
+fn Game.show_broken_link(mut g: Game, problem: str) needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let buttons: Vec<Button> = [Button { act: .Back, x: 221.0, y: 201.0, w: 134.0, label: "Close" }]
+    let info = std.text.join(broken(ascii(problem), 76), "\n")
+    let hot = Act.None
+    loop {
+        g.message_page("Replay", "Can't open this replay", info, buttons, hot)?
+        match g.wait()? {
+            .Close | .Key { sym: ESCAPE | RETURN, .. } => { return }
+            .Button { button: 1, down: true, x, y, .. } => { if hit(buttons, page_place(g.canvas), x, y) == .Back { return } }
+            .Point { x, y } => { hot = hit(buttons, page_place(g.canvas), x, y) }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,90 @@
+/// Replay-only feedback for drills about moving at the target's speed.
+namespace aim
+
+@derive(std.Json)
+struct Matching {
+    /// How much of the tracking was within a quarter of the target's speed, and how much was slower or faster than that.
+    right_pct: f64, slow_pct: f64, fast_pct: f64
+    /// Speed-ups and slowdowns without a turn, how many were matched before the next, and the mean time that took.
+    changes: u64, matched: u64, match_ms: Option<f64> = .None
+    /// When the longest stretch at the wrong speed began.
+    @std.Json(omit_empty: true) worst_ms: Option<u64> = .None
+}
+
+/// How far from the target's speed still counts as matching it.
+const PACE_SLACK: f64 = 0.25
+/// A new speed is matched once it has been held this long.
+const PACE_HOLD: u64 = 150
+/// A change of speed smaller than this share is not worth measuring.
+const PACE_CHANGE: f64 = 0.2
+
+/// The crosshair's speed along the target's path, as a share of the target's. `None` if the target hardly moves.
+fn Paths.share(p: Paths, i: u64) -> Option<f64> {
+    let x = speed_at(p.led[0], i)
+    let y = speed_at(p.led[1], i)
+    let square = x * x + y * y
+    if square < 4.0 { return .None }
+    .Some((speed_at(p.broad[0], i) * x + speed_at(p.broad[1], i) * y) / square)
+}
+
+/// When the target starts to speed up or slow down sideways without turning.
+fn Paths.changes(p: Paths) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = p.samples.len()
+    let i: u64 = 1000
+    while i + 100 < n {
+        let was = speed_at(p.target[0], i)
+        let soon = speed_at(p.target[0], i + 100)
+        // Two speeds the same way, neither of them part of a turn.
+        if was * soon <= 0.0 || std.f64.min(std.f64.abs(was), std.f64.abs(soon)) < 2.0 || std.f64.abs(soon - was) < 0.1 * std.f64.abs(was) { i += 10; continue }
+        // Follow it until the speed settles.
+        let end = i + 100
+        while end + 20 < n && std.f64.abs(speed_at(p.target[0], end + 20) - speed_at(p.target[0], end)) > 0.01 * std.f64.abs(was) { end += 20 }
+        let new = speed_at(p.target[0], end)
+        if new * was > 0.0 && std.f64.abs(new - was) >= PACE_CHANGE * std.f64.abs(was) { out.push(i) }
+        i = end + 10
+    }
+    out
+}
+
+/// `steady` is the tracking that counts, without the time just after a turn.
+fn Paths.pace(p: Paths, steady: [bool]) -> Option<Matching> {
+    let n = p.samples.len()
+    let total: u64 = 0
+    let slow: u64 = 0
+    let fast: u64 = 0
+    let off: u64 = 0
+    let longest: u64 = 0
+    let worst: Option<u64> = .None
+    for i in 0..n {
+        let share = if steady[i] { p.share(i) } else { Option<f64>.None }
+        let .Some(x) = share else { off = 0; continue }
+        total += 1
+        if x < 1.0 - PACE_SLACK { slow += 1 } else if x > 1.0 + PACE_SLACK { fast += 1 } else { off = 0; continue }
+        off += 1
+        if off > longest { longest = off; worst = .Some(i + 1 - off) }
+    }
+    if total < LEAST_TRACKING { return .None }
+    let changes = p.changes()
+    let turns = p.turns(0)
+    let matched: u64 = 0
+    let took: u64 = 0
+    let counted: u64 = 0
+    for k in 0..changes.len() {
+        let at = changes[k]
+        // Until the next change or turn. One that comes too soon leaves no time to match this one.
+        let until = if k + 1 < changes.len() { changes[k + 1] } else { n }
+        for t in turns { if t.0 > at { until = std.num.min(until, t.0) } }
+        if until < at + 400 { continue }
+        counted += 1
+        let held: u64 = 0
+        for i in at..until {
+            let near = if p.share(i) is .Some(x) { std.f64.abs(x - 1.0) <= PACE_SLACK } else { false }
+            held = if near { held + 1 } else { 0 }
+            if held == PACE_HOLD { matched += 1; took += i + 1 - PACE_HOLD - at; break }
+        }
+    }
+    let of = 100.0 / total.to_f64()
+    .Some(Matching { right_pct: round_to(100.0 - (slow + fast).to_f64() * of, 1), slow_pct: round_to(slow.to_f64() * of, 1), fast_pct: round_to(fast.to_f64() * of, 1)
+        changes: counted, matched: matched, match_ms: if matched >= FEWEST_MOVES { .Some(round_to(took.to_f64() / matched.to_f64(), 0)) } else { .None }, worst_ms: worst })
+}

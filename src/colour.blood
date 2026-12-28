@@ -1,0 +1,300 @@
+/// Colour settings: the presets, any other colour, and the box they are picked from.
+namespace aim
+
+/// The presets of everything but the room and the menus, in the order of INKS.
+const COLOURS: [u32; 12] = [WHITE, 0xe2f6ff, 0x57ffd6, 0x00ff00, 0xbaff4a, 0xffcf4c, 0xff6f60, 0xff4a3d, 0xff5c9a, 0xbe98ff, 0x5caaff, DARK]
+/// The settings that hold a colour: a preset's place in CHOICES, or CUSTOM plus any other colour.
+const PAINTS: [u64; 7] = [THEME, TARGET, FEEDBACK, CROSSHAIR_COLOUR, CROSSHAIR_FEEDBACK, CROSSHAIR_OUTLINE, ACCENT]
+const CUSTOM: u32 = 0x1000000
+
+fn is_colour(at: u64) -> bool { PAINTS.any({ paint => paint == at }) }
+
+/// The colour of a preset, or `None` for off. A room or menu theme goes by its main one.
+fn preset_colour(at: u64, i: u64) -> Option<u32> {
+    if at == THEME { return .Some(THEMES[i].wall) }
+    if at == ACCENT { return .Some(SKINS[i][0]) }
+    if at == TARGET || at == CROSSHAIR_COLOUR { return .Some(COLOURS[i]) }
+    if i == 0 { .None } else { .Some(COLOURS[i - 1]) }
+}
+
+fn presets(at: u64) -> u64 { CHOICES[at].1.split(" ").len() }
+
+fn Look.colour(l: Look, at: u64) -> Option<u32> {
+    let n = l.choices[at]
+    if n >= CUSTOM { .Some(n - CUSTOM) } else { preset_colour(at, n.to_u64()) }
+}
+
+/// What to save for a colour. One that matches a preset becomes it.
+fn colour_choice(at: u64, rgb: u32) -> u32 {
+    for i in 0..presets(at) { if preset_colour(at, i) == .Some(rgb) { return i.to_u32() } }
+    CUSTOM + rgb
+}
+
+/// Six digits, without the `#`.
+fn hex_colour(rgb: u32) -> str {
+    let out = ""
+    std.text.push_hex_u64(mut out, rgb.to_u64(), 6)
+    out
+}
+
+/// Six digits, with or without the `#`, which starts a comment in most shells.
+fn parse_hex(text: str) -> Option<u32> {
+    let from: u64 = if text.starts_with("#") { 1 } else { 0 }
+    if text.len() != from + 6 { return .None }
+    let out: u32 = 0
+    for i in from..text.len() {
+        let b = text.byte(i).to_u32()
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        out = out * 16 + digit
+    }
+    .Some(out)
+}
+
+/// The value of any choice, as files and tools write it.
+fn Look.choice_name(l: Look, at: u64) -> str {
+    let n = l.choices[at]
+    if n >= CUSTOM { "#${hex_colour(n - CUSTOM)}" } else { option_at(CHOICES[at].1, n.to_u64()) }
+}
+
+/// Read a colour setting. `on` is from before these had every colour.
+fn read_colour(at: u64, name: str) -> Option<u32> {
+    if option_index(CHOICES[at].1, name) is .Some(i) { return .Some(i.to_u32()) }
+    if name == "on" && at == FEEDBACK { return .Some(colour_choice(at, 0x57ffd6)) }
+    if name == "on" && at == CROSSHAIR_OUTLINE { return .Some(colour_choice(at, DARK)) }
+    let rgb = parse_hex(name) ?? { return .None }
+    .Some(colour_choice(at, rgb))
+}
+
+/// How bright a colour looks, up to 255.
+fn brightness(rgb: u32) -> u32 { ((rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114) / 1000 }
+
+/// Move each channel by the one in `by`: up, or down for a bright colour, which has no room above it.
+fn shift_channels(rgb: u32, by: u32) -> u32 {
+    let down = brightness(rgb) > 160
+    let out: u32 = 0
+    for shift in [0u32, 8, 16] {
+        let from = (rgb >> shift) & 255
+        let step = (by >> shift) & 255
+        out |= (if down { from.saturating_sub(step) } else { std.num.min(255u32, from + step) }) << shift
+    }
+    out
+}
+
+/// Hue from 0 to 6, then saturation and value from 0 to 1.
+@derive(Copy) struct Hsv { h: f64 = 0.0, s: f64 = 0.0, v: f64 = 0.0 }
+
+fn Hsv.rgb(c: Hsv) -> u32 {
+    let out: u32 = 0
+    for i in 0..3u32 {
+        // Red peaks at 0, green at 2 and blue at 4.
+        let away = std.f64.abs(c.h - 2.0 * i.to_f64())
+        if i == 0 { away = std.f64.min(away, 6.0 - away) }
+        let part = 1.0 - c.s * std.f64.clamp(away - 1.0, 0.0, 1.0)
+        out = out << 8 | std.f64.round(255.0 * c.v * part).to_u32()
+    }
+    out
+}
+
+fn to_hsv(rgb: u32) -> Hsv {
+    let r = (rgb >> 16).to_f64() / 255.0
+    let g = ((rgb >> 8) & 255).to_f64() / 255.0
+    let b = (rgb & 255).to_f64() / 255.0
+    let top = std.f64.max(r, std.f64.max(g, b))
+    let span = top - std.f64.min(r, std.f64.min(g, b))
+    if span == 0.0 { return Hsv { v: top } }
+    let h = if top == r { (g - b) / span } else if top == g { 2.0 + (b - r) / span } else { 4.0 + (r - g) / span }
+    Hsv { h: if h < 0.0 { h + 6.0 } else { h }, s: span / top, v: top }
+}
+
+@derive(Copy, Eq) enum Dragging { None, Shade, Hue }
+
+/// The box a colour is picked from. Every change shows at once, and cancelling puts back `before`.
+struct Picker {
+    /// Nothing is being picked when this is `None`.
+    row: Option<u64> = .None, before: u32 = 0
+    /// Kept apart from the setting, because grey has no hue and black no saturation either.
+    hsv: Hsv = Hsv {}, grip: Dragging = .None
+    /// The preset under the mouse, and digits typed so far.
+    over: Option<u64> = .None, typed: str = "", notice: str = ""
+}
+
+const SWATCHES_TOP: f64 = 101.0
+/// Presets in a line, and how far apart they are.
+const ACROSS: u64 = 7
+const SWATCH_W: f64 = 40.0
+const SWATCH_H: f64 = 20.0
+/// Saturation goes across the shades and value up. The hues are below.
+const SHADES_TOP: f64 = 146.0
+const SHADES_W: f64 = 200.0
+const SHADES_H: f64 = 68.0
+const HUES_TOP: f64 = 220.0
+const HUES_H: f64 = 14.0
+const PICKED: f64 = 222.0
+
+fn Picker.open(mut p: Picker, row: u64, look: Look) {
+    let at = ROWS[row].at
+    p = Picker { row: .Some(row), before: look.choices[at], hsv: to_hsv(look.colour(at) ?? WHITE) }
+}
+
+fn preset_place(i: u64) -> (f64, f64) { (LEFT + SWATCH_W * (i % ACROSS).to_f64(), SWATCHES_TOP + SWATCH_H * (i / ACROSS).to_f64()) }
+
+fn preset_at(at: u64, x: f64, y: f64) -> Option<u64> {
+    for i in 0..presets(at) {
+        let p = preset_place(i)
+        if x >= p.0 && x < p.0 + SWATCH_W && y >= p.1 && y < p.1 + SWATCH_H { return .Some(i) }
+    }
+    .None
+}
+
+fn Picker.choose(mut p: Picker, mut look: Look, at: u64, choice: u32) {
+    look.choices[at] = choice
+    if look.colour(at) is .Some(rgb) { p.hsv = to_hsv(rgb) }
+    p.typed = ""
+}
+
+fn Picker.drag(mut p: Picker, mut look: Look, at: u64, x: f64, y: f64) {
+    let along = std.f64.clamp((x - LEFT) / SHADES_W, 0.0, 1.0)
+    match p.grip {
+        .None => { return }
+        .Shade => { p.hsv.s = along; p.hsv.v = 1.0 - std.f64.clamp((y - SHADES_TOP) / SHADES_H, 0.0, 1.0) }
+        .Hue => {
+            p.hsv.h = std.f64.min(5.999, 6.0 * along)
+            // A grey would stay the same whatever the hue.
+            if p.hsv.s == 0.0 { p.hsv.s = 1.0 }
+            if p.hsv.v == 0.0 { p.hsv.v = 1.0 }
+        }
+    }
+    look.choices[at] = colour_choice(at, p.hsv.rgb())
+    p.typed = ""
+}
+
+/// Add typed or pasted digits. The sixth sets the colour, and one after that starts again.
+fn Picker.enter(mut p: Picker, mut look: Look, at: u64, text: str) {
+    if text.len() > 1 {
+        if parse_hex(text) is .Some(rgb) { p.choose(mut look, at, colour_choice(at, rgb)) } else { p.notice = "Not a hex colour" }
+        return
+    }
+    if p.typed.len() == 6 { p.typed = "" }
+    // Whether it is a digit.
+    if parse_hex("00000$text").is_none() { return }
+    p.typed.push(text)
+    if parse_hex(p.typed) is .Some(rgb) {
+        let typed = p.typed.clone()
+        p.choose(mut look, at, colour_choice(at, rgb))
+        p.typed = typed
+    }
+}
+
+/// Handle one event, with the mouse at `x`, `y` in the menu's units.
+fn Picker.handle(mut p: Picker, mut g: Game, row: u64, e: screen.Event, x: f64, y: f64) -> Edited needs { Stage } fails { Problem } {
+    let at = ROWS[row].at
+    match e {
+        .Point { .. } => {
+            p.over = if p.grip == .None { preset_at(at, x, y) } else { .None }
+            p.drag(mut g.look, at, x, y)
+        }
+        .Button { button: 1, down, .. } => {
+            p.grip = .None
+            if !down { return .Still }
+            p.notice = ""
+            if preset_at(at, x, y) is .Some(i) { p.choose(mut g.look, at, i.to_u32()); return .Still }
+            if y >= 246.0 && y < 268.0 {
+                if x >= LEFT && x < 150.0 { return .Cancelled }
+                if x >= 158.0 && x < RIGHT { return p.finish() }
+            }
+            if x < LEFT || x >= LEFT + SHADES_W { return .Still }
+            if y >= SHADES_TOP && y < SHADES_TOP + SHADES_H { p.grip = .Shade }
+            if y >= HUES_TOP && y < HUES_TOP + HUES_H { p.grip = .Hue }
+            p.drag(mut g.look, at, x, y)
+        }
+        .Key { sym, text, ctrl, .. } => {
+            p.notice = ""
+            let n = presets(at)
+            let now = g.look.choices[at].to_u64()
+            // Any other colour is before the first preset.
+            let step: Option<u64> = match sym {
+                0xff1b => { return .Cancelled }
+                0xff0d | 0xff8d => { return p.finish() }
+                0xff51 => .Some(if now >= n || now == 0 { n - 1 } else { now - 1 })
+                0xff53 => .Some(if now >= n { 0 } else { (now + 1) % n })
+                0xff52 => .Some(if now >= n { 0 } else if now >= ACROSS { now - ACROSS } else { now })
+                0xff54 => .Some(if now >= n { 0 } else if now + ACROSS < n { now + ACROSS } else { now })
+                _ => .None
+            }
+            if step is .Some(i) { p.choose(mut g.look, at, i.to_u32()); return .Still }
+            if sym == 0xff08 { if !p.typed.is_empty() { p.typed = p.typed[0..p.typed.len() - 1].clone() }; return .Still }
+            if ctrl {
+                if sym == 'c' && g.look.colour(at) is .Some(rgb) { g.share("#${hex_colour(rgb)}")? }
+                if sym == 'v' { p.enter(mut g.look, at, g.paste().trim()) }
+            } else if text > 32 && text < 127 {
+                let typed = ""
+                std.text.push_byte(mut typed, text)
+                p.enter(mut g.look, at, typed)
+            }
+        }
+        _ => {}
+    }
+    .Still
+}
+
+fn Picker.finish(mut p: Picker) -> Edited {
+    if p.typed.is_empty() || p.typed.len() == 6 { return .Done }
+    p.notice = "Type 6 digits"
+    .Still
+}
+
+/// A colour in a dark edge, or an empty box for off.
+fn Canvas.swatch_box(mut c: Canvas, x: f64, y: f64, w: f64, h: f64, colour: Option<u32>, chosen: bool) {
+    // Black needs a light edge too.
+    c.box(x, y, w, h, 5.0, if chosen { WHITE } else { c.t.button })
+    c.box(x + 1.5, y + 1.5, w - 3.0, h - 3.0, 4.0, DARK)
+    if colour is .Some(rgb) { c.box(x + 2.5, y + 2.5, w - 5.0, h - 5.0, 3.0, rgb) } else { c.label_in(x + w / 2.0, y + h / 2.0 - 4.0, "Off", WHITE) }
+}
+
+fn Canvas.picker(mut c: Canvas, p: Picker, look: Look) {
+    let .Some(row) = p.row else { return }
+    let at = ROWS[row].at
+    let now = look.choices[at]
+    c.card(5.0, 70.0, MENU_W - 10.0, 210.0, c.t.panel)
+    let title = ROWS[row].help
+    c.heading(LEFT, 82.0, title, std.f64.min(1.2, (RIGHT - LEFT - 4.0) / width(LOUD, title, 1.0)), c.t.main)
+    for i in 0..presets(at) {
+        let b = preset_place(i)
+        let chosen = now == i.to_u32()
+        if chosen || p.over == .Some(i) { c.box(b.0 - 0.5, b.1 - 0.5, SWATCH_W - 1.0, SWATCH_H, 6.0, if chosen { c.t.main } else { c.t.dim }) }
+        c.swatch_box(b.0 + 1.5, b.1 + 1.5, SWATCH_W - 5.0, SWATCH_H - 4.0, preset_colour(at, i), chosen)
+    }
+
+    // Ink is flat, so both are made of small tiles.
+    c.fill(LEFT - 1.0, SHADES_TOP - 1.0, SHADES_W + 2.0, SHADES_H + 2.0, DARK)
+    for i in 0..50u64 {
+        for j in 0..34u64 {
+            let shade = Hsv { h: p.hsv.h, s: i.to_f64() / 49.0, v: 1.0 - j.to_f64() / 33.0 }
+            c.fill(LEFT + 4.0 * i.to_f64(), SHADES_TOP + 2.0 * j.to_f64(), 4.0, 2.0, shade.rgb())
+        }
+    }
+    c.fill(LEFT - 1.0, HUES_TOP - 1.0, SHADES_W + 2.0, HUES_H + 2.0, DARK)
+    for i in 0..100u64 { c.fill(LEFT + 2.0 * i.to_f64(), HUES_TOP, 2.0, HUES_H, Hsv { h: i.to_f64() * 0.06, s: 1.0, v: 1.0 }.rgb()) }
+    let along = LEFT + SHADES_W * p.hsv.h / 6.0
+    c.box(along - 3.0, HUES_TOP - 2.0, 6.0, HUES_H + 4.0, 3.0, DARK)
+    c.box(along - 2.0, HUES_TOP - 1.0, 4.0, HUES_H + 2.0, 2.0, WHITE)
+    let x = LEFT + SHADES_W * p.hsv.s
+    let y = SHADES_TOP + SHADES_H * (1.0 - p.hsv.v)
+    c.box(x - 5.0, y - 5.0, 10.0, 10.0, 5.0, DARK)
+    c.box(x - 4.0, y - 4.0, 8.0, 8.0, 4.0, WHITE)
+    c.box(x - 2.5, y - 2.5, 5.0, 5.0, 2.5, p.hsv.rgb())
+
+    // What is picked, its name and its digits.
+    c.swatch_box(PICKED, SHADES_TOP - 1.0, RIGHT - PICKED, 40.0, look.colour(at), false)
+    let middle = (PICKED + RIGHT) / 2.0
+    let shown = p.over ?? now.to_u64()
+    let name = if !p.notice.is_empty() { p.notice.clone() } else if shown >= CUSTOM.to_u64() { "Custom" } else { capital(option_at(CHOICES[at].1, shown)) }
+    let size = std.f64.min(1.0, (RIGHT - PICKED) / width(BODY, name, 1.0))
+    c.glyphs(middle - width(BODY, name, size) / 2.0, 193.0, BODY, name, size, ink(if p.notice.is_empty() { WHITE } else { ALARM }, GLYPH))
+    c.box(PICKED, 212.0, RIGHT - PICKED, 22.0, 5.0, c.t.well)
+    let digits = if !p.typed.is_empty() { std.text.upper(p.typed) } else if look.colour(at) is .Some(rgb) { std.text.upper(hex_colour(rgb)) } else { "" }
+    c.typed(PICKED + 5.0, 219.0, "#$digits", WHITE)
+    if digits.len() < 6 { c.fill(PICKED + 13.0 + 8.0 * digits.len().to_f64(), 217.0, 1.0, 11.0, c.t.second) }
+    c.button(LEFT, 246.0, 136.0, "Esc  Cancel", ButtonStyle {})
+    c.button(158.0, 246.0, 136.0, "Enter  Done", ButtonStyle { primary: true })
+}

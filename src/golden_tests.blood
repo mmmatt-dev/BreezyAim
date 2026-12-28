@@ -1,0 +1,73 @@
+/// Exact results that saved and leaderboard replays depend on, down to the last bit.
+/// If one of these fails, those replays stop matching. Don't paste in the new number. Find what changed, and keep the old
+/// behaviour as `simulation_angle` does, or hold the change back. A Blood upgrade can do this without saying so.
+namespace aim
+
+test "maths and seeded random numbers give the same bits as ever" {
+    let names = "sin cos tan asin atan atan2 hypot sqrt uniform".split(" ")
+    let want: [u64; 9] = [
+        9509544408952386956, // sin
+        16392871738912551134, // cos
+        16414754125481912043, // tan
+        5778171600190250925, // asin
+        1848983850656482470, // atan
+        12376876980534719066, // atan2
+        11165171707452359618, // hypot
+        12867249092695869394, // sqrt
+        16189753553697628586, // uniform
+    ]
+    let got: [u64; 9] = [0; 9]
+    let rng = std.rand.seeded(7)
+    for _ in 0..100000u64 {
+        let x = rng.range_f64(-3.2, 3.2)
+        let y = rng.range_f64(-1.0, 1.0)
+        let results = [std.f64.sin(x), std.f64.cos(x), std.f64.tan(y), std.f64.asin(y), std.f64.atan(x), std.f64.atan2(y, x),
+            std.f64.hypot(x * 300.0, y * 300.0), std.f64.sqrt(y * y + 1.0), rng.unit()]
+        for i in 0..9u64 { got[i] = fingerprint(got[i], results[i].to_bits()) }
+    }
+    let changed: Vec<str> = []
+    for i in 0..9u64 { if got[i] != want[i] { changed.push(names[i].clone()) } }
+    assert std.text.join(changed, ", ") == ""
+}
+
+test "every kind of scenario plays out exactly as it always has" {
+    let list = drafts()
+    list.append_move(range_drafts())
+    list.append_move(movement_drills())
+    list.push(wall_fixture())
+    // Whole counts, so that the inputs never depend on any maths. Turn, walk and shoot.
+    let events: Vec<Input> = []
+    for ms in 1..10000u64 {
+        let across: f32 = if ms / 700 % 2 == 0 { 9.0 } else { -8.0 }
+        events.push(move_at(ms * MS, across, if ms / 450 % 2 == 0 { 2.0 } else { -2.0 }))
+        if ms % 600 == 0 { for way in 0..4u32 { events.push(walking_at(ms * MS, way, (ms / 600 + way.to_u64()) % 4 < 2)) } }
+        if ms % 130 == 0 { events.push(press_at(ms * MS, (ms / 130 % 2).to_u32())) }
+    }
+    let want: [u64; 15] = [
+        1062349160493094533, // Tracking Draft
+        11115812374815028364, // Long Short Draft
+        16578076555318924799, // Blink Draft
+        5690770827932510795, // Float Draft
+        16103247178442515628, // Footwork Draft
+        1283127355817568161, // Switch Draft
+        1056635869303652741, // Click Draft
+        9632652183322947095, // Two Tap Draft
+        9978458490275650220, // Trigger Draft
+        4931760418456006056, // Strafe Anchor
+        2133104013395258786, // Strafe Duel
+        16329130635231376639, // Strafe Burst
+        9647672595585455792, // Strafe Rhythm
+        11612233466958983438, // Turn Bonus
+        8521054258793329407, // Wall
+    ]
+    assert list.len() == want.len()
+    let changed: Vec<str> = []
+    for i in 0..list.len() {
+        let shape = SHAPES.split(" ")[i % 4].clone()
+        let score = simulate(make_rules(list[i], Setup { shape: shape, duration: .Some(10.0) }, 42, Look.defaults())?, events).score
+        let mark = score.digest
+        for x in [score.error_sum, score.points, score.travel] { mark = fingerprint(mark, x.to_bits()) }
+        if mark != want[i] { changed.push(list[i].name.clone()) }
+    }
+    assert std.text.join(changed, ", ") == ""
+}

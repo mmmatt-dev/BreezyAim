@@ -1,0 +1,207 @@
+/// The room worked out on the CPU, to check what the GPU makes of it.
+namespace aim
+
+@derive(Copy) struct Spot { x: f64, y: f64, z: f64, u: f64, v: f64 }
+
+fn along(row: [f32; 3], x: f32, y: f32, z: f32) -> f64 { row[0].to_f64() * x.to_f64() + row[1].to_f64() * y.to_f64() + row[2].to_f64() * z.to_f64() }
+
+fn see(e: screen.Eye, px: f32, py: f32, pz: f32, u: f32, v: f32) -> Spot {
+    let x = px - e.origin[0]
+    let y = py - e.origin[1]
+    let z = pz - e.origin[2]
+    Spot { x: along(e.across, x, y, z), y: along(e.down, x, y, z), z: along(e.deep, x, y, z), u: u.to_f64(), v: v.to_f64() }
+}
+
+/// How far inside one side of the view a place is.
+fn inside(p: Spot, plane: u64) -> f64 {
+    let axis = if plane < 2 { p.x } else { p.y }
+    if plane % 2 == 1 { p.z - axis } else { p.z + axis }
+}
+
+fn between(a: Spot, b: Spot, t: f64) -> Spot {
+    Spot { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y), z: a.z + t * (b.z - a.z), u: a.u + t * (b.u - a.u), v: a.v + t * (b.v - a.v) }
+}
+
+/// Cut a convex shape to the view.
+fn clip(corners: [Spot]) -> Vec<Spot> {
+    let a: Vec<Spot> = []
+    for p in corners { a.push(p) }
+    for plane in 0..4u64 {
+        let b: Vec<Spot> = []
+        for i in 0..a.len() {
+            let last = a[(i + a.len() - 1) % a.len()]
+            let here = a[i]
+            let before = inside(last, plane)
+            let after = inside(here, plane)
+            if (before < 0.0) != (after < 0.0) { b.push(between(last, here, before / (before - after))) }
+            if after >= 0.0 { b.push(here) }
+        }
+        a = move b
+    }
+    a
+}
+
+/// The room behind the canvas as triangles in pixels.
+fn Canvas.flattened(c: Canvas) -> Vec<screen.Vertex> {
+    let .Some(eye) = c.eye else { return [] }
+    let flat = Canvas.new()
+    flat.start(c.w.to_u32(), c.h.to_u32())
+    // The picture has the walls' colour behind it already.
+    for i in 0..c.ends[screen.PARTS - 1].to_u64() / 4 {
+        let p = c.corners[4 * i]
+        if p.side != 0.0 {
+            let ends = clip([see(eye, p.x, p.y, p.z, 0.0, 0.0), see(eye, p.a, p.b, p.c, 0.0, 0.0)])
+            if ends.len() < 2 { continue }
+            // Cutting a line as if it were a shape leaves each end twice.
+            let a = ends[0]
+            let b = a
+            for e in ends { if std.f64.abs(e.x / e.z - a.x / a.z) + std.f64.abs(e.y / e.z - a.y / a.z) > std.f64.abs(b.x / b.z - a.x / a.z) + std.f64.abs(b.y / b.z - a.y / a.z) { b = e } }
+            flat.line(c.w * 0.5 * (1.0 + a.x / a.z), c.h * 0.5 * (1.0 + a.y / a.z), c.w * 0.5 * (1.0 + b.x / b.z), c.h * 0.5 * (1.0 + b.y / b.z), 1.0, p.ink)
+            continue
+        }
+        let corners: Vec<Spot> = []
+        for k in 0..4u64 { let q = c.corners[4 * i + k]; corners.push(see(eye, q.x, q.y, q.z, q.a, q.b)) }
+        let a = clip(corners)
+        for k in 2..std.num.max(2u64, a.len()) {
+            for q in [a[0], a[k - 1], a[k]] { flat.corner(c.w * 0.5 * (1.0 + q.x / q.z), c.h * 0.5 * (1.0 + q.y / q.z), q.u, q.v, p.ink) }
+        }
+    }
+    flat.out.clone()
+}
+
+/// Draw a canvas on the GPU.
+fn screen.Booth.look(mut b: screen.Booth, c: Canvas) -> Vec<u8> needs { screen.System, std.Unsafe } fails { screen.Broken } {
+    b.build(c.corners, c.ends)?
+    b.take(c.w.to_u32(), c.h.to_u32(), c.out, c.back, c.eye)?
+}
+
+test "every room fits, and tiles cover every side once" {
+    let look = Look.defaults()
+    for i in 0..21u32 {
+        for at in [WALLS, FLOOR, CEILING] { look.choices[at] = i % 7 }
+        look.choices[SCALE] = i / 7
+        let c = Canvas.new()
+        c.start(1280, 720)
+        c.room(camera(0.0, 0.0, 103.0, 1280.0, 720.0), look, [true; 3])
+        assert c.corners.len() % 4 == 0 && c.ends[screen.PARTS + 3].to_u64() == c.corners.len() && c.corners.len() <= screen.CORNERS
+        if i % 7 != 1 { continue }
+        let area: f64 = 0.0
+        for k in 0..c.corners.len() / 4 {
+            let p = c.corners[4 * k]
+            let q = c.corners[4 * k + 2]
+            // One of the three is 0, and nothing else has a surface.
+            let size = [(q.x - p.x).to_f64(), (q.y - p.y).to_f64(), (q.z - p.z).to_f64()]
+            if p.side == 0.0 { area += std.f64.abs(size[0] * size[1] + size[1] * size[2] + size[2] * size[0]) }
+        }
+        assert area == 8.0 * WALL * WALL + 16.0 * WALL * CAP
+    }
+}
+
+test "a side of the room is only left out when none of it is in view" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let c = Canvas.new()
+    c.start(1280, 720)
+    // An image covers every side with tiles.
+    let look = Look.defaults()
+    for at in [WALLS, FLOOR, CEILING] { look.choices[at] = 6 }
+    for _ in 0..100u64 {
+        c.room(camera(t.uint_span(0, 6283).to_f64() / 1000.0, t.int_span(-1570, 1570).to_f64() / 1000.0, t.uint_span(60, 150).to_f64(), 1280.0, 720.0), look, [true; 3])
+        let .Some(eye) = c.eye else { assert false; return }
+        let from: u64 = 0
+        for i in 0..screen.PARTS {
+            let end = c.ends[i].to_u64()
+            assert end > from
+            for k in from / 4..end / 4 {
+                if (eye.shown >> i.to_u32()) & 1 != 0 { break }
+                let corners: Vec<Spot> = []
+                for n in 0..4u64 { let q = c.corners[4 * k + n]; corners.push(see(eye, q.x, q.y, q.z, 0.0, 0.0)) }
+                assert clip(corners).is_empty()
+            }
+            from = end
+        }
+    }
+}
+
+test "the GPU puts the room where the CPU does" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let booth = screen.Booth.open(SHEET_W, SHEET_H, sheet()?)?
+        let run = Run.new(bench_config())
+        for i in 0..24u32 {
+            let g = bench_game(i % 6, i / 6 % 3)
+            if i >= 18 {
+                run.player.x = 240.0
+                run.player.z = -185.0
+            }
+            run.aim.yaw = wrap(i.to_f64() * 0.7391)
+            run.aim.pitch = 1.55 * std.f64.sin(i.to_f64() * 0.37)
+            g.canvas.start(1280, 720)
+            g.draw_run(run)
+            let ours = booth.look(g.canvas)?
+            booth.share(true)
+            assert booth.look(g.canvas)? == ours
+            booth.share(false)
+            assert booth.plain()
+            let all = g.canvas.flattened()
+            assert all.len() > 0
+            all.append_copy(g.canvas.out)
+            let theirs = booth.take(1280, 720, all, g.canvas.back, .None)?
+            let wrong: u64 = 0
+            for k in 0..ours.len() / 4 { if ours[4 * k] != theirs[4 * k] || ours[4 * k + 1] != theirs[4 * k + 1] || ours[4 * k + 2] != theirs[4 * k + 2] { wrong += 1 } }
+            // The two round differently, which decides pixels whose centre is right on an edge. Looking straight ahead has the
+            // most of those: 44 on an RTX 3080.
+            assert wrong < 200
+        }
+        // Pixels may share a colour in those rooms, but not in one with an image.
+        let look = Look.defaults()
+        look.choices[FLOOR] = 6
+        let c = Canvas.new()
+        c.start(1280, 720)
+        c.room(camera(0.0, 0.0, 103.0, 1280.0, 720.0), look, [true; 3])
+        booth.build(c.corners, c.ends)?
+        assert booth.linux.is_empty() || !booth.plain()
+        screen.Booth.close(move booth)
+    } }
+}
+
+test "pixels that share a colour leave no mark at any size" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let booth = screen.Booth.open(SHEET_W, SHEET_H, sheet()?)?
+        let sizes: [(u32, u32); 6] = [(1281, 721), (1890, 1020), (803, 602), (334, 777), (65, 63), (3, 5)]
+        for i in 0..36u32 {
+            let look = Look.defaults()
+            // All sides alike, and then all different.
+            for k in 0..3u32 { look.choices[[WALLS, FLOOR, CEILING][k.to_u64()]] = (i + i / 18 * k) % 6 }
+            look.choices[SCALE] = i / 6 % 3
+            look.choices[THEME] = i % 4
+            let size = sizes[((i + i / 6) % 6).to_u64()]
+            let c = Canvas.new()
+            c.start(size.0, size.1)
+            c.room(camera(wrap(i.to_f64() * 0.7391), 1.55 * std.f64.sin(i.to_f64() * 0.37), 103.0, c.w, c.h), look, [false; 3])
+            let shared = booth.look(c)?
+            booth.sharpen()
+            assert booth.take(size.0, size.1, c.out, c.back, c.eye)? == shared
+        }
+        screen.Booth.close(move booth)
+    } }
+}
+
+test "the room leaves no gap, even seen straight at an edge" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let booth = screen.Booth.open(SHEET_W, SHEET_H, sheet()?)?
+        // At the middle of each side and edge and at each corner, where a tile's diagonal can lie along a row of pixels.
+        for i in 0..26u64 {
+            let n = if i < 13 { i } else { i + 1 }
+            let at = [((n % 3).to_f64() - 1.0) * WALL, ((n / 3 % 3).to_f64() - 1.0) * CAP, ((n / 9).to_f64() - 1.0) * WALL]
+            let look = Look.defaults()
+            for k in [WALLS, FLOOR, CEILING] { look.choices[k] = if i % 2 == 0 { 2 } else { 1 } }
+            let c = Canvas.new()
+            c.start(if i % 4 < 2 { 1279 } else { 333 }, 719)
+            c.room(camera(std.f64.atan2(at[0], at[2]), std.f64.atan2(at[1], std.f64.sqrt(at[0] * at[0] + at[2] * at[2])), if i % 3 == 0 { 103.0 } else { 140.0 }, c.w, c.h), look, [false; 3])
+            let cleared = booth.look(c)?
+            booth.share(true)
+            assert booth.look(c)? == cleared
+            booth.share(false)
+        }
+        screen.Booth.close(move booth)
+    } }
+}

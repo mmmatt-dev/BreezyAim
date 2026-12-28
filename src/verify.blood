@@ -1,0 +1,51 @@
+/// The check a server runs on an uploaded replay. The game itself uses `Runs.load` and `Saved.replay`.
+/// `tools/verifier.py` builds it.
+namespace aim
+
+/// Simulate a replay again from its seed and inputs, and give its summary as JSON. The score is worked out here, and what
+/// the file claims only has to match it. `scene` is the scenario that the replay names, as in `runs/scenarios`. Older
+/// replays have their own, and need none. Hashing their inputs would take as long as playing them, so that is left out: the
+/// player made the checksum too, and a damaged file fails to unpack or gives another digest.
+fn check_replay(raw: [u8], scene: [u8]) -> str fails { Problem } {
+    let saved = if is_old(raw) { unpack_old("", raw)?.0 } else {
+        let head = read_head(raw)?
+        let s = std.json.decode_bytes<Scene>(scene) ?? { fail Problem { message: "Damaged scenario" } }
+        if s.id() != head.scene { fail Problem { message: "This is not the scenario of the replay" } }
+        open_replay("", raw, head, s)?
+    }
+    let got = replayed(saved.rules.engine(), saved.events)?
+    if got != saved.meta.summary { fail Problem { message: "Replay diverged from the recorded run" } }
+    std.json.encode(got)
+}
+
+/// What `Run.advance` makes of these inputs, whichever way is quickest.
+fn replayed(c: Config, events: [Input]) -> Summary fails { Problem } {
+    let s = sweep(c, events) ?? {
+        if !in_order(events) { fail damaged() }
+        play_taped(c, events)
+    }
+    let low = summarise(Score { error_sum: std.num.max(0.0, s.score.error_sum - s.slack), ..s.score.clone() })
+    // The mean error is rounded, so both ends nearly always give the same.
+    if low.mean_error_deg == summarise(Score { error_sum: s.score.error_sum + s.slack, ..s.score.clone() }).mean_error_deg { return low }
+    let run = Run.new(c)
+    run.advance(c, events, c.duration)
+    summarise(run.score)
+}
+
+/// Whether each input takes effect after the one before, as the simulation expects. When the mouse sent it doesn't matter.
+fn in_order(events: [Input]) -> bool {
+    let last: u64 = 0
+    for e in events {
+        if e.apply < last { return false }
+        last = e.apply
+    }
+    true
+}
+
+/// Check a replay and write its summary, or `error: ` and why it was refused, to `out`. Returns how many bytes that took.
+@export("aim_verify") pub fn aim_verify(raw: [u8], scene: [u8], mut out: [u8]) -> i32 {
+    let text = try { check_replay(raw, scene)? } catch { Problem { message } => { "error: $message" } }
+    let n = std.num.min(text.len(), out.len())
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_i32()
+}

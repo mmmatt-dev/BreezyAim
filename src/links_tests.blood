@@ -1,0 +1,10 @@
+namespace aim
+
+test "a link only ever names a run" {
+    let run = "0123456789abcdef0123456789abcdef"
+    assert linked_run("breezyaim://replay/$run") == .Some(run.clone())
+    for bad in ["", run.clone(), "breezyaim://replay/", "breezyaim://replay/$run/", "breezyaim://replay/${run}0", "breezyaim://replay/../${run[3..]}"
+        "breezyaim://replay/${std.text.upper(run)}", "breezyaim://watch/$run", "https://replay/$run"] {
+        assert linked_run(bad).is_none()
+    }
+}

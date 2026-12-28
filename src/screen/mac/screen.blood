@@ -1,0 +1,332 @@
+/// Drawing with Metal: two pipelines, four pictures, the room and a buffer for each frame in flight.
+///
+/// macOS gives a window back its images only a few hundred times a second, and asking for one blocks until then.
+/// So a background queue asks, and the game carries on reading the mouse and simulating in the meantime.
+namespace screen.mac
+
+/// A layer has at most three images, so no more than three frames can be waiting.
+const FRAMES: u64 = 3
+/// How long before a refresh to draw the frame for it. Any earlier and it shows older input, any later and it
+/// can miss.
+const LEAD: u64 = 4000000
+const TRIANGLES: u64 = 3
+const FAILED: u64 = 5
+const VERTEX: u64 = 20
+const CORNER: u64 = 32
+
+/// What the background queue is sent for, in C memory that both sides see. `ready` is raised once `image` is
+/// filled in, and only one errand runs at a time, so neither side reads what the other is writing.
+@derive(Copy) @repr(C) pub struct Errand { layer: Id, ready: Id, image: u64 = 0 }
+
+@c_fn("aim_fetch") fn fetch(of: std.ffi.MutPtr<Errand>) { provide { Kit, Metal, std.Unsafe } { fetch_image(of) } }
+
+fn fetch_image(of: std.ffi.MutPtr<Errand>) needs { Kit, Metal, std.Unsafe } {
+    let pool = Kit.push()
+    let errand = of.read()
+    // Nil after a second without one, as when the window is hidden.
+    errand.image = if Metal.next_drawable(errand.layer) is .Some(image) { Kit.retain(image).raw } else { 0 }
+    of.write(errand)
+    Kit.pop(pool)
+    let _ = Metal.raise(errand.ready)
+}
+
+/// A frame's vertices, and the commands that read them last.
+@derive(Copy) struct Slot { buffer: Id, at: std.ffi.MutPtr<u8>, commands: Option<Id> = .None }
+
+/// Everything but the window.
+struct Paint {
+    device: Id, queue: Id, pipeline: Id, pass: Id, pictures: Vec<Id>, slots: Vec<Slot>, next: u64 = 0
+    /// What draws the room, its corners, where each part of them ends, and how four of them make two triangles.
+    room: Id, corners: Id, ends: [u32; 12] = [0; 12], indices: Id
+}
+
+pub struct Screen {
+    paint: Paint, layer: Id, line: Id, ready: Id
+    block: screen.Block, errand: std.ffi.MutPtr<Errand>
+    /// An errand is under way.
+    asked: bool = false
+    /// The image being held for the next frame.
+    image: Option<Id> = .None
+    /// The held image may be drawn to now.
+    may_draw: bool = false
+    w: u32 = 0, h: u32 = 0
+    /// With frames timed to the display: a frame on its way there and when it was drawn, when one last arrived,
+    /// and when to draw the next.
+    refresh: u64 = 0, sent: Option<Id> = .None, sent_at: u64 = 0, shown: u64 = 0, due: u64 = 0
+    /// How long we have waited in all for an image, a refresh or a frame's time.
+    pub waited: u64 = 0
+}
+
+fn broken(what: str) -> screen.Broken { screen.Broken { what: what.clone(), code: 0 } }
+
+fn reason(e: Option<Id>) -> str needs { Kit, Metal } { if e is .Some(why) { words(Metal.describe(why)) } else { "no reason given" } }
+
+fn Paint.new(format: u64, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Paint needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    let .Some(device) = Metal.device() else { fail broken("This Mac has no Metal graphics device") }
+    let e: Option<Id> = .None
+    let compiled = Metal.new_library(device, text(SHADERS), .None, mut e)
+    let .Some(library) = compiled else { fail broken("The shaders do not compile: ${reason(e)}") }
+    let .Some(corners) = Metal.new_buffer(device, screen.CORNERS * CORNER, 1) else { fail broken("No memory for the room") }
+    let tiles = screen.tile_corners()
+    let .Some(indices) = Metal.new_buffer(device, tiles.len() * 4, 1) else { fail broken("No memory for the room") }
+    let _ = screen.C.copy_words(Metal.contents(indices), tiles, tiles.len() * 4)
+    let p = Paint {
+        device: device, queue: Metal.new_queue(device), pipeline: new_pipeline(device, library, "place", format)?, room: new_pipeline(device, library, "stand", format)?
+        corners: corners, indices: indices, pass: Kit.new(Metal.passes()), pictures: [], slots: []
+    }
+    Kit.release(library)
+    p.pictures.push(p.picture(sheet_w, sheet_h, sheet)?)
+    while p.pictures.len() < screen.PICTURES { p.pictures.push(p.picture(1, 1, [0, 0, 0, 0])?) }
+    let target = Metal.at(Metal.colours(p.pass), 0)
+    // Clear first, and keep what is drawn.
+    Metal.set_load(target, 2)
+    Metal.set_store(target, 1)
+    for _ in 0..FRAMES {
+        // Shared with the CPU, which only ever writes it from front to back.
+        let .Some(buffer) = Metal.new_buffer(device, screen.VERTICES * VERTEX, 1) else { fail broken("No memory for the picture") }
+        p.slots.push(Slot { buffer: buffer, at: Metal.contents(buffer) })
+    }
+    p
+}
+
+/// `vertex` names the shader that places the corners.
+fn new_pipeline(device: Id, library: Id, vertex: str, format: u64) -> Id needs { Kit, Metal } fails { screen.Broken } {
+    let e: Option<Id> = .None
+    let place = Metal.new_function(library, text(vertex))
+    let paint = Metal.new_function(library, text("paint"))
+    let setup = Kit.new(Metal.pipelines())
+    Metal.set_vertex(setup, place)
+    Metal.set_fragment(setup, paint)
+    let target = Metal.at(Metal.colours(setup), 0)
+    Metal.set_format(target, format)
+    // Straight alpha: source alpha over one minus source alpha.
+    Metal.set_blending(target, true)
+    Metal.set_src(target, 4)
+    Metal.set_dst(target, 5)
+    Metal.set_src_alpha(target, 1)
+    Metal.set_dst_alpha(target, 5)
+    let made = Metal.new_pipeline(device, setup, mut e)
+    for i in [setup, paint, place] { Kit.release(i) }
+    let .Some(pipeline) = made else { fail broken("Metal refused the pipeline: ${reason(e)}") }
+    pipeline
+}
+
+fn Paint.texture(p: Paint, w: u32, h: u32, usage: u64) -> Id needs { Metal } fails { screen.Broken } {
+    let setup = Metal.texture(Metal.textures(), RGBA8, w.to_u64(), h.to_u64(), false)
+    Metal.set_usage(setup, usage)
+    // Shared, so the CPU copies in and out directly.
+    Metal.set_storage(setup, 0)
+    let .Some(t) = Metal.new_texture(p.device, setup) else { fail broken("No memory for a picture") }
+    t
+}
+
+/// Copy straight RGBA pixels into a new picture.
+fn Paint.picture(p: Paint, w: u32, h: u32, pixels: [u8]) -> Id needs { Metal } fails { screen.Broken } {
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 { fail broken("a picture has the wrong size") }
+    let t = p.texture(w, h, 1)?
+    Metal.upload(t, Region { w: w.to_u64(), h: h.to_u64() }, 0, pixels, w.to_u64() * 4)
+    t
+}
+
+/// Change the room, once no frame is using it.
+fn Paint.build(mut p: Paint, room: [screen.Corner], ends: [u32; 12]) needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    if room.len() > screen.CORNERS { fail broken("too many corners in the room") }
+    for i in 0..FRAMES { p.finish(i)? }
+    let _ = screen.C.copy_corners(Metal.contents(p.corners), room, room.len() * CORNER)
+    p.ends = ends
+}
+
+/// Draw one frame into `target`, over the colour `back` and the room if there is an `eye`, and show it if it belongs to
+/// `image`. Returns which slot it used.
+fn Paint.draw(mut p: Paint, target: Id, w: u32, h: u32, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, image: Option<Id>) -> u64 needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    if verts.len() > screen.VERTICES { fail broken("too many vertices in one frame") }
+    let i = p.next
+    p.next = (i + 1) % FRAMES
+    p.finish(i)?
+    let _ = screen.C.copy_vertices(p.slots[i].at, verts, verts.len() * VERTEX)
+    let colours = Metal.at(Metal.colours(p.pass), 0)
+    let rgb = screen.parts(back)
+    Metal.set_clear(colours, Clear { r: rgb[0], g: rgb[1], b: rgb[2] })
+    Metal.set_target(colours, target)
+    let commands = Metal.commands(p.queue)
+    let .Some(e) = Metal.encoder(commands, p.pass) else { fail broken("Metal could not start a frame") }
+    Metal.use_numbers(e, [2.0 / w.to_f64().to_f32(), 2.0 / h.to_f64().to_f32()], 8, 1)
+    for n in 0..screen.PICTURES { Metal.use_texture(e, p.pictures[n], n) }
+    if eye is .Some(from) {
+        Metal.use_pipeline(e, p.room)
+        Metal.use_vertices(e, p.corners, 0, 0)
+        let a = from.across
+        let b = from.down
+        let c = from.deep
+        Metal.use_numbers(e, [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], from.origin[0], from.origin[1], from.origin[2]], 48, 2)
+        let start: u64 = 0
+        for n in 0..screen.PARTS {
+            let end = p.ends[n].to_u64()
+            // Six 16-bit indices for every four corners.
+            if (from.shown >> n.to_u32()) & 1 != 0 && end > start { Metal.draw_indexed(e, TRIANGLES, (end - start) / 4 * 6, 0, p.indices, start / 4 * 12) }
+            start = end
+        }
+    }
+    Metal.use_pipeline(e, p.pipeline)
+    Metal.use_vertices(e, p.slots[i].buffer, 0, 0)
+    if !verts.is_empty() { Metal.draw(e, TRIANGLES, 0, verts.len()) }
+    Metal.end(e)
+    if image is .Some(shown) { Metal.present(commands, shown) }
+    Metal.commit(commands)
+    p.slots[i].commands = .Some(Kit.retain(commands))
+    i
+}
+
+/// Wait until the GPU is done with a slot.
+fn Paint.finish(mut p: Paint, i: u64) needs { Kit, Metal } fails { screen.Broken } {
+    let .Some(commands) = p.slots[i].commands else { return }
+    p.slots[i].commands = .None
+    Metal.wait(commands)
+    let why = if Metal.status(commands) == FAILED { reason(Metal.failure(commands)) } else { "" }
+    Kit.release(commands)
+    if !why.is_empty() { fail broken("The graphics device failed: $why") }
+}
+
+fn Paint.close(p: Paint) needs { Kit, Metal } {
+    for s in p.slots {
+        if s.commands is .Some(c) { Metal.wait(c); Kit.release(c) }
+        Kit.release(s.buffer)
+    }
+    for t in p.pictures { Kit.release(t) }
+    for i in [p.pass, p.pipeline, p.room, p.corners, p.indices, p.queue, p.device] { Kit.release(i) }
+}
+
+pub fn Screen.open(w: Window, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { Kit, Metal, screen.C, std.Unsafe } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let paint = Paint.new(BGRA8, sheet_w, sheet_h, sheet)?
+    Metal.set_device(w.layer, paint.device)
+    Metal.set_format(w.layer, BGRA8)
+    let block = screen.Block.new(256)?
+    let errand = block.room<Errand>(1)
+    let ready = Metal.new_signal(0)
+    errand.write(Errand { layer: w.layer, ready: ready })
+    Screen { paint: move paint, layer: w.layer, line: Metal.new_line(c"aim.images", .None), ready: ready, block: move block, errand: errand }
+}
+
+/// Change one of the wall, floor and ceiling images. Frames still being drawn keep the old one alive.
+pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs { Kit, Metal } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let next = s.paint.picture(w, h, pixels)?
+    Kit.release(s.paint.pictures[at])
+    s.paint.pictures[at] = next
+}
+
+pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs { Kit, Metal, screen.C } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    s.paint.build(room, ends)?
+}
+
+pub fn Screen.held(s: Screen) -> bool { s.may_draw }
+
+/// Hold an image of this size, waiting up to `ms` for one. `refresh` is `Window.refresh`.
+pub fn Screen.begin(mut s: Screen, w: u32, h: u32, refresh: u64, ms: i64) -> bool needs { Kit, Metal, std.Unsafe, std.sys.Clock } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    if !s.fetch(w, h, ms) { return false }
+    if s.may_draw { return true }
+    s.refresh = refresh
+    if refresh == 0 {
+        s.forget()
+        s.may_draw = true
+        return true
+    }
+    s.watch()
+    let now = std.sys.Clock.now()
+    if now < s.due {
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(s.due - now, ms.to_u64() * 1000000)))
+        if std.sys.Clock.now() < s.due { return false }
+    }
+    s.due = next_draw(s.shown, std.sys.Clock.now(), refresh)
+    s.may_draw = true
+    true
+}
+
+/// When to draw the frame after one drawn at `now`: ahead of the refresh after the one this frame is for. A
+/// refresh happened at `shown`.
+fn next_draw(shown: u64, now: u64, refresh: u64) -> u64 {
+    // Allow for being woken a little early or late.
+    let aim = now + LEAD / 2
+    let since = if shown == 0 || shown > aim { 0 } else { (aim - shown) % refresh }
+    aim - since + 2 * refresh - LEAD
+}
+
+/// See whether the last frame has reached the screen, and when.
+fn Screen.watch(mut s: Screen) needs { Kit, Metal, std.sys.Clock } {
+    let .Some(frame) = s.sent else { return }
+    let at = Metal.shown_at(frame)
+    if at > 0.0 { s.shown = (at * 1000000000.0).to_u64() }
+    // A frame can also be lost, as when the window is hidden, and must not keep its image for ever.
+    if at > 0.0 || std.sys.Clock.now() > s.sent_at + 20 * s.refresh { s.forget() }
+}
+
+fn Screen.forget(mut s: Screen) needs { Kit } {
+    if s.sent is .Some(frame) { Kit.release(frame) }
+    s.sent = .None
+}
+
+/// Get hold of an image of this size.
+fn Screen.fetch(mut s: Screen, w: u32, h: u32, ms: i64) -> bool needs { Kit, Metal, std.Unsafe } {
+    if w != s.w || h != s.h {
+        s.w = w
+        s.h = h
+        Metal.set_size(s.layer, Size { w: w.to_f64(), h: h.to_f64() })
+        // Unused images go back when they are released.
+        s.drop_image()
+    }
+    if s.image.is_some() { return true }
+    if !s.asked {
+        Metal.run_on(s.line, s.errand, Metal.on_errand())
+        s.asked = true
+    }
+    if Metal.wait_for(s.ready, Metal.from_now(0, ms * 1000000)) != 0 { return false }
+    s.asked = false
+    s.image = Id.from(s.errand.read().image)
+    let .Some(image) = s.image else { return false }
+    // One asked for before the window changed size.
+    let t = Metal.target(image)
+    if Metal.width(t) != w.to_u64() || Metal.height(t) != h.to_u64() { s.drop_image() }
+    s.image.is_some()
+}
+
+fn Screen.drop_image(mut s: Screen) needs { Kit } {
+    if s.image is .Some(i) { Kit.release(i) }
+    s.image = .None
+    s.may_draw = false
+}
+
+/// Draw and present the frame that `begin` said yes to, over the colour `back` and the room if there is an `eye`.
+pub fn Screen.present(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>) needs { Kit, Metal, screen.C, std.sys.Clock } fails { screen.Broken } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    let .Some(image) = s.image else { return }
+    let _ = s.paint.draw(Metal.target(image), s.w, s.h, verts, back, eye, s.image)?
+    if s.refresh != 0 && s.sent.is_none() {
+        s.sent = .Some(Kit.retain(image))
+        s.sent_at = std.sys.Clock.now()
+    }
+    s.drop_image()
+}
+
+pub fn Screen.close(move s: Screen) needs { Kit, Metal, screen.C, std.Unsafe } {
+    let pool = Kit.push()
+    defer Kit.pop(pool)
+    // The background queue still uses the errand until it raises `ready`. That takes a second at most.
+    if s.asked {
+        let _ = Metal.wait_for(s.ready, 0xffffffffffffffff)
+        s.image = Id.from(s.errand.read().image)
+    }
+    s.drop_image()
+    s.forget()
+    s.paint.close()
+    for i in [s.line, s.ready] { Kit.release(i) }
+    let Screen { block, .. } = move s
+    screen.Block.free(move block)
+}

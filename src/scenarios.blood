@@ -1,0 +1,246 @@
+/// The scenarios that come with the game, and the player's own.
+namespace aim
+
+/// What the player reads. Changing it never affects scores.
+@derive(std.Json, Eq)
+struct About { description: str = "", moves: str = "", technique: str = "" }
+
+/// Fields stay in alphabetical order: IDs hash this JSON with sorted keys.
+@derive(std.Json)
+struct Scenario {
+    @std.Json(omit_empty: true) about: Option<About> = .None
+    accel: Num = whole(3200)
+    @std.Json(omit_empty: true) based_on: Option<str> = .None
+    chance: Num = real(0.2), far: Num = whole(1300),
+    fb_max: Num = real(1.25), fb_min: Num = real(0.65), gravity: Num = whole(320)
+    /// Of each target. Without it they never die.
+    @std.Json(omit_empty: true) health: Option<Num> = .None
+    height: Num = whole(0)
+    /// Scores belong to this instead of the name, so a scenario that has one can be renamed.
+    @std.Json(omit_empty: true) id: Option<str> = .None, interval: Num = real(0.15), jump: Num = whole(330),
+    lr_max: Num = real(1.8), lr_min: Num = real(0.7), name: str, near: Num = whole(850)
+    /// Takes the place of `accel`, `speed` and everything about strafes and jumps.
+    @std.Json(omit_empty: true) pattern: Vec<Track> = []
+    radius: Num = whole(32)
+    /// Any of `health`, `score`, `targets` and `weapon` makes the score points instead of a percentage.
+    @std.Json(omit_empty: true) score: Option<Scoring> = .None
+    seconds: Num = whole(60)
+    @std.Json(omit_empty: true) setup: Option<Setup> = .None
+    source: str = "builtin", speed: Num = whole(825),
+    @std.Json(omit_empty: true) switch_ms: Option<Num> = .None,
+    @std.Json(omit_empty: true) targets: Option<Group> = .None
+    timescale: Num = whole(1)
+    /// Vetted built-in. This label never changes the score or tuning key.
+    @std.Json(omit_empty: true) verified: Option<bool> = .None
+    @std.Json(omit_empty: true) weapon: Option<Weapon> = .None
+}
+
+/// Legacy source is part of the score and tuning keys of archived scenarios.
+fn Scenario.builtin(s: Scenario) -> bool { s.source == "builtin" }
+
+/// Hashable text for this exact scenario, whatever it is called if it has an ID.
+fn Scenario.text(s: Scenario) -> str {
+    if s.id.is_none() && s.verified.is_none() { return python_json(std.json.encode(s)) }
+    let key = Scenario { verified: .None, ..s.clone() }
+    key.playtest_key()
+    if key.id.is_some() { key.name = ""; key.about = .None }
+    python_json(std.json.encode(key))
+}
+
+/// The gentlest acceleration of anything that strafes, or 0 if nothing does.
+fn Scenario.sharpness(s: Scenario) -> f64 {
+    if s.pattern.is_empty() { return if s.speed.value == 0.0 { 0.0 } else { s.accel.value } }
+    let least: f64 = 0.0
+    for t in s.pattern { for m in t.moves { if m.speed.hi > 0.0 && (least == 0.0 || m.accel < least) { least = m.accel } } }
+    least
+}
+
+fn library(home: str) -> Vec<Scenario> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let all = breezy_bench()
+    let shipped = all.len()
+    let folder = "$home/scenarios"
+    if !std.sys.Fs.exists(folder)? { return all }
+    for file in std.sys.Fs.list(folder)? {
+        if !file.name.ends_with(".json") { continue }
+        let path = "$folder/${file.name}"
+        let local = std.json.decode_bytes<Scenario>(std.sys.Fs.read(path)?) ?? {
+            fail Problem { message: "Invalid scenario file $path" }
+        }
+        // Older versions could import scenarios from another game, and kept them here.
+        if !local.builtin() && local.source != "custom" { continue }
+        local.verified = .None
+        if all[..shipped].any({ b => std.text.lower(b.name) == std.text.lower(local.name) }) {
+            local.name = "${local.name} (local)"
+        }
+        all.push(move local)
+    }
+    all
+}
+
+fn lookup(home: str, name: str) -> Scenario needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let want = std.text.lower(name)
+    for s in library(home)? { if std.text.lower(s.name) == want { return s.clone() } }
+    fail Problem { message: "Unknown scenario '$name'. Use list or import first." }
+}
+
+/// Group profiles that simulate alike apart from pace and target size. Names,
+/// files and score IDs are never rewritten.
+fn families(home: str) -> Vec<Vec<Scenario>> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups: Vec<(str, Vec<Scenario>)> = []
+    let bench: Vec<Scenario> = []
+    for s in library(home)? {
+        if s.verified ?? false { bench.push(s.clone()); continue }
+        let shared = Scenario { name: "", timescale: whole(1), speed: whole(0), radius: whole(0),
+            source: if s.builtin() { "builtin" } else { "" }, ..s.clone() }
+        let key = std.json.encode(shared)
+        if groups.find_index({ g => g.0 == key }) is .Some(i) { groups[i].1.push(s.clone()) }
+        else { groups.push((key, [s.clone()])) }
+    }
+    let out: Vec<Vec<Scenario>> = []
+    for g in groups {
+        let members = g.1.clone()
+        members.sort_by { a, b => a.name.char_count().cmp(b.name.char_count())
+            .then(std.text.cmp(std.text.lower(a.name), std.text.lower(b.name))) }
+        out.push(members)
+    }
+    // Bench first, then the player's own.
+    out.push(bench)
+    out.sort_by { a, b => (b[0].verified ?? false).cmp(a[0].verified ?? false)
+        .then(std.text.cmp(std.text.lower(a[0].name), std.text.lower(b[0].name))) }
+    out
+}
+
+@derive(std.Json)
+struct Family { name: str, versions: Vec<str> }
+
+fn family_names(home: str) -> Vec<Family> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let out: Vec<Family> = []
+    for group in families(home)? {
+        let versions: Vec<str> = []
+        for s in group { versions.push(s.name.clone()) }
+        out.push(Family { name: group[0].name.clone(), versions: versions })
+    }
+    out
+}
+
+const TINY: f64 = 0.000001
+const HUGE: f64 = 100000.0
+
+/// What a scenario file of the player's own can say. Anything else is probably a typing mistake.
+const SHEET_KEYS: str = "about description moves technique far height id name near pattern radius seconds high limit way accel angle blink chance curve dodge during most next side speed turn go towards away health targets count gap wide respawn delay lifetime weapon ammo damage fires jam miss rate reload score accuracy by each movement mode metric bonus window_ms min_cm"
+
+/// A scenario of the newer kind, without the numbers that only the older one uses.
+fn definition(s: Scenario) -> str {
+    if s.builtin() && s.setup.is_some() { return std.json.encode(Scenario { id: .None, verified: .None, ..s.clone() }) }
+    if s.id.is_none() || s.setup.is_some() { return std.json.encode(s) }
+    let about = s.about ?? About {}
+    let more = ""
+    if s.health is .Some(h) { more.push(",\"health\":${h.text()}") }
+    if s.score is .Some(p) { more.push(",\"score\":${std.json.encode(p)}") }
+    if s.targets is .Some(t) { more.push(",\"targets\":${std.json.encode(t)}") }
+    if s.weapon is .Some(w) { more.push(",\"weapon\":${std.json.encode(w)}") }
+    "{\"name\":${std.json.encode(s.name)},\"about\":${std.json.encode(about)},\"seconds\":${s.seconds.text()},\"radius\":${s.radius.text()},\"near\":${s.near.text()},\"far\":${s.far.text()},\"height\":${s.height.text()}$more,\"pattern\":${std.json.encode(s.pattern)}${if s.source != "builtin" && s.id is .Some(id) { ",\"id\":${std.json.encode(id)}" } else { "" }}}"
+}
+
+const COPY_KEYS: str = "elevation duration based_on setup wall hits switching wobble shape size distance acceleration fb_max fb_min gravity interval jump lr_max lr_min source switch_ms timescale"
+
+fn check_keys(v: std.json.Value, copy: bool) fails { Problem } {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !SHEET_KEYS.split(" ").contains(keys[i]) && !(copy && COPY_KEYS.split(" ").contains(keys[i])) { refuse("Unknown setting '${keys[i]}'")? }
+            check_keys(values[i], copy)?
+        }
+    }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(item) { check_keys(item, copy)? } } }
+}
+
+/// The player's own scenario, as `aim show` prints it. It still needs an ID if it has never been imported.
+fn read_sheet(raw: [u8]) -> Scenario fails { Problem } {
+    let v = std.json.Value.parse_bytes(raw) ?? { fail Problem { message: "That file is not valid JSON" } }
+    check_keys(v, v.get_view("setup").is_some())?
+    let s = try { std.json.decode_bytes<Scenario>(raw)? } catch {
+        std.json.Bad { field, expected, .. } => { fail Problem { message: "${field ?? "The file"}: expected $expected" } }
+    }
+    s.name = s.name.trim()
+    if s.name.is_empty() { refuse("Give the scenario a name")? }
+    if s.setup.is_none() && s.pattern.is_empty() {
+        if s.targets.is_none() { refuse("Give the scenario a pattern, or targets that stand still")? }
+        s.speed = whole(0)
+        s.chance = whole(0)
+    }
+    s.source = "custom"
+    if s.near.value > s.far.value { refuse("near must not be more than far")? }
+    if s.setup.is_some() {
+        bounded(s.timescale.value, 0.01, 10.0)?
+        bounded(s.seconds.value, 0.001, 600.0)?
+    }
+    make_rules(s, s.defaults(), 0, Look.defaults())?.check()?
+    s
+}
+
+/// A name that is safe for a file on any system.
+fn file_name(name: str) -> str {
+    let out = ""
+    for c in std.text.lower(name).chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_char(std.text.Char.check(c) ?? std.text.Char(45)) }
+        else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+    }
+    if out.ends_with("-") { out = out[..out.len() - 1].clone() }
+    if out.is_empty() { "scenario" } else { out }
+}
+
+/// Write a scenario to a file that someone else can import. Returns where it is.
+fn export_scenario(home: str, name: str, path: Option<str>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let s = lookup(home, name)?
+    if s.builtin() { refuse("Use save-as to make your own copy of this built-in scenario before exporting")? }
+    let to = path ?? "${file_name(s.name)}.json"
+    if path.is_none() && std.sys.Fs.exists(to)? { refuse("$to already exists. Choose another path")? }
+    std.sys.Fs.write_atomic(to, "${std.json.format_pretty(definition(s)) ?? definition(s)}\n")?
+    std.path.resolve(to)?
+}
+
+fn import_scenario(home: str, path: str) -> Scenario needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if !std.text.lower(path).ends_with(".json") { fail Problem { message: "Expected a .json path" } }
+    let raw = std.sys.Fs.read(path)?
+    if raw.len() > 1048576 { fail Problem { message: "Scenario exceeds 1 MiB" } }
+    let own = read_sheet(raw)?
+    // The same name means a newer version of it. Otherwise the ID ends at random, so that two players' never clash.
+    for other in library(home)? {
+        let same = std.text.lower(other.name) == std.text.lower(own.name)
+        if other.builtin() && (same || (own.id.is_some() && other.id == own.id)) { refuse("That name or ID belongs to a built-in scenario")? }
+        if own.id.is_none() && same { own.id = other.id.clone() }
+    }
+    if own.id.is_none() {
+        let end = std.sys.Random.bytes(4) ?? { fail Problem { message: "No random bytes available" } }
+        own.id = .Some("${file_name(own.name)}-${hex(end)}")
+    }
+    for other in library(home)? {
+        if std.text.lower(other.name) == std.text.lower(own.name) && other.id != own.id { refuse("You already have a scenario called ${other.name}")? }
+    }
+    keep_scenario(home, own)?
+    own
+}
+
+fn keep_scenario(home: str, s: Scenario) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/scenarios")?
+    let text = std.json.format_pretty(std.json.encode(s)) ?? ""
+    std.sys.Fs.write_atomic("$home/scenarios/${sha(python_json(std.json.encode(if s.id is .Some(id) { "id $id" } else { std.text.lower(s.name) })))}.json", text)?
+}
+
+fn Scenario.defaults(s: Scenario) -> Setup { s.setup.clone() ?? Setup {} }
+
+/// Snapshot the complete definition. The parent is a label, never a lookup needed to play.
+fn save_copy(home: str, original: Scenario, setup: Setup, name: str) -> Scenario
+        needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let title = name.trim()
+    if title.is_empty() { refuse("Give the scenario a name")? }
+    for s in library(home)? {
+        if std.text.lower(title) == std.text.lower(s.name) { refuse("That scenario name is taken")? }
+    }
+    let end = std.sys.Random.bytes(8) ?? { fail Problem { message: "No random bytes available" } }
+    make_rules(original, setup, 0, Look.defaults())?.check()?
+    let copy = Scenario { name: title.clone(), source: "custom", id: .Some("${file_name(title)}-${hex(end)}"),
+        based_on: .Some(original.name.clone()), verified: .None, setup: .Some(setup.clone()), ..original.clone() }
+    keep_scenario(home, copy)?
+    copy
+}

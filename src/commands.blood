@@ -1,0 +1,325 @@
+/// One table of commands for the CLI and for MCP tools/list.
+namespace aim
+
+struct Tool {
+    cli: str, mcp: str, about: str,
+    /// `name:type`, with `!` for a required (and positional) argument.
+    args: str
+}
+
+const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
+const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
+
+const TOOLS: [Tool; 41] = [
+    Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
+    Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
+    Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run or a .breezy file that someone shared.", args: "run:string!" },
+    Tool { cli: "list", mcp: "list_scenarios", about: "List local tracking scenarios.", args: "" },
+    Tool { cli: "families", mcp: "scenario_families", about: "Group related scenario versions.", args: "" },
+    Tool { cli: "save-as", mcp: "save_scenario_as", about: "Save a standalone copy with its own scores. Omitted values use the current browser tuning.",
+        args: "scenario:string! name:string! speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
+    Tool { cli: "groups", mcp: "list_scenario_groups", about: "List scenario groups and their members.", args: "" },
+    Tool { cli: "group", mcp: "edit_scenario_group", about: "Create a group with a scenario, add or remove a member, or delete just the group.",
+        args: "action:string! group:string! scenario:string" },
+    Tool { cli: "tune", mcp: "tune_scenario", about: "Read or update browser tuning for one version.",
+        args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
+    Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults. Omit all arguments to inspect.", args: SETTING_ARGS },
+    Tool { cli: "preview-sound", mcp: "preview_sound", about: "Audition one hit or a short tracking sequence.",
+        args: "sound:string! tracking:boolean volume:integer" },
+    Tool { cli: "import", mcp: "import_scenario", about: "Import a .json scenario of your own or from a friend.", args: "path:string!" },
+    Tool { cli: "show", mcp: "show_scenario", about: "Print how a scenario is defined. Save it as .json, change it and import it to make your own.", args: "scenario:string!" },
+    Tool { cli: "guide", mcp: "scenario_guide", about: "Read the lesson of a Breezy scenario, with the seed and times of each coaching cue. Add open to watch.", args: "scenario:string! open:boolean" },
+    Tool { cli: "preview", mcp: "preview_scenario", about: "Measure how a scenario's target moves and how often each move happens. Add open to watch an aimbot play the scenario.",
+        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean open:boolean" },
+    Tool { cli: "export", mcp: "export_scenario", about: "Write a scenario of your own to a file that others can import.", args: "scenario:string! path:string" },
+    Tool { cli: "runs", mcp: "list_runs", about: "List recent player and simulated runs.",
+        args: "scenario:string variant:string limit:integer" },
+    Tool { cli: "share", mcp: "share_replay", about: "Write a run to one .breezy file that others can open in their game, with its scenario. It has the inputs, seed, sensitivity and FOV, but not the player's settings, computer or when it was played.", args: "run:string! path:string" },
+    Tool { cli: "compact", mcp: "compact_runs", about: "Bring replays from older versions to the current, smaller format. Each is checked to be exactly the same run first.", args: "" },
+    Tool { cli: "summary", mcp: "run_summary", about: "Re-simulate a run and verify the stored score and digest.", args: "run:string!" },
+    Tool { cli: "scorecard", mcp: "scorecard", about: "Verified running score, variant best and recent results.", args: "run:string!" },
+    Tool { cli: "moments", mcp: "find_moments", about: "Find the longest periods off target, measured in milliseconds.",
+        args: "run:string! limit:integer" },
+    Tool { cli: "turns", mcp: "analyse_turns", about: "Measure tracking before and after horizontal reversals.", args: "run:string!" },
+    Tool { cli: "technique", mcp: "analyse_technique", about: "Measure over- and under-aiming, overflicks, micro adjustments, speed matching and shakiness.", args: "run:string!" },
+    Tool { cli: "window", mcp: "query_window", about: "Query [start_ms, end_ms) in degrees, up to 10 s at 10 ms by default.",
+        args: "run:string! start_ms:integer! end_ms:integer! step_ms:integer raw:boolean" },
+    Tool { cli: "compare", mcp: "compare_runs", about: "Compare two saved runs. Only report changes within a variant.",
+        args: "first:string! second:string!" },
+    Tool { cli: "simulate", mcp: "simulate", about: "Run a seed without a window. Optional events use ns, dx, dy, button and down.",
+        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number events:array" },
+    Tool { cli: "bench", mcp: "benchmark", about: "Measure frame times, input delay and PC use with a saved replay. Opens windows.",
+        args: "suite:string run:string start:number seconds:number repeat:integer save:boolean" },
+    Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
+    Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page.", args: "" },
+    Tool { cli: "update", mcp: "update_game", about: "Bring the game to the newest version, or only check for one. Windows only so far. Ask the player first.", args: "check:boolean" },
+    Tool { cli: "login", mcp: "login", about: "Log in to the online leaderboards. Opens the browser and waits for the player. While logged in, finished runs on leaderboard scenarios are submitted automatically and their scores and replays are public. Ask the player first.", args: "" },
+    Tool { cli: "logout", mcp: "logout", about: "Forget the login on this computer.", args: "" },
+    Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all.", args: "scenario:string" },
+    Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. If logged in, a finished run is submitted.", args: "scenario:string! seed:integer sensitivity:number fov:number" },
+    Tool { cli: "submit", mcp: "submit_run", about: "Put an earlier run on its leaderboard, where anyone can watch the replay. New runs are submitted by themselves while logged in. Ask the player first.", args: "run:string!" },
+    Tool { cli: "watch-online", mcp: "watch_online", about: "Check a run from a leaderboard, then watch it.", args: "run:string!" },
+    Tool { cli: "check-board", mcp: "check_leaderboard", about: "Simulate every run on a leaderboard and list those whose score is wrong.", args: "scenario:string!" },
+    Tool { cli: "publish", mcp: "publish_leaderboard", about: "Admins only. Open a leaderboard for a run's scenario, exactly as it was played.", args: "run:string!" },
+    Tool { cli: "hide", mcp: "hide_run", about: "Admins only. Take a run off its leaderboard, or put it back.", args: "run:string! restore:boolean" },
+    Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
+]
+
+const DETAILS: [(str, str); 51] = [
+    ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
+    ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
+    ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
+    ("sens_presets", "JSON list of up to 8 sensitivities in the selected unit"),
+    ("fov_presets", "JSON list of up to 8 horizontal FOVs"),
+    ("speed", "Speed as a percentage (100 by default)"), ("size", "Target size as a percentage"),
+    ("acceleration", "How fast strafes speed up and turn, as a percentage. 10000 is instant"),
+    ("targets", "Simultaneous targets on a wall (1 to 12)"), ("hits", "Hits to kill on a wall (1 to 100)"),
+    ("mode", "Fire mode on a wall"), ("wobble", "Give wall targets slight movement"),
+    ("elevation", "Vertical offset in degrees, -30 to 30. Positive is up"),
+    ("distance", "How far away the target is, as a percentage"),
+    ("duration", "Seconds the run lasts, 1 to 600. Speed doesn't change it"),
+    ("seed", "Unsigned seed, random if omitted"), ("fov", "Horizontal field of view in degrees"),
+    ("sensitivity", "Degrees per mouse count"), ("events", "JSON array of mouse inputs in timestamp order"),
+    ("run", "Saved run ID or latest. To look at a run that someone shared, the path of its .breezy file"), ("scenario", "Scenario name from list"),
+    ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
+    ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),
+    ("allow_tearing", "Experimental. Less delay in full screen, but the picture tears. Turns Enhanced VSync off"),
+    ("fps_meter", "Show FPS and p99 frame time, which 99% of frames are faster than. It is not input lag"),
+    ("crosshair_feedback", "Crosshair colour while on target"), ("feedback", "Target colour while on target"),
+    ("display", "Monitor for fullscreen, or 0 for automatic"),
+    ("key_fire", "Fire key or button, such as space, f, lshift or mouse1"), ("key_start", "Key that starts or resumes without firing"),
+    ("key_pause", "Pause key"), ("key_restart", "Restart with a random seed"), ("key_same_seed", "Restart with the same seed"),
+    ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
+    ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
+    ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),
+    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a replay"), ("open", "Show the page in the browser"),
+    ("limit", "How many to return"), ("reset", "Restore the defaults first"),
+    ("player", "Player ID from a leaderboard"), ("restore", "Undo it"),
+    ("raw", "Include original mouse events (100 ms window maximum)")
+]
+
+const SUITES: str = "all play modes idle arenas tools"
+const EVENT_SCHEMA: str = r#"{"type":"object","required":["ns"],"additionalProperties":false,"properties":{"ns":{"type":"integer"},"dx":{"type":"number"},"dy":{"type":"number"},"button":{"type":"integer"},"down":{"type":"boolean"}}}"#
+
+struct Arg { name: str, kind: str, required: bool }
+
+fn Tool.fields(t: Tool) -> Vec<Arg> {
+    let out: Vec<Arg> = []
+    if t.args.is_empty() { return out }
+    for spec in t.args.split(" ") {
+        let parts = spec.split(":")
+        out.push(Arg { name: parts[0].clone(), kind: parts[1].replace("!", ""), required: spec.ends_with("!") })
+    }
+    out
+}
+
+/// The allowed values of an argument, separated by spaces.
+fn arg_options(name: str) -> str {
+    if name == "action" { return "create add remove delete" }
+    if name == "mode" { return "clicking switching" }
+    if name == "shape" { return SHAPES.clone() }
+    if name == "suite" { return SUITES.clone() }
+    if choice_index(name) is .Some(i) { return CHOICES[i].1.clone() }
+    ""
+}
+
+fn colour_arg(name: str) -> bool { if choice_index(name) is .Some(i) { is_colour(i) } else { false } }
+
+fn detail(name: str) -> str {
+    for d in DETAILS { if d.0 == name { return d.1.clone() } }
+    name.replace("_", " ")
+}
+
+fn Tool.schema(t: Tool) -> str {
+    let fields = ""
+    let required = ""
+    for a in t.fields() {
+        if !fields.is_empty() { fields.push(",") }
+        fields.push("${std.json.encode(a.name)}:{\"type\":\"${a.kind}\",\"description\":${std.json.encode(detail(a.name))}")
+        let options = arg_options(a.name)
+        if colour_arg(a.name) { fields.push(",\"pattern\":\"^(${options.replace(" ", "|")}|#?[0-9a-fA-F]{6})$\"") }
+        else if !options.is_empty() { fields.push(",\"enum\":${std.json.encode(options.split(" "))}") }
+        if a.kind == "array" { fields.push(",\"items\":${if a.name == "events" { EVENT_SCHEMA } else { "{\"type\":\"number\"}" }}") }
+        fields.push("}")
+        if a.required {
+            if !required.is_empty() { required.push(",") }
+            required.push(std.json.encode(a.name))
+        }
+    }
+    "{\"name\":\"${t.mcp}\",\"description\":${std.json.encode(t.about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}}"
+}
+
+fn check_args(t: Tool, args: std.json.Value) fails { Problem } {
+    let .Object { keys, values } = args else { fail Problem { message: "Expected an object of arguments" } }
+    let fields = t.fields()
+    for i in 0..keys.len() {
+        let at = fields.find_index({ f => f.name == keys[i] }) ?? { fail Problem { message: "Unknown argument ${keys[i]}" } }
+        let v = values[i]
+        let kind = fields[at].kind
+        let ok = match kind {
+            "string" => v.is_str(), "number" => v.is_number(), "boolean" => v.is_bool(), "array" => v.is_array(),
+            _ => v.as_u64().is_some()
+        }
+        if !ok { fail Problem { message: "Expected ${if kind == "integer" { "a whole number" } else { kind }} for ${keys[i]}" } }
+        let options = arg_options(keys[i])
+        // `Look.set` checks colours, which can be more than these.
+        if !options.is_empty() && !colour_arg(keys[i]) && !option_index(options, v.as_str() ?? "").is_some() {
+            fail Problem { message: "${keys[i]} must be one of ${options.replace(" ", ", ")}" }
+        }
+    }
+    for f in fields { if f.required && !args.get_view(f.name).is_some() { fail Problem { message: "Missing ${f.name}" } } }
+}
+
+fn setup_args(args: std.json.Value, fallback: Setup) -> Setup {
+    let wall = fallback.wall
+    if ["targets", "hits", "mode", "wobble"].any({ key => args.get_view(key).is_some() }) {
+        let w = wall ?? Wall {}
+        w.targets = whole_arg(args, "targets") ?? w.targets
+        w.hits = whole_arg(args, "hits") ?? w.hits
+        if text_arg(args, "mode") is .Some(mode) { w.switching = mode == "switching" }
+        if args.get_view("wobble").is_some() { w.wobble = flag(args, "wobble") }
+        wall = .Some(w)
+    }
+    let elevation = number_arg(args, "elevation") ?? fallback.elevation ?? 0.0
+    Setup { elevation: if elevation == 0.0 { .None } else { .Some(elevation) }, wall: wall, speed: number_arg(args, "speed") ?? fallback.speed, size: number_arg(args, "size") ?? fallback.size, shape: text_arg(args, "shape") ?? fallback.shape,
+        acceleration: number_arg(args, "acceleration") ?? fallback.acceleration, distance: number_arg(args, "distance") ?? fallback.distance
+        duration: if number_arg(args, "duration") is .Some(s) { .Some(s) } else { fallback.duration } }
+}
+
+/// Saved settings with this command's aim.
+fn look_args(home: str, args: std.json.Value) -> Look needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let look = read_settings(home)?
+    for key in ["sensitivity", "fov"] { if args.get_view(key) is .Some(v) { look.set(key, v)? } }
+    look
+}
+
+/// Agent inputs: time-ordered, with motion and button changes.
+fn read_events(list: std.json.Value, duration: u64) -> Vec<Input> fails { Problem } {
+    let out: Vec<Input> = []
+    let last: u64 = 0
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        let .Object { keys, .. } = item else { fail Problem { message: "Invalid event" } }
+        for k in 0..keys.len() {
+            let key = keys[k]
+            if !"ns dx dy button down".split(" ").contains(key) { fail Problem { message: "Invalid event field $key" } }
+        }
+        let ns = whole_arg(item, "ns") ?? { fail Problem { message: "Every event needs ns, a whole number" } }
+        if ns < last || ns >= duration * MS { fail Problem { message: "Events must be sorted, with ns inside the run" } }
+        if item.get_view("down") is .Some(v) && !v.is_bool() { fail Problem { message: "Expected true or false for down" } }
+        let button: u64 = 0
+        if item.get_view("button") is .Some(v) { button = need_whole("button", v, 0, 256)?.to_u64() }
+        let motion: [f64; 2] = [0.0, 0.0]
+        if item.get_view("dx") is .Some(v) { motion[0] = bounded(need_number("dx", v)?, -1000000.0, 1000000.0)? }
+        if item.get_view("dy") is .Some(v) { motion[1] = bounded(need_number("dy", v)?, -1000000.0, 1000000.0)? }
+        out.push(Input { timestamp: ns, apply: ns, dx: motion[0].to_f32(), dy: motion[1].to_f32(),
+            button: button.to_u32(), down: if flag(item, "down") { 1 } else { 0 } })
+        last = ns
+    }
+    out
+}
+
+fn need_arg(args: std.json.Value, key: str) -> str fails { Problem } {
+    text_arg(args, key) ?? { fail Problem { message: "Missing $key" } }
+}
+
+/// Everything that needs no window. `None` for a command that does.
+fn call(home: str, name: str, args: std.json.Value) -> Option<str>
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let answer = match name {
+        "list" => std.json.encode(library(home)?),
+        "families" => std.json.encode(family_names(home)?),
+        "settings" => settings_command(home, args)?,
+        "save-as" => {
+            let base = lookup(home, need_arg(args, "scenario")?)?
+            std.json.encode(save_copy(home, base, setup_args(args, read_tuning(home, base)?), need_arg(args, "name")?)?)
+        }
+        "groups" | "group" => {
+            let groups = collections(home)?
+            if name == "group" {
+                let action = need_arg(args, "action")?
+                let title = need_arg(args, "group")?
+                let key = if action == "delete" { "" } else { lookup(home, need_arg(args, "scenario")?)?.member_key() }
+                if action == "create" { add_group(mut groups, title, key)? }
+                else {
+                    let i = groups.find_index({ g => std.text.lower(g.name) == std.text.lower(title) }) ?? { fail Problem { message: "Unknown group" } }
+                    if action == "delete" { let _ = groups.remove(i) ?? { fail Problem { message: "Unknown group" } } }
+                    else if action == "add" || action == "remove" {
+                        if groups[i].members.contains(key) != (action == "add") { groups[i].toggle(key) }
+                    } else { refuse("Choose create, add, remove or delete")? }
+                }
+                store_groups(home, groups)?
+            }
+            let all = library(home)?
+            for group in mut groups {
+                let names: Vec<str> = []
+                for s in all { if group.members.contains(s.member_key()) { names.push(s.name.clone()) } }
+                group.members = move names
+            }
+            std.json.encode(groups)
+        }
+        "tune" => {
+            let base = lookup(home, need_arg(args, "scenario")?)?
+            let setup = read_tuning(home, base)?
+            let changes = args.len() > 1
+            setup = setup_args(args, setup)
+            make_rules(base, setup, 0, Look.defaults())?
+            if changes { write_tuning(home, base, setup)? }
+            std.json.encode(setup)
+        }
+        "show" => definition(lookup(home, need_arg(args, "scenario")?)?),
+        "guide" if !flag(args, "open") => std.json.encode(lookup(home, need_arg(args, "scenario")?)?.guide()?)
+        "preview" if !flag(args, "open") => std.json.encode(measure_moves(preview_rules(home, args)?, look_args(home, args)?).preview)
+        "export" => "{\"path\":${std.json.encode(export_scenario(home, need_arg(args, "scenario")?, text_arg(args, "path"))?)}}"
+        "import" => std.json.encode(import_scenario(home, need_arg(args, "path")?)?),
+        "runs" => {
+            let limit = whole_arg(args, "limit") ?? 20
+            if limit < 1 || limit > 1000 { fail Problem { message: "Use a limit from 1 to 1000" } }
+            std.json.encode(Runs.open(home)?.history(text_arg(args, "scenario"), text_arg(args, "variant"), limit))
+        }
+        "freezes" => {
+            let limit = whole_arg(args, "limit") ?? 20
+            if limit < 1 || limit > FREEZES { fail Problem { message: "Use a limit from 1 to $FREEZES" } }
+            let all = read_freezes(home)?
+            all.reverse()
+            all.truncate(limit)
+            std.json.encode(all)
+        }
+        "compact" => std.json.encode(Runs.open(home)?.compact()?),
+        "summary" => {
+            let s = load_any(home, need_arg(args, "run")?)?
+            s.replay(0, 0)?
+            std.json.encode(s.verified())
+        }
+        "scorecard" => {
+            let runs = Runs.open(home)?
+            std.json.encode(scorecard(runs, runs.load(need_arg(args, "run")?)?)?)
+        }
+        "moments" => std.json.encode(find_moments(load_any(home, need_arg(args, "run")?)?, whole_arg(args, "limit") ?? 5)?),
+        "turns" => {
+            let s = load_any(home, need_arg(args, "run")?)?
+            std.json.encode(analyse_turns(s.meta.run, s.replay(0, 600000)?.samples))
+        }
+        "technique" => {
+            let s = load_any(home, need_arg(args, "run")?)?
+            std.json.encode(s.review()?)
+        }
+        "window" => std.json.encode(query_window(load_any(home, need_arg(args, "run")?)?,
+            whole_arg(args, "start_ms") ?? 0, whole_arg(args, "end_ms") ?? 0, whole_arg(args, "step_ms") ?? 10, flag(args, "raw"))?),
+        "compare" => std.json.encode(compare_runs(load_any(home, need_arg(args, "first")?)?, load_any(home, need_arg(args, "second")?)?)?),
+        "share" => "{\"path\":${std.json.encode(share_run(home, Runs.open(home)?.load(need_arg(args, "run")?)?, text_arg(args, "path"))?)}}",
+        "simulate" => {
+            let base = lookup(home, need_arg(args, "scenario")?)?
+            let look = look_args(home, args)?
+            let seed = whole_arg(args, "seed") ?? random_seed()?
+            let rules = make_rules(base, setup_args(args, base.defaults()), seed, look)?
+            let events: Vec<Input> = []
+            if args.get_view("events") is .Some(list) { events = read_events(list, rules.duration)? }
+            let run = simulate(rules, events)
+            let runs = Runs.open(home)?
+            std.json.encode(runs.save(rules, look, run.score, events, "simulation")?)
+        }
+        _ => { return .None }
+    }
+    .Some(answer)
+}

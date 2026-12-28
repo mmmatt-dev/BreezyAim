@@ -1,0 +1,652 @@
+/// What can be checked without a GPU or a compositor.
+namespace screen.linux
+
+/// Sizes printed by a C program built against the Vulkan 1.4.370 headers.
+test "every Vulkan struct is as big as C's" {
+    assert std.mem.size_of<Extent>() == 8
+    assert std.mem.size_of<Rect>() == 16
+    assert std.mem.size_of<Viewport>() == 24
+    assert std.mem.size_of<Range>() == 20
+    assert std.mem.size_of<AppInfo>() == 48
+    assert std.mem.size_of<InstanceInfo>() == 64
+    assert std.mem.size_of<SurfaceInfo>() == 40
+    assert std.mem.size_of<Properties>() == 824
+    assert std.mem.size_of<Family>() == 24
+    assert std.mem.size_of<MemoryType>() == 8
+    assert std.mem.size_of<MemoryHeap>() == 16
+    assert std.mem.size_of<MemoryTypes>() == 520
+    assert std.mem.size_of<QueueInfo>() == 40
+    assert std.mem.size_of<Features13>() == 80
+    assert std.mem.size_of<CoarseFeatures>() == 32
+    assert std.mem.size_of<Features>() == 240
+    assert std.mem.size_of<Coarseness>() == 32
+    assert std.mem.size_of<DeviceInfo>() == 72
+    assert std.mem.size_of<SurfaceCaps>() == 52
+    assert std.mem.size_of<SurfaceFormat>() == 8
+    assert std.mem.size_of<SwapchainInfo>() == 104
+    assert std.mem.size_of<PresentInfo>() == 64
+    assert std.mem.size_of<AllocInfo>() == 32
+    assert std.mem.size_of<Needs>() == 24
+    assert std.mem.size_of<BufferInfo>() == 56
+    assert std.mem.size_of<ImageInfo>() == 88
+    assert std.mem.size_of<ViewInfo>() == 80
+    assert std.mem.size_of<SamplerInfo>() == 80
+    assert std.mem.size_of<Region>() == 56
+    assert std.mem.size_of<Binding>() == 24
+    assert std.mem.size_of<SetLayoutInfo>() == 32
+    assert std.mem.size_of<PoolSize>() == 8
+    assert std.mem.size_of<DescriptorPoolInfo>() == 40
+    assert std.mem.size_of<SetInfo>() == 40
+    assert std.mem.size_of<ImageBinding>() == 24
+    assert std.mem.size_of<WriteSet>() == 64
+    assert std.mem.size_of<PushRange>() == 12
+    assert std.mem.size_of<LayoutInfo>() == 48
+    assert std.mem.size_of<ShaderInfo>() == 40
+    assert std.mem.size_of<Stage>() == 48
+    assert std.mem.size_of<VertexBinding>() == 12
+    assert std.mem.size_of<Attribute>() == 16
+    assert std.mem.size_of<VertexInput>() == 48
+    assert std.mem.size_of<Assembly>() == 32
+    assert std.mem.size_of<ViewportState>() == 48
+    assert std.mem.size_of<Raster>() == 64
+    assert std.mem.size_of<Samples>() == 48
+    assert std.mem.size_of<Blend>() == 32
+    assert std.mem.size_of<BlendState>() == 56
+    assert std.mem.size_of<Dynamic>() == 32
+    assert std.mem.size_of<Targets>() == 40
+    assert std.mem.size_of<PipelineInfo>() == 144
+    assert std.mem.size_of<CommandPoolInfo>() == 24
+    assert std.mem.size_of<CommandsInfo>() == 32
+    assert std.mem.size_of<BeginInfo>() == 32
+    assert std.mem.size_of<SemaphoreInfo>() == 24
+    assert std.mem.size_of<FenceInfo>() == 24
+    assert std.mem.size_of<Barrier>() == 72
+    assert std.mem.size_of<Attachment>() == 72
+    assert std.mem.size_of<Rendering>() == 72
+    assert std.mem.size_of<Submit>() == 72
+    assert std.mem.size_of<Extension>() == 260
+    assert std.mem.size_of<DrmDevice>() == 56
+    assert std.mem.size_of<Properties2>() == 840
+    assert std.mem.size_of<Modifier>() == 16
+    assert std.mem.size_of<Modifiers>() == 32
+    assert std.mem.size_of<FormatAbout>() == 32
+    assert std.mem.size_of<ModifierList>() == 32
+    assert std.mem.size_of<ModifierUsed>() == 24
+    assert std.mem.size_of<SharedImage>() == 24
+    assert std.mem.size_of<OnlyFor>() == 32
+    assert std.mem.size_of<SharedMemory>() == 24
+    assert std.mem.size_of<MemoryFile>() == 32
+    assert std.mem.size_of<Part>() == 12
+    assert std.mem.size_of<PartLayout>() == 40
+}
+
+test "every sync object struct is as big as the kernel's" {
+    assert std.mem.size_of<SyncNew>() == 8
+    assert std.mem.size_of<SyncFile>() == 24
+    assert std.mem.size_of<SyncPoints>() == 24
+    assert std.mem.size_of<SyncWait>() == 48
+}
+
+/// An event the way libwayland delivers it: one 8-byte slot per argument with junk in the top half.
+fn arrive(mut w: Window, kind: u32, op: u32, args: [u32]) needs { std.Unsafe, screen.C, Wl } {
+    let slots = w.block.room<u64>(20)
+    for i in 0..args.len() { slots.write_at(i, 0xdead_beef_0000_0000 | args[i].to_u64()) }
+    receive(w.tags.add(kind.to_u64()), Proxy {}, op, std.ffi.Ptr.as_const(slots))
+}
+
+/// Free a window that never had a connection.
+fn discard(move w: Window) needs { screen.C } {
+    let Window { block, scratch, .. } = move w
+    screen.Block.free(move block)
+    screen.Block.free(move scratch)
+}
+
+/// A connection with nobody at the other end.
+extern service Nobody {
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 = "socketpair"
+    fn connect(fd: i32) -> Option<Proxy> = "wl_display_connect_to_fd"
+}
+
+@target(os: "linux") test "plain VSync takes over from a desktop that never answers, at any frame rate" {
+    provide { screen.C, Wl, Xkb, Vk, Nobody, std.Unsafe, std.sys.Clock.Test } {
+        for fps in [60u64, 1000, 2000, 20000] {
+            let fds: [i32; 2] = [0, 0]
+            assert Nobody.pair(1, 1, 0, mut fds) == 0
+            let .Some(display) = Nobody.connect(fds[0]) else { assert false; return }
+            let w = Window.blank(display, 1280, 720)?
+            w.presentation = w.make(display, 1, w.protocols.presentation, 1, .None, [0])?
+            w.surface = w.make(display, 1, Wl.surface(), 1, .None, [0])?
+            w.our_clock = true
+            w.pace(screen.Pacing { in_time: true })
+            std.sys.Clock.Test.advance(std.time.millis(5000))
+            let from = std.sys.Clock.now()
+            while !w.trust.blind && std.sys.Clock.now() < from + SECOND {
+                w.turn([])?
+                w.follow(w.sight())?
+                std.sys.Clock.Test.advance(std.time.nanos(SECOND / fps))
+            }
+            assert w.trust.blind && std.sys.Clock.now() - from < LOST + 3 * SECOND / fps
+            // It starts to answer. Only this moves the clock, so nothing here may wait for it.
+            let heard: u64 = 0
+            while w.trust.blind && heard < 1000 {
+                w.pump(0)?
+                w.follow(w.sight())?
+                std.sys.Clock.Test.advance(std.time.millis(4))
+                let at = std.sys.Clock.now()
+                push(w.queue, Letter { kind: FEEDBACK, op: 1, args: [0, at / SECOND, at % SECOND, 4000000, 0, w.sent[w.sent.len() - 1].0.raw] })
+                heard += 1
+            }
+            assert !w.trust.blind && heard > TRIAL
+            Window.close(move w)
+        }
+    }
+}
+
+@target(os: "linux") test "frames that may tear are held like any other while the desktop shows them whole" {
+    provide { std.Unsafe, Wl, screen.C, std.sys.Clock.Test } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        w.presentation = Proxy { raw: 1 }
+        w.our_clock = true
+        w.pace(screen.Pacing { tears: true })
+        let at: u64 = 5000000000
+        let ms: u64 = 1000000
+        // They come one at a time from the first, or a real monitor would never start to tear.
+        assert w.torn && w.next_hold(at) == .Give
+        // The ones from before that are still queued say nothing.
+        for _ in 0..DOUBT - 1 { at += 4 * ms; w.tell(at, 4 * ms, 0) }
+        assert w.torn
+        for _ in 0..5 { at += ms / 10; w.tell(at, 4 * ms, 0) }
+        assert w.torn
+        // A notification comes up.
+        for _ in 0..DOUBT { assert w.torn; at += 4 * ms; w.tell(at, 4 * ms, 0) }
+        assert !w.torn && w.next_hold(at) == .Ask
+        // Holding frames goes wrong, and the desktop gets them all. Every so often they come one at a time again, in case
+        // the notification has gone, but that does not cut the rest short.
+        w.hold.rest = RESTS
+        w.hold.stop(at)
+        let again = w.hold.again
+        assert w.next_hold(at + RETRY * 4 * ms) == .Give && !w.torn
+        at += RETRY * 4 * ms + 1
+        assert w.next_hold(at) == .Give && w.torn
+        for _ in 0..DOUBT { assert w.torn; at += 4 * ms; w.tell(at, 4 * ms, 0) }
+        assert !w.torn && w.hold.again == again
+        // Now the desktop gets one just before each refresh, and shows it then or at the next, until the notification goes.
+        w.hold.on = true
+        w.beat.lead = ms
+        for late in [0u64, 0, 1, 1, 0] { at += 4 * ms; w.tell(at, 4 * ms, at - late * 4 * ms) }
+        assert !w.torn && w.hold.on
+        for _ in 0..2 { assert !w.torn; at += 4 * ms; w.tell(at, 4 * ms, at + ms - ms / 10) }
+        assert w.torn && !w.hold.on
+        discard(move w)
+    }
+}
+
+/// Send events from the pretend desktop: each is an object's number, which event it is and one number with it.
+fn reply(fd: i32, events: [(u32, u32, u32)]) needs { screen.C } {
+    for e in events {
+        let bytes: Vec<u8> = []
+        for word in [e.0, 12u32 << 16 | e.1, e.2] { for i in 0..4u32 { bytes.push(((word >> (8 * i)) & 0xff).to_u8()) } }
+        assert screen.C.write(fd, bytes, bytes.len()) == 12
+    }
+}
+
+/// Sharing with a pretend desktop, and no driver.
+fn sharing(w: Window) -> Share needs { Wl, screen.C, std.Unsafe } fails { screen.Broken } {
+    let block = screen.Block.new(4096)?
+    let inbox = std.ffi.MutPtr.from_raw<Inbox>(block.room<u8>(16 + SHARED * std.mem.size_of<Letter>()).raw())
+    let nudge = Nudge { surface: Proxy {}, target: Surface {}, swapchain: Swapchain {}, free: [], image: block.room<u32>(1), block: screen.Block.new(16)?
+        info: PresentInfo { waits: std.ffi.Ptr.null<Semaphore>(), chains: std.ffi.Ptr.null<Swapchain>(), images: std.ffi.Ptr.null<u32>() } }
+    Share { ties: w.ties(), card: -1, memory_file: 0, modifier_used: 0, format: BGRA8, code: XRGB, modifiers: [], ready: Timeline {}, handles: block.room<u32>(SHARED), points: block.room<u64>(SHARED)
+        inbox: inbox, tag: block.put(Tag { queue: inbox, kind: ANSWER }), block: move block, nudge: move nudge }
+}
+
+fn dismiss(move s: Share) needs { screen.C } {
+    let Share { block, nudge, .. } = move s
+    let Nudge { block: chain, .. } = move nudge
+    screen.Block.free(move block)
+    screen.Block.free(move chain)
+}
+
+@target(os: "linux") test "giving up on our images hears the desktop out, or its next new object ends the connection" {
+    provide { std.Unsafe } { provide { Showing, Nobody } {
+        let fds: [i32; 2] = [0, 0]
+        assert Nobody.pair(1, 1, 0, mut fds) == 0
+        let .Some(display) = Nobody.connect(fds[0]) else { assert false; return }
+        let w = Window.blank(display, 1280, 720)?
+        // libwayland numbers objects in the order they are made, from 2. The desktop's own start at 0xff000000.
+        w.buffers = w.make(display, 1, w.protocols.dmabufs, 3, .None, [0])?
+        let clipboard = w.make(display, 1, Wl.data_device(), 1, .Some(DATA_DEVICE), [0])?
+        let s = sharing(w)?
+        let g = Gpu { instance: Instance {}, physical: Physical {}, device: Device {}, queue: Queue {}, family: 0, surface: Surface {}, pool: CommandPool {}, memory: MemoryTypes {}, name: "", node: .None, coarse: false, marks: false, sleeps: false, scratch: screen.Block.new(16)? }
+        // We ask about the first image, and then making the second fails.
+        let asked = make(w.buffers, 1, w.protocols.dmabuf, [0])?
+        let _ = Wl.dispatch_to(asked, Wl.on_event(), s.tag, 0)
+        s.images = [Shared { asked: asked }, Shared {}]
+        // It says yes, and answers the round trip.
+        reply(fds[1], [(4, 0, 0xff000000), (5, 0, 0)])
+        s.drop_images(g)
+        assert s.images.is_empty()
+        // Something is copied in another window, and the desktop offers it to us.
+        reply(fds[1], [(3, 0, 0xff000001), (6, 0, 0), (5, 0, 0)])
+        assert Wl.roundtrip(display) >= 0 && Wl.error(display) == 0
+        assert w.queue.read().count == 1
+        for p in [Proxy { raw: slot(w.queue, 0).read().args[0] }, clipboard] { Wl.destroy(p) }
+        // There is no driver to give anything back to.
+        dismiss(move s)
+        let Gpu { scratch, .. } = move g
+        screen.Block.free(move scratch)
+        Window.close(move w)
+        let _ = screen.C.close(fds[1])
+    } }
+}
+
+/// The object, opcode and first number of each request we sent, in order.
+fn requests(fd: i32) -> Vec<(u32, u32, u32)> needs { screen.C } {
+    let bytes = Vec.filled<u8>(4096, 0)
+    let n = screen.C.read(fd, mut bytes, 4096).to_u64()
+    let out: Vec<(u32, u32, u32)> = []
+    let at: u64 = 0
+    while at + 8 <= n {
+        let words: [u32; 3] = [0; 3]
+        for i in 0..12u64 { if at + i < n { words[i / 4] |= bytes[at + i].to_u32() << (8 * (i % 4)).to_u32() } }
+        let size = (words[1] >> 16).to_u64()
+        out.push((words[0], words[1] & 0xffff, if size > 8 { words[2] } else { 0 }))
+        at += size
+    }
+    out
+}
+
+@target(os: "linux") test "the desktop hears that frames no longer tear, right after two that come too soon for it" {
+    provide { std.Unsafe } { provide { Showing, Nobody } {
+        let fds: [i32; 2] = [0, 0]
+        assert Nobody.pair(1, 1, 0, mut fds) == 0
+        let .Some(display) = Nobody.connect(fds[0]) else { assert false; return }
+        let w = Window.blank(display, 1280, 720)?
+        // A desktop that cannot tear is told nothing.
+        w.calm()?
+        // Objects 2 to 5, and then 6.
+        w.surface = w.make(display, 1, Wl.surface(), 1, .None, [0])?
+        w.tearings = w.make(display, 1, w.protocols.tearings, 1, .None, [0])?
+        w.contents = w.make(display, 1, w.protocols.contents, 1, .None, [0])?
+        w.content = w.make(w.contents, 1, w.protocols.content, 1, .None, [0, w.surface.raw])?
+        let s = sharing(w)?
+        s.tear(true)?
+        s.tear(false)?
+        w.calm()?
+        let _ = Wl.flush(display)
+        let sent = requests(fds[1])
+        // The surface takes one object at a time, so ours goes first. The next, 7, says 0 only once both frames are there,
+        // and those are no game's.
+        assert sent.filter({ r => r.0 > 1 }) == [(4, 1, 5), (3, 1, 6), (6, 0, 1), (6, 1, 0), (3, 1, 7), (5, 1, 0), (2, 9, 0), (2, 6, 0), (2, 9, 0), (2, 6, 0), (5, 1, 3), (7, 0, 0), (7, 1, 0)]
+        s.leave()
+        dismiss(move s)
+        Window.close(move w)
+        let _ = screen.C.close(fds[1])
+    } }
+}
+
+@target(os: "linux") test "a call that leads somewhere other than the driver is noticed" {
+    provide { std.Unsafe } { provide { Showing } {
+        let g = Gpu.open(Proxy {}, Proxy {})?
+        let image = find(g, c"vkCreateImage")?
+        assert together(image, find(g, c"vkCreateFence")?)
+        // In another library, as an overlay's would be, and in none.
+        assert !together(image, Wl.registry().raw()) && !together(image, g.scratch.put(1u64).raw())
+        Gpu.close(move g)
+    } }
+}
+
+test "we draw in the order the desktop does, in plain colours" {
+    let plain: fn(u32) -> SurfaceFormat = { f => SurfaceFormat { format: f, space: 0 } }
+    assert (choose([plain(RGBA8), plain(BGRA8)]) ?? plain(0)).format == BGRA8
+    assert (choose([plain(1), plain(RGBA8)]) ?? plain(0)).format == RGBA8
+    assert choose([plain(1), SurfaceFormat { format: BGRA8, space: 7 }]).is_none()
+}
+
+test "our own images and tearing leave plain VSync's frames time to be shown" {
+    let t = Turns {}
+    assert !t.wait(true, MAILBOX, 1000)
+    // From plain VSync, a swapchain comes first, even if the window changes size meanwhile.
+    assert t.wait(true, FIFO, 2000) && t.soon
+    assert t.wait(true, MAILBOX, 2000 + SETTLED / 2) && t.soon
+    assert !t.wait(true, MAILBOX, 2000 + SETTLED) && !t.soon
+    // Nothing is to follow while plain VSync stays on.
+    assert !t.wait(false, FIFO, 9000) && !t.soon
+}
+
+@target(os: "linux") test "a raw mouse step keeps its sign, fraction and time" {
+    provide { screen.C, Wl, Xkb, Vk, std.Unsafe, std.sys.Clock.Live } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        w.lock = Proxy { raw: 1 }
+        let us = std.sys.Clock.now() / 1000 - 5
+        // 1.5 right and 2 up unaccelerated; the accelerated pair before them must be ignored.
+        let step: [u32; 6] = [(us >> 32).to_u32(), low(us), 99999, 99999, 384, 0xfffffe00]
+        arrive(mut w, RELATIVE, 0, step)
+        // A clock that disagrees with ours gives way to it. This one is 71 minutes ahead.
+        step[0] += 1
+        arrive(mut w, RELATIVE, 0, step)
+        // Nothing moves the view before the mouse is grabbed.
+        w.drain()?
+        w.lock = Proxy {}
+        arrive(mut w, RELATIVE, 0, step)
+        w.drain()?
+        let .Some(.Motion { dx, dy, at }) = w.next() else { assert false; return }
+        assert dx == 1.5 && dy == -2.0 && at == us * 1000
+        let .Some(.Motion { at: later, .. }) = w.next() else { assert false; return }
+        assert later > at && later <= std.sys.Clock.now()
+        assert w.next().is_none()
+        discard(move w)
+    }
+}
+
+@target(os: "linux") test "a Wayland offer keeps its name between mouse events, even at the end of the queue" {
+    provide { screen.C, Wl, Xkb, Vk, std.Unsafe, std.sys.Clock.Live } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        let args = w.block.room<u64>(20)
+        let offer = w.tags.add(OFFER.to_u64())
+        args.write_at(0, c"text/uri-list".as_ptr())
+        receive(offer, Proxy {}, 0, std.ffi.Ptr.as_const(args))
+        for _ in 1..LETTERS - 1 { push(w.queue, Letter { kind: POINTER, op: 0 }) }
+        args.write_at(0, c"text/plain;charset=utf-8".as_ptr())
+        receive(offer, Proxy {}, 0, std.ffi.Ptr.as_const(args))
+        receive(offer, Proxy {}, 0, std.ffi.Ptr.as_const(args))
+        assert w.queue.read().lost == 1
+        assert w.event_name(0) == "text/uri-list" && w.event_name(LETTERS - 1) == "text/plain;charset=utf-8"
+        discard(move w)
+    }
+}
+
+@target(os: "linux") test "a long stall joins mouse steps but loses no distance and no other event" {
+    provide { screen.C, Wl, Xkb, Vk, std.Unsafe, std.sys.Clock.Live } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        w.lock = Proxy { raw: 1 }
+        for _ in 0..200u64 {
+            for _ in 0..25u64 { push(w.queue, Letter { kind: RELATIVE, op: 0, args: [0, 7, 0, 0, 256, 0xffffff00] }) }
+            push(w.queue, Letter { kind: POINTER, op: 9, args: [0, 0xffffff88, 0, 0, 0, 0] })
+        }
+        w.drain()?
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        let clicks: f64 = 0.0
+        while w.next() is .Some(e) {
+            if e is .Motion { dx, dy, .. } { x = x + dx.to_f64(); y = y + dy.to_f64() }
+            if e is .Wheel { dy, .. } { clicks = clicks + dy.to_f64() }
+        }
+        assert x == 5000.0 && y == -5000.0 && clicks == 200.0
+        assert w.queue.read().lost == 0
+        discard(move w)
+    }
+}
+
+@target(os: "linux") test "sizes, places and buttons are in pixels on a scaled desktop" {
+    provide { screen.C, Wl, Xkb, Vk, std.Unsafe, std.sys.Clock.Live } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        w.scale = 150
+        w.resize()
+        assert w.w == 1600 && w.h == 900 && w.next() is .Some(.Redraw)
+        arrive(mut w, POINTER, 2, [0, 100 * 256, 40 * 256])
+        arrive(mut w, POINTER, 3, [1, low(std.sys.Clock.now() / 1000000), 0x111, 1])
+        arrive(mut w, TOPLEVEL, 1, [])
+        w.drain()?
+        let .Some(.Point { x, y }) = w.next() else { assert false; return }
+        assert x == 125.0 && y == 50.0
+        let .Some(.Button { button, down, x: at_x, .. }) = w.next() else { assert false; return }
+        assert button == 3 && down && at_x == 125.0
+        assert w.next() is .Some(.Close)
+        discard(move w)
+    }
+}
+
+@target(os: "linux") test "a key coming up is the one that went down" {
+    provide { screen.C, Wl, Xkb, Vk, std.Unsafe, std.sys.Clock.Live } {
+        let w = Window.blank(Proxy {}, 1280, 720)?
+        w.down.push((38, 'a'))
+        let now = low(std.sys.Clock.now() / 1000000)
+        arrive(mut w, KEYBOARD, 3, [1, now, 30, 0])
+        // One that went down in another window.
+        arrive(mut w, KEYBOARD, 3, [1, now, 31, 0])
+        w.drain()?
+        assert w.next() is .Some(.KeyUp { sym: 'a', .. }) && w.next().is_none() && w.down.is_empty()
+        discard(move w)
+    }
+}
+
+/// An extension as a driver names it.
+fn extension(name: str) -> Extension {
+    let e = Extension {}
+    for i in 0..name.len() { e.name[i] = name.byte(i) }
+    e
+}
+
+test "pixels share a colour only on a device that has the extension as well as the feature" {
+    let other = extension("VK_KHR_swapchain")
+    let it = extension("VK_KHR_fragment_shading_rate")
+    let yes = CoarseFeatures { pipeline: 1 }
+    assert shares_colours([other.clone(), it.clone()], yes)
+    // Mesa on an older card.
+    assert !shares_colours([other.clone()], yes)
+    assert !shares_colours([other, it], CoarseFeatures {})
+}
+
+test "dropped files are read from their address" {
+    assert first_path("# note\r\nfile:///home/a/my%20tile.png\r\nfile:///other\r\n") == "/home/a/my tile.png"
+    assert first_path("file://pc/home/a.png") == "/home/a.png"
+    assert first_path("https://example.com/a.png") == "" && first_path("file:///bad%zz") == ""
+}
+
+fn socket(name: str) -> std.sys.DirEntry { std.sys.DirEntry { name: name.clone(), kind: .Other } }
+
+test "a terminal without a display uses the desktop only when there is no doubt which" {
+    let lock = std.sys.DirEntry { name: "wayland-1.lock", kind: .File }
+    let one = [lock.clone(), socket("bus"), socket("wayland-1")]
+    assert choose_display(["", ""], "/run/x", one) == "/run/x/wayland-1"
+    assert choose_display(["", ":4"], "/run/x", one) == ""
+    assert choose_display([""], "/run/x", [lock]) == ""
+    assert choose_display([""], "/run/x", [socket("wayland-1"), socket("wayland-2")]) == ""
+}
+
+test "only NVIDIA's driver is opened where no other can be needed" {
+    assert only_nvidia(["0x10de\n"], true, ["", ""])
+    assert only_nvidia(["0x10de\n", "0x10de\n"], true, [""])
+    // A laptop's other card, one the system says nothing about, or none.
+    assert !only_nvidia(["0x10de\n", "0x8086\n"], true, [""])
+    assert !only_nvidia(["0x10de\n", ""], true, [""])
+    assert !only_nvidia([], true, [""])
+    // Mesa's driver for NVIDIA cards, and a player who has chosen.
+    assert !only_nvidia(["0x10de\n"], false, [""])
+    assert !only_nvidia(["0x10de\n"], true, ["", "/usr/share/vulkan/icd.d/lvp_icd.json"])
+}
+
+/// One stretch as `smaps` has it, without the lines that nobody reads.
+fn listed(ends: str, access: str, file: str, changed: u64) -> str {
+    "$ends $access 00000000 00:1f 12345                      $file\nSize:                 64 kB\nRss:                  64 kB\nAnonymous:            $changed kB\nSwap:                  0 kB\nVmFlags: rd mr mw me \n"
+}
+
+test "only what is still as in its file is given back" {
+    let library = "${listed("1000-2000", "r--p", "/usr/lib/a b.so (deleted)", 0)}${listed("2000-ff000", "r-xp", "/usr/lib/a b.so (deleted)", 0)}"
+    let filled = listed("ff000-100000", "r--p", "/usr/lib/a b.so (deleted)", 4)
+    assert droppable("$library$filled") == [(0x1000, 0x2000), (0x2000, 0xff000)]
+    // Before it has filled in any addresses it may still be loading.
+    assert droppable(library).is_empty()
+    // Swapped out is changed too.
+    assert droppable("$library${filled.replace("Anonymous:            4", "Anonymous:            0").replace("Swap:                  0", "Swap:                  4")}").len() == 2
+    // Memory of our own, the graphics card's, shared, writable and without access.
+    for s in [listed("1000-2000", "r--p", "", 0), listed("1000-2000", "r--p", "[heap]", 0), listed("1000-2000", "r--p", "/dev/nvidiactl", 0), listed("1000-2000", "r--s", "/usr/lib/a b.so (deleted)", 0)
+        listed("1000-2000", "rw-p", "/usr/lib/a b.so (deleted)", 0), listed("1000-2000", "---p", "/usr/lib/a b.so (deleted)", 0)] { assert droppable("$s$filled").is_empty() }
+}
+
+/// Draws frames without a window and reads them back. One is enough for many: a driver may refuse to start
+/// again and again in one process.
+pub struct Booth { gpu: Gpu, paint: Paint, covered: bool = false }
+
+pub fn Booth.open(sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Booth needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let g = Gpu.open(Proxy {}, Proxy {})?
+    let paint = Paint.new(mut g, sheet_w, sheet_h, sheet, RGBA8)?
+    Booth { gpu: move g, paint: move paint }
+}
+
+pub fn Booth.take(mut b: Booth, w: u32, h: u32, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>) -> Vec<u8> needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let size = Extent { w: w, h: h }
+    let bytes = w.to_u64() * h.to_u64() * 4
+    let target = b.gpu.picture(size, IMAGE_COLOR | USE_COPY_FROM)?
+    let frame = b.gpu.frame()?
+    frame.fill(frame.at.add(HEAD), verts, eye, b.paint.ends)?
+    let shared = MEM_VISIBLE | MEM_COHERENT
+    let copy = b.gpu.buffer(bytes, USE_COPY_TO, [shared | MEM_CACHED, shared])?
+    let c = b.gpu.start()?
+    // Whatever the room does not cover stays pink.
+    let covered = b.covered && eye.is_some()
+    let pink = b.gpu.frame()?
+    pink.fill(pink.at.add(HEAD), [], .None, b.paint.ends)?
+    if covered { b.paint.record(mut b.gpu.scratch, c, target.image, target.view, size, 0xff00ff, false, pink, STAGE_COLOR, WRITE_COLOR, LAYOUT_COLOR) }
+    b.paint.record(mut b.gpu.scratch, c, target.image, target.view, size, back, covered, frame, STAGE_COPY, READ_COPY, LAYOUT_COPY_FROM)
+    Vk.copy_to_buffer(c, target.image, LAYOUT_COPY_FROM, copy.buffer, 1, Region { size: size })
+    // Vulkan makes the CPU see GPU writes only after a barrier to the host, even once the device is idle.
+    move_image(c, target.image, STAGE_COPY, WRITE_COPY, LAYOUT_COPY_FROM, STAGE_HOST, READ_HOST, LAYOUT_COPY_FROM)
+    b.gpu.run(c)?
+    let out = Vec.filled<u8>(bytes, 0)
+    let _ = screen.C.copy_out(mut out, copy.at, bytes)
+    copy.close(b.gpu)
+    frame.close(b.gpu)
+    pink.close(b.gpu)
+    target.close(b.gpu)
+    b.gpu.scratch.clear()
+    out
+}
+
+pub fn Booth.close(move b: Booth) needs { Vk, screen.C } {
+    let Booth { gpu, paint, .. } = move b
+    paint.close(gpu)
+    Gpu.close(move gpu)
+}
+
+@target(os: "linux") test "a mark never says that a frame is finished before it is" {
+    provide { std.Unsafe } { provide { Vk, Found, screen.C, std.sys.Clock.Live } {
+        let b = Booth.open(1, 1, [255, 255, 255, 255])?
+        if b.paint.marks is .Some(m) {
+            let size = Extent { w: 1280, h: 720 }
+            let bytes = 1280u64 * 720 * 4
+            let target = b.gpu.picture(size, IMAGE_COLOR | USE_COPY_FROM)?
+            let copy = b.gpu.buffer(bytes, USE_COPY_TO, [MEM_VISIBLE | MEM_COHERENT | MEM_CACHED, MEM_VISIBLE | MEM_COHERENT])?
+            let frame = b.gpu.frame()?
+            frame.fill(frame.at.add(HEAD), [], .None, b.paint.ends)?
+            let none = std.ffi.Ptr.null<Semaphore>()
+            for i in 0..100u64 {
+                let shade = (i % 250 + 1).to_u32()
+                let c = b.gpu.start()?
+                b.paint.record(mut b.gpu.scratch, c, target.image, target.view, size, shade, false, frame, STAGE_COPY, READ_COPY, LAYOUT_COPY_FROM)
+                Vk.copy_to_buffer(c, target.image, LAYOUT_COPY_FROM, copy.buffer, 1, Region { size: size })
+                move_image(c, target.image, STAGE_COPY, WRITE_COPY, LAYOUT_COPY_FROM, STAGE_HOST, READ_HOST, LAYOUT_COPY_FROM)
+                m.record(c, i % FRAMES)
+                ok(Vk.end(c), "vkEndCommandBuffer")?
+                m.clear(i % FRAMES)
+                assert !m.seen(i % FRAMES)
+                let commands = b.gpu.scratch.put(c)
+                ok(Vk.submit(b.gpu.queue, 1, Submit { wait_count: 0, waits: none, stages: std.ffi.Ptr.null<u32>(), commands: commands, signal_count: 0, signals: none }, .None), "vkQueueSubmit")?
+                let from = std.sys.Clock.now()
+                while !m.seen(i % FRAMES) { assert std.sys.Clock.now() - from < 5000000000 }
+                // Blue is the third byte, and the corner that is copied last.
+                assert copy.at.read_at(bytes - 2).to_u32() == shade && copy.at.read_at(2).to_u32() == shade
+                ok(Vk.wait_idle(b.gpu.device), "vkDeviceWaitIdle")?
+                Vk.free_commands(b.gpu.device, b.gpu.pool, 1, [c.raw])
+                b.gpu.scratch.clear()
+            }
+            for x in [copy, frame] { x.close(b.gpu) }
+            target.close(b.gpu)
+        }
+        Booth.close(move b)
+    } }
+}
+
+test "the GPU gets a job every 0.4 ms for the last 3.2 ms before a frame, and none once it is due" {
+    let ms: u64 = 1000000
+    let at = 100 * ms
+    let given: Vec<u64> = []
+    let last: u64 = 0
+    // A refresh at 60 Hz.
+    let now = at - 16 * ms
+    while next_job(last, now, at) is .Some(next) { given.push(next); last = next; now = next + ms / 50 }
+    assert given.len() == 8 && given[0] == at - WAKE && last == at - EVERY
+    // It starts at once when there is less time than that, and gives up when there is hardly any.
+    assert next_job(0, at - ms, at) == .Some(at - ms)
+    assert next_job(0, at - ms / 10, at) == .None && next_job(0, at + ms, at) == .None
+    // Held up between two jobs, it does not make up for the ones it missed.
+    assert next_job(at - 3 * ms, at - ms, at) == .Some(at - ms)
+    // A clock that has only just started.
+    assert next_job(0, 0, ms) == .Some(EVERY)
+}
+
+test "the meter's lag is what movements at any moment would have" {
+    let ms: u64 = 1000000
+    let l = Lag { on: true }
+    assert l.take().is_none()
+    // Frames that look 1 ms before they are shown, 4 ms apart. A movement waits 0 to 4 ms for the next look.
+    let at = SECOND
+    for _ in 0..10 { l.saw(at, at + ms); at += 4 * ms }
+    assert l.take() == .Some(3 * ms) && l.take().is_none()
+    // One shown twice makes the movements after it wait for longer, and there are more of them.
+    l.saw(at, at + ms)
+    l.saw(at + 8 * ms, at + 9 * ms)
+    assert l.take() == .Some((3 * 4 + 5 * 8) * ms / 12)
+}
+
+test "frames that nothing asks about are sampled a few times a second, and never paired across a gap" {
+    let ms: u64 = 1000000
+    let l = Lag { on: true }
+    let asked: u64 = 0
+    // 1,000 frames a second, of which the screen shows every fourth 2 ms after it looked.
+    for i in 1..1001u64 {
+        let at = SECOND + i * ms
+        if l.asks(at) { asked += 1; if i % 4 == 0 { l.saw(at, at + 2 * ms) } }
+    }
+    assert asked >= 30 && asked <= 60
+    assert l.take() == .Some(4 * ms)
+    // Not asked about in between, or after a pause.
+    l = Lag { on: true, last: SECOND, skipped: SECOND + ms }
+    l.saw(SECOND + 2 * ms, SECOND + 3 * ms)
+    assert l.take().is_none()
+    l.saw(2 * SECOND, 2 * SECOND + ms)
+    assert l.take().is_none()
+    // Nobody wants to know.
+    l = Lag {}
+    assert !l.asks(SECOND)
+    for i in 0..4u64 { l.saw(SECOND + i * ms, SECOND + (i + 1) * ms) }
+    assert l.take().is_none()
+}
+
+test "frames sent ahead each wait for their own turn, except the first" {
+    provide { std.Unsafe, screen.C } {
+        let block = screen.Block.new(1024)?
+        let turns = block.room<u64>(AHEAD)
+        let waits = block.room<Turn>(AHEAD)
+        for i in 0..AHEAD { waits.write_at(i, Turn { values: turns.raw() + 8 * i }) }
+        // Five frames went before, and the last send is used up.
+        let a = Ahead { gate: Semaphore {}, begun: 5, sent: 5, list: Vec.with_capacity<Submit>(AHEAD), turns: turns, stage: block.put(STAGE_ALL), on: block.put(Semaphore {}), waits: waits, block: move block }
+        assert !a.waiting()
+        let plain = Submit { wait_count: 0, waits: std.ffi.Ptr.null<Semaphore>(), stages: std.ffi.Ptr.null<u32>(), commands: std.ffi.Ptr.null<Commands>(), signal_count: 0, signals: std.ffi.Ptr.null<Semaphore>() }
+        for i in 0..AHEAD { a.add(6 + i, plain, 20 + i) }
+        a.sent += AHEAD
+        a.begun = 6
+        assert a.list[0].wait_count == 0 && a.list[0].next == 0
+        for i in 1..AHEAD {
+            let s = a.list[i]
+            assert s.wait_count == 1 && std.ffi.Ptr.from_raw<Turn>(s.next).read().count == 1
+            assert std.ffi.Ptr.from_raw<u64>(std.ffi.Ptr.from_raw<Turn>(s.next).read().values).read() == 6 + i
+            // The one to start next, and the image it is drawn in.
+            assert a.waiting() && a.image() == 20 + i
+            a.begun += 1
+        }
+        assert !a.waiting()
+        let Ahead { block: used, .. } = move a
+        screen.Block.free(move used)
+    }
+}
+
+test "an image that a frame was sent with is not given to another" {
+    let free = Shared {}
+    let images: Vec<Shared> = [Shared { sent: true, ..free }, Shared { busy: true, ..free }, Shared { drawn: 7, ..free }, Shared { drawn: 3, ..free }]
+    assert oldest(images) == .Some(3)
+    images[3].sent = true
+    images[2].busy = true
+    assert oldest(images).is_none()
+}

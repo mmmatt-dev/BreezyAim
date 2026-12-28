@@ -1,0 +1,400 @@
+/// Giving the desktop our own images instead of using the driver's swapchain. Presenting through NVIDIA's takes about
+/// 30 us of the CPU for every frame and then stops the GPU for another 20, however little there is to draw. Handing over
+/// a finished image ourselves takes 5 and stops nothing.
+namespace screen.linux
+
+/// One on screen, one queued behind it, one per frame in flight, two so that one is always free, and one for each frame that
+/// waits with the GPU.
+const SHARED: u64 = 4 + FRAMES + AHEAD - 1
+const NVIDIA: u32 = 0x10de
+/// What the desktop calls BGRA8 and RGBA8 without their alpha: "XR24" and "XB24".
+const XRGB: u32 = 0x34325258
+const XBGR: u32 = 0x34324258
+/// Every this many frames the driver gets a nudge. The longer it waits, the longer one takes. Of 2 to 64 this had the best
+/// slowest frames.
+const NUDGE: u64 = 8
+
+// The kernel's sync objects, from drm.h. Each holds a count that only goes up. `handles` and `points` are addresses.
+const SYNC_CREATE: u64 = 0xc00864bf
+const SYNC_DESTROY: u64 = 0xc00864c0
+const SYNC_EXPORT: u64 = 0xc01864c1
+const SYNC_WAIT: u64 = 0xc03064ca
+const SYNC_QUERY: u64 = 0xc01864cb
+const SYNC_SIGNAL: u64 = 0xc01864cd
+@derive(Copy) @repr(C) pub struct SyncNew { handle: u32 = 0, flags: u32 = 0 }
+@derive(Copy) @repr(C) pub struct SyncFile { handle: u32, flags: u32 = 0, fd: i32 = -1, pad: u32 = 0, point: u64 = 0 }
+@derive(Copy) @repr(C) pub struct SyncPoints { handles: u64, points: u64, count: u32, flags: u32 = 0 }
+/// Flag 2 also waits for points that nothing is on its way to yet.
+@derive(Copy) @repr(C) pub struct SyncWait { handles: u64, points: u64, until: u64, count: u32, flags: u32 = 2, first: u32 = 0, pad: u32 = 0, deadline: u64 = 0 }
+
+/// The graphics card as the kernel shows it, a file under /dev/dri.
+pub extern service Card {
+    fn open(path: std.ffi.Ptr<u8>, flags: i32) -> i32 = "open"
+    fn sync(card: i32, op: u64, mut what: SyncNew) -> i32 = "ioctl"
+    fn sync_file(card: i32, op: u64, mut what: SyncFile) -> i32 = "ioctl"
+    fn points(card: i32, op: u64, mut what: SyncPoints) -> i32 = "ioctl"
+    fn wait(card: i32, op: u64, mut what: SyncWait) -> i32 = "ioctl"
+}
+
+/// What dladdr says about an address. All but `base`, where its library begins, are pointers to text or into the library.
+@derive(Copy) @repr(C) pub struct Origin { file: u64 = 0, base: u64 = 0, name: u64 = 0, start: u64 = 0 }
+
+/// Vulkan calls that libvulkan does not export, at the address that `Vk.find` gives.
+pub extern service Found {
+    /// Gives 0 for an address that is in no library.
+    fn origin(at: u64, mut out: Origin) -> i32 = "dladdr"
+    @indirect fn memory_file(fp: u64, d: Device, info: MemoryFile, mut out: i32) -> i32
+    @indirect fn modifier_used(fp: u64, d: Device, i: Image, mut out: ModifierUsed) -> i32
+    @indirect fn mark(fp: u64, c: Commands, stage: u32, b: Buffer, at: u64, n: u32)
+}
+
+/// Everything presenting needs from the system.
+pub bundle Showing = { Vk, Wl, Card, Found, screen.C }
+
+fn Extension.is(e: Extension, name: str) -> bool {
+    for i in 0..name.len() { if e.name[i] != name.byte(i) { return false } }
+    e.name[name.len()] == 0
+}
+
+/// Which file under /dev/dri this device is, if it can share images with the desktop and gains by it.
+fn sharer(p: Physical, vendor: u32, has: [Extension], mut scratch: screen.Block) -> Option<i64> needs { Vk, std.Unsafe } {
+    if vendor != NVIDIA { return .None }
+    for name in ["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf", "VK_EXT_image_drm_format_modifier", "VK_EXT_physical_device_drm"] {
+        if !has.any({ e => e.is(name) }) { return .None }
+    }
+    let drm = scratch.room<DrmDevice>(1)
+    drm.write(DrmDevice {})
+    Vk.properties2(p, mut Properties2 { next: drm.raw() })
+    let d = drm.read()
+    if d.has_render == 0 { .None } else { .Some(d.render_minor) }
+}
+
+/// The parts of the window that this needs. All are null or empty on a desktop that lacks them.
+pub struct Ties { display: Proxy, surface: Proxy, compositor: Proxy, buffers: Proxy, syncs: Proxy, tearings: Proxy, protocols: Protocols, modifiers: Vec<(u32, u64)> }
+
+/// One of the kernel's counts, which the desktop has too.
+@derive(Copy) struct Timeline { handle: u32 = 0, proxy: Proxy = Proxy {} }
+
+/// An image that both we and the desktop can use.
+struct Shared {
+    image: Image = Image {}, memory: Memory = Memory {}
+    /// What the desktop knows it as, and what we `asked` it with until it has answered.
+    buffer: Proxy = Proxy {}, asked: Proxy = Proxy {}
+    /// The desktop raises this to `point` once it is done with the image. `busy` until we have seen that.
+    release: Timeline = Timeline {}, point: u64 = 0, busy: bool = false
+    /// Set for a frame that is with the GPU but may not start yet.
+    sent: bool = false
+    /// When it was last drawn, counted in frames.
+    drawn: u64 = 0
+}
+
+pub struct Share {
+    ties: Ties, card: i32, memory_file: u64, modifier_used: u64
+    /// One of BGRA8 and RGBA8, and the desktop's name for it.
+    format: u32, code: u32
+    /// The ways of laying out an image that both the desktop and the GPU know.
+    modifiers: Vec<u64>
+    /// The desktop has to be told what to wait for before it uses an image. This has always happened already, because we
+    /// only hand over what the GPU has finished.
+    ready: Timeline
+    /// Ties the window's surface to those counts. Null while a swapchain has the surface, which takes only one.
+    sync: Proxy = Proxy {}
+    /// Set while the desktop may change the picture part way down the screen.
+    tearing: Proxy = Proxy {}
+    images: Vec<Shared> = [], frames: u64 = 0
+    /// What the kernel reads and writes: a handle and a point for each image.
+    handles: std.ffi.MutPtr<u32>, points: std.ffi.MutPtr<u64>
+    /// Where the desktop says whether it can use an image.
+    inbox: std.ffi.MutPtr<Inbox>, tag: std.ffi.Ptr<Tag>, block: screen.Block
+    nudge: Nudge
+}
+
+fn make(p: Proxy, op: u32, what: std.ffi.Ptr<Interface>, args: [u64]) -> Proxy needs { Wl } fails { screen.Broken } {
+    let .Some(made) = Wl.send(p, op, .Some(what), Wl.version(p), 0, args) else { fail screen.Broken { what: "creating a Wayland object", code: -1 } }
+    made
+}
+
+fn find(g: Gpu, name: std.ffi.CStr) -> u64 needs { Vk } fails { screen.Broken } {
+    let .Some(p) = Vk.find(g.device, name) else { fail screen.Broken { what: "the driver lacks a call it should have", code: 0 } }
+    p.raw()
+}
+
+/// Whether both of these are in the same library.
+fn together(a: u64, b: u64) -> bool needs { Found } {
+    let x = Origin {}
+    let y = Origin {}
+    Found.origin(a, mut x) != 0 && Found.origin(b, mut y) != 0 && x.base == y.base
+}
+
+fn timeline(card: i32, t: Ties) -> Timeline needs { Showing } fails { screen.Broken } {
+    let new = SyncNew {}
+    ok(Card.sync(card, SYNC_CREATE, mut new), "creating a sync object")?
+    let file = SyncFile { handle: new.handle }
+    ok(Card.sync_file(card, SYNC_EXPORT, mut file), "sharing a sync object")?
+    // libwayland sends a copy.
+    defer { let _ = screen.C.close(file.fd) }
+    Timeline { handle: new.handle, proxy: make(t.syncs, 2, t.protocols.timeline, [0, file.fd.to_u64()])? }
+}
+
+fn Timeline.close(t: Timeline, card: i32) needs { Showing } {
+    let proxy = t.proxy
+    retire(mut proxy, 0)
+    if t.handle != 0 { let _ = Card.sync(card, SYNC_DESTROY, mut SyncNew { handle: t.handle }) }
+}
+
+/// Get ready to share images, or fail if this desktop and GPU cannot between them.
+fn Share.open(mut g: Gpu, move t: Ties, format: SurfaceFormat) -> Share needs { Showing, std.Unsafe } fails { screen.Broken } {
+    let .Some(node) = g.node else { fail screen.Broken { what: "this device does not share images", code: 0 } }
+    if t.buffers.is_null() || t.syncs.is_null() { fail screen.Broken { what: "this desktop does not share images", code: 0 } }
+    let code = if format.format == BGRA8 { XRGB } else { XBGR }
+    let list = g.scratch.room<Modifier>(64)
+    let known = g.scratch.put(Modifiers { count: 64, list: list })
+    Vk.format_about(g.physical, format.format, mut FormatAbout { next: known.raw() })
+    let modifiers: Vec<u64> = []
+    for i in 0..known.read().count.to_u64() {
+        let m = list.read_at(i)
+        // Drawn to and blended, in one piece, and not in plain rows, which are slow to draw to.
+        if m.code != 0 && m.planes == 1 && (m.features & 0x180) == 0x180 && t.modifiers.contains((code, m.code)) { modifiers.push(m.code) }
+    }
+    if modifiers.is_empty() { fail screen.Broken { what: "the desktop and the GPU lay out images differently", code: 0 } }
+    let memory_file = find(g, c"vkGetMemoryFdKHR")?
+    let modifier_used = find(g, c"vkGetImageDrmFormatModifierPropertiesEXT")?
+    // Overlays and capture tools, such as MangoHud and OBS's, have Vulkan call them instead of the driver to present a
+    // swapchain, and would see nothing of ours. One that is installed but not switched on for us is not in the way.
+    if !together(find(g, c"vkQueuePresentKHR")?, modifier_used) { fail screen.Broken { what: "something else wants to see each frame", code: 0 } }
+    // Read, write and not for programs we start.
+    let card = Card.open(text(mut g.scratch, "/dev/dri/renderD$node"), 0x80002)
+    g.scratch.clear()
+    ok(card, "opening the graphics card")?
+    errdefer { let _ = screen.C.close(card) }
+    let ready = timeline(card, t)?
+    errdefer ready.close(card)
+    let handle = g.scratch.put(ready.handle)
+    let point = g.scratch.put(1u64)
+    ok(Card.points(card, SYNC_SIGNAL, mut SyncPoints { handles: handle.raw(), points: point.raw(), count: 1 }), "signalling a sync object")?
+    g.scratch.clear()
+    let nudge = Nudge.open(g, t, format)?
+    let block = screen.Block.new(2048)?
+    let handles = block.room<u32>(SHARED)
+    let points = block.room<u64>(SHARED)
+    let inbox = std.ffi.MutPtr.from_raw<Inbox>(block.room<u8>(16 + SHARED * std.mem.size_of<Letter>()).raw())
+    let tag = block.put(Tag { queue: inbox, kind: ANSWER })
+    Share { ties: move t, card: card, memory_file: memory_file, modifier_used: modifier_used, format: format.format, code: code, modifiers: move modifiers, ready: ready, handles: handles, points: points, inbox: inbox, tag: tag, block: move block, nudge: move nudge }
+}
+
+/// Make the images and take over the window's surface. If that fails, `drop_images` drops those it had made.
+fn Share.make(mut s: Share, g: Gpu, mut scratch: screen.Block, size: Extent) needs { Showing, std.Unsafe } fails { screen.Broken } {
+    if s.sync.is_null() { s.sync = make(s.ties.syncs, 1, s.ties.protocols.sync, [0, s.ties.surface.raw])? }
+    let codes = scratch.list<u64>(s.modifiers)
+    let layouts = scratch.put(ModifierList { count: s.modifiers.len().to_u32(), list: codes })
+    let shared = scratch.put(SharedImage { next: layouts })
+    s.inbox.write(Inbox {})
+    for i in 0..SHARED {
+        s.images.push(Shared {})
+        let image_out: Option<Image> = .None
+        let info = ImageInfo { next: shared.raw(), format: s.format, size: size, tiling: TILING_MODIFIER, usage: IMAGE_COLOR }
+        let image = made(Vk.create_image(g.device, info, .None, mut image_out), move image_out, "vkCreateImage")?
+        s.images[i].image = image
+        let n = Needs {}
+        Vk.image_needs(g.device, image, mut n)
+        let only = scratch.put(OnlyFor { image: image })
+        let memory = g.allocate(n, [MEM_DEVICE], scratch.put(SharedMemory { next: only }).raw())?
+        s.images[i].memory = memory
+        ok(Vk.bind_image(g.device, image, memory, 0), "vkBindImageMemory")?
+        let fd: i32 = -1
+        ok(Found.memory_file(s.memory_file, g.device, MemoryFile { memory: memory }, mut fd), "vkGetMemoryFdKHR")?
+        defer { let _ = screen.C.close(fd) }
+        let used = ModifierUsed {}
+        ok(Found.modifier_used(s.modifier_used, g.device, image, mut used), "vkGetImageDrmFormatModifierPropertiesEXT")?
+        let part = PartLayout {}
+        Vk.part_layout(g.device, image, Part {}, mut part)
+        let p = make(s.ties.buffers, 1, s.ties.protocols.dmabuf, [0])?
+        s.images[i].asked = p
+        let _ = Wl.dispatch_to(p, Wl.on_event(), s.tag, 0)
+        call(p, 1, [fd.to_u64(), 0, part.offset, part.row, used.code >> 32, used.code & 0xffffffff])
+        call(p, 2, [size.w.to_u64(), size.h.to_u64(), s.code.to_u64(), 0])
+        s.images[i].release = timeline(s.card, s.ties)?
+        s.handles.write_at(i, s.images[i].release.handle)
+    }
+    // Showing an image that the desktop cannot use would end the connection, so wait for its word on each.
+    s.hear()?
+    for i in s.images { if i.buffer.is_null() { fail screen.Broken { what: "the desktop cannot use our images", code: 0 } } }
+}
+
+/// Take in what the desktop said about each image we asked it about. It names those it can use, and libwayland ends the
+/// connection at the next name if we stopped listening before one came. So never drop a question without this.
+fn Share.hear(mut s: Share) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    if s.images.view_of().all({ i => i.asked.is_null() }) { return }
+    ok(Wl.roundtrip(s.ties.display), "asking the desktop to take our images")?
+    for n in 0..s.inbox.read().count {
+        let e = slot(s.inbox, n).read()
+        for i in 0..s.images.len() { if e.op == 0 && s.images[i].asked.raw == e.args[5] { s.images[i].buffer = Proxy { raw: e.args[0] } } }
+    }
+    for i in 0..s.images.len() { retire(mut s.images[i].asked, 0) }
+}
+
+/// Drop the images. Only while the GPU is idle. The desktop keeps what it still shows.
+fn Share.drop_images(mut s: Share, g: Gpu) needs { Showing, std.Unsafe } {
+    // Without a connection there is nothing left to hear.
+    let _ = (try s.hear()).ok()
+    for i in s.images {
+        for p in [i.asked, i.buffer] { let gone = p; retire(mut gone, 0) }
+        i.release.close(s.card)
+        if i.image.raw != 0 { Vk.destroy_image(g.device, i.image, .None) }
+        if i.memory.raw != 0 { Vk.free(g.device, i.memory, .None) }
+    }
+    s.images.clear()
+}
+
+/// Let the desktop tear from the next frame, or not.
+fn Share.tear(mut s: Share, on: bool) needs { Wl } fails { screen.Broken } {
+    if on == !s.tearing.is_null() { return }
+    if !on { retire(mut s.tearing, 1); return }
+    s.tearing = make(s.ties.tearings, 1, s.ties.protocols.tearing, [0, s.ties.surface.raw])?
+    call(s.tearing, 0, [1])
+}
+
+/// Let a swapchain have the surface.
+fn Share.leave(mut s: Share) needs { Wl } { retire(mut s.sync, 0); retire(mut s.tearing, 1) }
+
+/// Of the images the desktop is done with, the one drawn longest ago.
+fn oldest(images: [Shared]) -> Option<u64> {
+    let best: Option<u64> = .None
+    let drawn: u64 = 0
+    for i in 0..images.len() {
+        let p = images[i]
+        if !p.busy && !p.sent && (best.is_none() || p.drawn < drawn) { best = .Some(i); drawn = p.drawn }
+    }
+    best
+}
+
+fn Share.free(s: Share) -> Option<u64> { oldest(s.images) }
+
+/// The same, after asking the kernel if we know of none.
+fn Share.take(mut s: Share) -> Option<u64> needs { Card, std.Unsafe } fails { screen.Broken } {
+    if s.free() is .Some(i) { return .Some(i) }
+    s.look()?
+    s.free()
+}
+
+/// Ask the kernel which images the desktop is done with.
+fn Share.look(mut s: Share) needs { Card, std.Unsafe } fails { screen.Broken } {
+    ok(Card.points(s.card, SYNC_QUERY, mut SyncPoints { handles: s.handles.raw(), points: s.points.raw(), count: SHARED.to_u32() }), "reading a sync object")?
+    for i in 0..SHARED { if s.points.read_at(i) >= s.images[i].point { s.images[i].busy = false } }
+}
+
+/// Wait up to a tenth of a second for the desktop to be done with an image.
+fn Share.wait(s: Share) needs { Card, std.Unsafe, std.sys.Clock } {
+    for i in 0..SHARED { s.points.write_at(i, s.images[i].point) }
+    let _ = Card.wait(s.card, SYNC_WAIT, mut SyncWait { handles: s.handles.raw(), points: s.points.raw(), until: std.sys.Clock.now() + WAIT, count: SHARED.to_u32() })
+}
+
+/// An image is being drawn. It is the desktop's from here until that says otherwise.
+fn Share.drawing(mut s: Share, i: u64) {
+    s.frames += 1
+    s.images[i].drawn = s.frames
+    s.images[i].point += 1
+    s.images[i].busy = true
+    s.images[i].sent = false
+}
+
+/// An image that was drawn will not be shown after all.
+fn Share.unused(mut s: Share, i: u64) { s.images[i].point -= 1; s.images[i].busy = false }
+
+/// Show a finished image.
+fn Share.commit(s: Share, i: u64, size: Extent) needs { Wl } {
+    let p = s.images[i]
+    call(s.sync, 1, [s.ready.proxy.raw, 0, 1])
+    call(s.sync, 2, [p.release.proxy.raw, p.point >> 32, p.point & 0xffffffff])
+    call(s.ties.surface, 1, [p.buffer.raw, 0, 0])
+    call(s.ties.surface, 9, [0, 0, size.w.to_u64(), size.h.to_u64()])
+    call(s.ties.surface, 6, [])
+    let _ = Wl.flush(s.ties.display)
+}
+
+/// Close after its images are dropped.
+fn Share.close(move s: Share, g: Gpu) needs { Showing } {
+    s.leave()
+    s.ready.close(s.card)
+    let _ = screen.C.close(s.card)
+    let Share { nudge, block, .. } = move s
+    Nudge.close(move nudge, g)
+    screen.Block.free(move block)
+}
+
+/// NVIDIA's driver puts off some work with every submission and then does it all in the thousandth, which takes 1.8 ms.
+/// Presenting through a swapchain is the only thing we found that has it done bit by bit. So every few frames this
+/// presents a tiny empty picture on a surface that is never shown. It counts for nothing else.
+struct Nudge {
+    surface: Proxy, target: Surface, swapchain: Swapchain, images: [u64; 16] = [0; 16], ready: [bool; 16] = [false; 16]
+    /// Signals once the desktop has let go of the image we took.
+    free: Vec<Fence>, taken: bool = false
+    frames: u64 = 0
+    /// Holds what `info` points at, such as the `image` to present.
+    info: PresentInfo, image: std.ffi.MutPtr<u32>, block: screen.Block
+}
+
+fn Nudge.open(g: Gpu, t: Ties, format: SurfaceFormat) -> Nudge needs { Vk, Wl, screen.C, std.Unsafe } fails { screen.Broken } {
+    let surface = make(t.compositor, 0, Wl.surface(), [0])?
+    errdefer retire(mut surface, 0)
+    let target_out: Option<Surface> = .None
+    let target = made(Vk.create_surface(g.instance, SurfaceInfo { display: t.display, surface: surface }, .None, mut target_out), move target_out, "vkCreateWaylandSurfaceKHR")?
+    errdefer Vk.destroy_surface(g.instance, target, .None)
+    let caps = SurfaceCaps {}
+    ok(Vk.surface_caps(g.physical, target, mut caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
+    let swapchain_out: Option<Swapchain> = .None
+    let swapchain = made(Vk.create_swapchain(g.device, SwapchainInfo {
+        surface: target, min_images: caps.min_images, format: format.format, space: format.space, size: Extent { w: 64, h: 64 }, transform: caps.transform, mode: MAILBOX, old: Swapchain {}
+    }, .None, mut swapchain_out), move swapchain_out, "vkCreateSwapchainKHR")?
+    errdefer Vk.destroy_swapchain(g.device, swapchain, .None)
+    let block = screen.Block.new(64)?
+    let chains = block.put(swapchain)
+    let image = block.room<u32>(1)
+    let info = PresentInfo { wait_count: 0, waits: std.ffi.Ptr.null<Semaphore>(), chains: chains, images: std.ffi.Ptr.as_const(image) }
+    let n = Nudge { surface: surface, target: target, swapchain: swapchain, free: [g.fence(0)?], info: info, image: image, block: move block }
+    let count: u32 = 16
+    ok(Vk.swapchain_images(g.device, swapchain, mut count, mut n.images), "vkGetSwapchainImagesKHR")?
+    n
+}
+
+/// Call with every frame, best while the GPU is drawing. It takes an image with one frame and presents it with the next,
+/// so that neither has to wait long.
+fn Nudge.give(mut n: Nudge, mut g: Gpu) needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    n.frames += 1
+    if n.frames < NUDGE - 1 { return }
+    if !n.taken {
+        let i: u32 = 0
+        let got = Vk.acquire(g.device, n.swapchain, 0, .None, .Some(n.free[0]), mut i)
+        ok(got, "vkAcquireNextImageKHR")?
+        // Try again after the next frame.
+        if got == TIMEOUT || got == NOT_READY { return }
+        n.image.write(i)
+        n.taken = true
+        return
+    }
+    let done = Vk.wait_fence(g.device, 1, n.free, 1, 0)
+    ok(done, "vkWaitForFences")?
+    if done == TIMEOUT { return }
+    ok(Vk.reset_fence(g.device, 1, n.free), "vkResetFences")?
+    let i = n.image.read().to_u64()
+    if !n.ready[i] {
+        // An image has to be made fit to present once.
+        let c = g.start()?
+        let image = Image { raw: n.images[i] }
+        move_image(c, image, STAGE_TOP, 0, LAYOUT_NONE, STAGE_BOTTOM, 0, LAYOUT_PRESENT)
+        g.run(c)?
+        n.ready[i] = true
+    }
+    ok(Vk.present(g.queue, n.info), "vkQueuePresentKHR")?
+    n.taken = false
+    n.frames = 0
+}
+
+fn Nudge.close(move n: Nudge, g: Gpu) needs { Vk, Wl, screen.C } {
+    Vk.destroy_swapchain(g.device, n.swapchain, .None)
+    Vk.destroy_surface(g.instance, n.target, .None)
+    for f in n.free { Vk.destroy_fence(g.device, f, .None) }
+    let Nudge { surface, block, .. } = move n
+    retire(mut surface, 0)
+    screen.Block.free(move block)
+}

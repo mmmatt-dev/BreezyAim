@@ -1,0 +1,430 @@
+/// The inputs of a replay, packed a millisecond at a time.
+///
+/// Mouse counts come almost evenly spaced while the hand moves smoothly. So we follow the hand along each axis, look up how
+/// likely each count is from where it should be by now, and the file only holds the surprises. The likelihoods start from
+/// `MOTION_MODEL`, which real runs taught, and keep learning during the run. A server unpacks every replay it checks, so
+/// all of this is made to be quick to read: one lookup for each axis and millisecond, and both axes at once.
+///
+/// Changing any of it makes saved replays unreadable. Give the file a new `FORMAT` in `replay.blood` instead.
+namespace aim
+
+const MOST_SLOTS: u64 = 600000
+/// Motion is stored in units of at least 1/256, as fine as Wayland reports it.
+const FINEST: f64 = 256.0
+const MOST_MOTION: f64 = 1000000000.0
+
+/// Replays keep 1000 Hz. A mouse at that rate or below, whose reports are whole milliseconds apart, is left exactly as it
+/// was. One that is faster or uneven moves to the nearest millisecond, counted from where most of its reports fall so
+/// that they move as little as possible and neither early nor late on average. Then motion at the same time adds up.
+/// Clicks and keys stay in order. True if anything changed, and then the run has to be scored again.
+fn standardise(mut events: Vec<Input>, end: u64) -> bool {
+    let bins = Vec.filled<u64>(16, 0)
+    let motions: u64 = 0
+    let shifts: u64 = 0
+    let last: u64 = 0
+    for e in events {
+        if e.button != 0 { continue }
+        let part = e.timestamp % MS
+        if motions > 0 && part != last { shifts += 1 }
+        last = part
+        motions += 1
+        bins[part * 16 / MS] += 1
+    }
+    let uneven = shifts * 50 > motions
+    if uneven {
+        let most: u64 = 0
+        for i in 0..16u64 { if bins[i] > bins[most] { most = i } }
+        let part = (2 * most + 1) * (MS / 32)
+        for e in mut events {
+            e.timestamp = snap(e.timestamp, part, end)
+            e.apply = snap(e.apply, part, end)
+        }
+    }
+    let out = Vec.with_capacity<Input>(events.len())
+    for e in events {
+        let n = out.len()
+        if n > 0 && e.button == 0 && out[n - 1].button == 0 && out[n - 1].timestamp == e.timestamp && out[n - 1].apply == e.apply {
+            out[n - 1].dx += e.dx
+            out[n - 1].dy += e.dy
+        } else { out.push(e) }
+    }
+    let changed = uneven || out.len() != events.len()
+    events = move out
+    changed
+}
+
+fn snap(ns: u64, part: u64, end: u64) -> u64 {
+    let at = part + (ns + MS / 2).saturating_sub(part) / MS * MS
+    if at < end { at } else if at >= MS { at - MS } else { end.saturating_sub(1) }
+}
+
+/// The largest step that all motion is a multiple of, in 256ths. `None` when there is none, or for times that no game gives.
+fn motion_unit(events: [Input]) -> Option<u64> {
+    let unit: u64 = 0
+    let last: u64 = 0
+    for e in events {
+        if e.apply < e.timestamp || e.apply < last || e.apply >= MOST_SLOTS * MS { return .None }
+        last = e.apply
+        if e.button != 0 { continue }
+        if e.down != 0 { return .None }
+        for v in [e.dx, e.dy] {
+            let w = std.f64.abs(v.to_f64() * FINEST)
+            if !(w < MOST_MOTION) || w != std.f64.floor(w) || v.to_bits() == 0x80000000 { return .None }
+            let a = w.to_u64()
+            while a != 0 { let r = unit % a; unit = a; a = r }
+        }
+    }
+    .Some(if unit == 0 { 256 } else { unit })
+}
+
+/// Each likelihood is a share of this. A count is one of 7 around the likeliest, or else the last kind.
+const WHOLE: u32 = 32768
+const KINDS: u64 = 8
+const OTHER: u64 = 7
+/// What a cell has seen before fades by 1 part in 64 each time.
+const FADE: i16 = 6
+/// Cells differ in how far the hand is ahead of the counts, whether it was so for longer, and the last count.
+const CELLS: u64 = 735
+
+/// 1 in the fixed point below. Sums may wrap for counts no hand makes, but they do so alike for everyone.
+const ONE: i32 = 1024
+
+/// The hand along one axis: how far it should be ahead of the counts a millisecond from now and how fast it goes, going by the
+/// last few milliseconds and by a few more.
+@derive(Copy) struct Axis { ahead: i32 = 0, speed: i32 = 0, ahead_long: i32 = 0, speed_long: i32 = 0, last: i32 = 0 }
+
+/// What to expect: a cell, and the count in the middle of it.
+@derive(Copy) struct Guess { row: u64, middle: i32 }
+
+@inline(always) @overflow(wrap) fn within(v: i32, most: i32) -> u64 { (std.num.min(std.num.max(v, -most), most) + most).to_u64() }
+
+@inline(always) @overflow(wrap)
+fn Axis.guess(a: Axis) -> Guess {
+    // Slow motion is near 0 whatever the hand does. Fast motion is near the speed of the hand.
+    let middle: i32 = if a.ahead >= 2 * ONE { (a.ahead >> 10) - 1 } else if a.ahead <= -2 * ONE { 1 - (-a.ahead >> 10) } else { 0 }
+    let fine = within(((a.ahead - middle * ONE) * 8 + ONE / 2) >> 10, 24)
+    let longer = within(((a.ahead_long - a.ahead) * 3 + ONE / 2) >> 10, 1)
+    let last = within(a.last - middle, 2)
+    Guess { row: ((fine * 3 + longer) * 5 + last) * KINDS, middle: middle }
+}
+
+@inline(always) @overflow(wrap)
+fn Axis.go(mut a: Axis, count: i32) {
+    let off = count * ONE - a.ahead
+    a.speed += (off * 7) >> 6
+    a.ahead = a.speed - ((off * 5) >> 3)
+    let off_long = count * ONE - a.ahead_long
+    a.speed_long += (off_long * 9) >> 8
+    a.ahead_long = a.speed_long - ((off_long * 3) >> 2)
+    a.last = count
+}
+
+/// For each cell, how likely all kinds before each one are together. `goals` is that for one kind being certain.
+/// The rest of `below` is spare, so that a mask is enough to stay inside.
+struct Odds { below: [i16; 8192] = [0; 8192], goals: [i16; 64] = [0; 64] }
+const INSIDE: u64 = 8191
+
+/// A character of the model stands for a likelihood of 2 to the power of a fifth of it, less a constant.
+fn weight(c: u8) -> u64 {
+    let n = (if c > 92 { c - 38 } else { c - 37 }).to_u64()
+    [1048576u64, 912838, 794672, 691802, 602249][n % 5] >> (n / 5)
+}
+
+fn Odds.new() -> Odds {
+    let model = std.bytes.of_str(MOTION_MODEL)
+    let o = Odds {}
+    for cell in 0..CELLS {
+        let total: u64 = 0
+        let shares: [u64; 8] = [1; 8]
+        for k in 0..KINDS {
+            // Without a model everything is as likely, which is how training starts.
+            if !model.is_empty() { shares[k] = weight(model[cell * KINDS + k]) }
+            total += shares[k]
+        }
+        let sum: u64 = 0
+        for k in 0..KINDS {
+            o.below[cell * KINDS + k] = (k + sum * (WHOLE.to_u64() - KINDS) / total).to_i16()
+            sum += shares[k]
+        }
+    }
+    for k in 0..KINDS { for i in 0..KINDS { o.goals[k * KINDS + i] = (if i <= k { i } else { WHOLE.to_u64() - KINDS + i }).to_i16() } }
+    o
+}
+
+/// Make `kind` likelier in this row. Every kind keeps a share of at least 1.
+@inline(always) @overflow(wrap)
+fn Odds.learn(mut o: Odds, row: u64, kind: u64) {
+    let now = std.simd.i16x8.load_slice(o.below, row & 8184)
+    std.simd.i16x8.store_slice(now + ((std.simd.i16x8.load_slice(o.goals, (kind & 7) * KINDS) - now) >> FADE), mut o.below, row & 8184)
+}
+
+@inline(always) @overflow(wrap)
+fn Odds.share(o: Odds, row: u64, kind: u64) -> (u32, u32) {
+    let low = (o.below[(row + kind) & INSIDE].to_i32() & 32767).to_u32()
+    (low, (if kind == OTHER { WHOLE } else { (o.below[(row + kind + 1) & INSIDE].to_i32() & 32767).to_u32() }) - low)
+}
+
+/// Reads kinds from 16-bit words with asymmetric numeral systems. Zeros follow the end.
+struct Words { bytes: Vec<u8>, at: u64 = 0 }
+
+@inline(always) @overflow(wrap)
+fn Words.next(mut w: Words) -> u32 {
+    let out: u32 = if w.at + 2 <= w.bytes.len() { std.bytes.load_u16_le(w.bytes, w.at).to_u32() } else { 0 }
+    w.at += 2
+    out
+}
+
+const STATE: u32 = 65536
+
+/// One count along an axis.
+@inline(always) @overflow(wrap)
+fn read_count(mut a: Axis, mut o: Odds, mut state: u32, mut w: Words, mut c: squeeze.Coder, mut rare: Vec<u16>) -> i32 {
+    let g = a.guess()
+    let part = state & (WHOLE - 1)
+    // Kinds that start after this part of the whole.
+    let above = (std.simd.i16x8.load_slice(o.below, g.row & 8184) > std.simd.i16x8.splat(part.to_i16())).bitmask()
+    let kind = (above | 0x100).trailing_zeros().to_u64() - 1
+    let (low, share) = o.share(g.row, kind)
+    state = share * (state >> 15) + part - low
+    if state < STATE { state = state << 16 | w.next() }
+    o.learn(g.row, kind)
+    let count = g.middle + (if kind == OTHER { code_other(mut c, mut rare, 0) } else { kind.to_i32() - 3 })
+    a.go(count)
+    count
+}
+
+fn kind_of(n: i32) -> u64 { if n >= -3 && n <= 3 { (n + 3).to_u64() } else { OTHER } }
+
+/// A count far from the expected one.
+@cold
+fn code_other(mut c: squeeze.Coder, mut rare: Vec<u16>, n: i32) -> i32 {
+    let past = c.number(mut rare.slice_mut(RARE_OTHER, RARE_ALL), (if n < 0 { n + 3 } else { n - 3 }).to_i64())
+    std.num.clamp(if past < 0 { past - 3 } else { past + 3 }, -2147483647, 2147483647).to_i32()
+}
+
+/// Chances for everything but motion. Each number takes 11.
+const RARE_KIND: u64 = 0
+const RARE_LATE: u64 = 1
+const RARE_PART: u64 = 2
+const RARE_DOWN: u64 = 5
+const RARE_VALUE: u64 = 6
+const RARE_BUTTON: u64 = 7
+const RARE_GAP: u64 = 16
+const RARE_BACK: u64 = 32
+const RARE_BEHIND: u64 = 48
+const RARE_WHICH: u64 = 64
+const RARE_X: u64 = 80
+const RARE_Y: u64 = 96
+const RARE_OTHER: u64 = 112
+const RARE_ALL: u64 = 128
+
+fn steps(v: f32, unit: f64) -> i64 { (v.to_f64() * FINEST / unit).to_i64() }
+@inline(always) fn motion_of(n: i64, unit: f64) -> f32 { (n.to_f64() * unit / FINEST).to_f32() }
+
+/// The part of a time after its whole milliseconds. It rarely differs from the last one, since a mouse keeps its beat.
+fn code_part(mut c: squeeze.Coder, mut rare: Vec<u16>, node: u64, usual: u64, ns: u64) -> u64 {
+    if c.rare(mut rare, RARE_PART + node, ns % MS != usual) { c.raw(ns % MS, 20) } else { usual }
+}
+
+/// An input that isn't simply the motion of its millisecond, at its usual time. `main` is one that only has an unusual time.
+/// Any other comes some milliseconds before `slot`. Writes `e`, or gives the one it reads. `None` when that makes no sense.
+fn code_odd(mut c: squeeze.Coder, mut rare: Vec<u16>, mut part: [u64; 2], e: Input, main: bool, slot: u64, unit: f64) -> Option<Input> {
+    let back = if main { 0 } else { c.number(mut rare.slice_mut(RARE_BACK, RARE_BEHIND), slot.to_i64() - (e.apply / MS).to_i64()) }
+    if back < 0 || back.to_u64() > slot { return .None }
+    let at = slot - back.to_u64()
+    let pressed = !main && c.rare(mut rare, RARE_BUTTON, e.button != 0)
+    // Extra ones have a usual time of their own, so that the main motion keeps its.
+    let which: u64 = if main { 0 } else { 1 }
+    // One that came too late for its own millisecond counts from the start of a later one.
+    let late = c.rare(mut rare, RARE_LATE, e.apply != e.timestamp)
+    let own = code_part(mut c, mut rare, which, part[which], e.timestamp)
+    let used = if late { code_part(mut c, mut rare, 2, 0, e.apply) } else { own }
+    let behind = if late { c.number(mut rare.slice_mut(RARE_BEHIND, RARE_WHICH), at.to_i64() - (e.timestamp / MS).to_i64()) } else { 0 }
+    if behind < 0 || behind.to_u64() > at || own >= MS || used >= MS { return .None }
+    part[which] = own
+    let out = Input { timestamp: (at - behind.to_u64()) * MS + own, apply: at * MS + used, dx: e.dx, dy: e.dy, button: 0, down: 0 }
+    if out.timestamp > out.apply { return .None }
+    if pressed {
+        out.button = c.number(mut rare.slice_mut(RARE_WHICH, RARE_X), e.button.to_i64()).to_u32()
+        out.down = if c.rare(mut rare, RARE_DOWN, e.down != 0) { c.raw(e.down.to_u64(), 32).to_u32() } else { 0 }
+        // A changed setting keeps its value where motion would be.
+        let value = c.rare(mut rare, RARE_VALUE, e.dx.to_bits() != 0 || e.dy.to_bits() != 0)
+        out.dx = std.f32.from_bits(if value { c.raw(e.dx.to_bits().to_u64(), 32).to_u32() } else { 0 })
+        out.dy = std.f32.from_bits(if value { c.raw(e.dy.to_bits().to_u64(), 32).to_u32() } else { 0 })
+    } else if !main {
+        out.dx = motion_of(c.number(mut rare.slice_mut(RARE_X, RARE_Y), steps(e.dx, unit)), unit)
+        out.dy = motion_of(c.number(mut rare.slice_mut(RARE_Y, RARE_OTHER), steps(e.dy, unit)), unit)
+    }
+    .Some(out)
+}
+
+/// Whether event `i` is the motion of its millisecond: the first there that moves at all.
+fn is_main(events: [Input], i: u64) -> bool {
+    let e = events[i]
+    if e.button != 0 || (e.dx == 0.0 && e.dy == 0.0) { return false }
+    let j = i
+    while j > 0 && events[j - 1].apply / MS == e.apply / MS {
+        j -= 1
+        if events[j].button == 0 && (events[j].dx != 0.0 || events[j].dy != 0.0) { return false }
+    }
+    true
+}
+
+/// The counts of the main motion of each millisecond, sideways and then down.
+fn main_counts(events: [Input], main: [bool], slots: u64, unit: f64) -> Vec<i32> {
+    let out = Vec.filled<i32>(slots * 2, 0)
+    for i in 0..events.len() {
+        if !main[i] { continue }
+        let slot = events[i].apply / MS
+        out[slot * 2] = steps(events[i].dx, unit).to_i32()
+        out[slot * 2 + 1] = steps(events[i].dy, unit).to_i32()
+    }
+    out
+}
+
+fn slots_of(events: [Input]) -> u64 { if events.is_empty() { 0 } else { events[events.len() - 1].apply / MS + 1 } }
+
+const PACK_PLAIN: u8 = 0
+const PACK_MOTION: u8 = 1
+
+/// The inputs of a run as a few kilobytes. Motion without a common step stays exact too, but takes several times as much.
+fn pack_inputs(events: [Input]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let .Some(finest) = motion_unit(events) else {
+        out.push_byte(PACK_PLAIN)
+        out.push_bytes(std.compress.zstd.compress(pack_events(events)))
+        return out
+    }
+    let unit = finest.to_f64()
+    let slots = slots_of(events)
+    let c = squeeze.Coder.writer()
+    let rare = squeeze.fair(RARE_ALL)
+    c.raw(slots, 20)
+    c.raw(finest, 40)
+    // The usual motion comes at the same part of every millisecond. Everything else is odd.
+    let part = [0u64, 0]
+    let main = Vec.with_capacity<bool>(events.len())
+    for i in 0..events.len() { main.push(is_main(events, i)) }
+    let first = main.find_index({ m => m }) ?? 0
+    if first < events.len() && main[first] { part[0] = events[first].timestamp % MS }
+    c.raw(part[0], 20)
+    let usual = part[0]
+    let odd: Vec<u64> = []
+    for i in 0..events.len() {
+        let e = events[i]
+        if main[i] && e.apply == e.timestamp && e.timestamp % MS == usual { continue }
+        odd.push(i)
+        if main[i] { usual = e.timestamp % MS }
+    }
+    odd.push(events.len())
+    c.number(mut rare.slice_mut(RARE_GAP, RARE_BACK), odd[0].to_i64())
+    let odds = [Odds.new(), Odds.new()]
+    let axes = [Axis {}, Axis {}]
+    let counts = main_counts(events, main, slots, unit)
+    let shares = Vec.with_capacity<(u32, u32)>(slots * 2)
+    let end: u64 = 0
+    let stop: u64 = 0
+    for slot in 0..=slots {
+        if slot < slots {
+            for i in 0..2u64 {
+                let count = counts[slot * 2 + i]
+                let g = axes[i].guess()
+                let n = count.wrapping_sub(g.middle)
+                let kind = kind_of(n)
+                shares.push(odds[i].share(g.row, kind))
+                odds[i].learn(g.row, kind)
+                if kind == OTHER { code_other(mut c, mut rare, n) }
+                axes[i].go(count)
+            }
+            if counts[slot * 2] == 0 && counts[slot * 2 + 1] == 0 { continue }
+            // Everything up to the motion of this millisecond.
+            while !main[end] { end += 1 }
+            end += 1
+        } else { end = events.len() }
+        while odd[stop] < end {
+            let i = odd[stop]
+            c.rare(mut rare, RARE_KIND, main[i])
+            code_odd(mut c, mut rare, mut part, events[i], main[i], slot, unit)
+            stop += 1
+            c.number(mut rare.slice_mut(RARE_GAP, RARE_BACK), (odd[stop] - i - 1).to_i64())
+        }
+    }
+    // Reading takes words from the front, so they are written from the back.
+    let state = [STATE, STATE]
+    let words: Vec<u16> = []
+    let i = shares.len()
+    while i > 0 {
+        i -= 1
+        let (low, share) = shares[i]
+        let s = state[i % 2]
+        if s.to_u64() >= share.to_u64() << 17 { words.push((s & 0xffff).to_u16()); s = s >> 16 }
+        state[i % 2] = ((s / share) << 15) + s % share + low
+    }
+    let coded = c.finish()
+    out.push_byte(PACK_MOTION)
+    out.push_u32_le(coded.len().to_u32())
+    out.push_bytes(coded)
+    for s in state { out.push_u32_le(s) }
+    for k in 0..words.len() { out.push_u16_le(words[words.len() - 1 - k]) }
+    out
+}
+
+/// The `count` inputs that `pack_inputs` packed. `None` for anything else.
+fn unpack_inputs(bytes: [u8], count: u64) -> Option<Vec<Input>> {
+    if bytes.is_empty() || count > MAX_EVENTS { return .None }
+    if bytes[0] == PACK_PLAIN {
+        let plain = std.compress.zstd.decompress(bytes[1..], count * EVENT_BYTES) ?? { return .None }
+        return if plain.len() == count * EVENT_BYTES { .Some(unpack_events(plain)) } else { .None }
+    }
+    if bytes[0] != PACK_MOTION || bytes.len() < 13 { return .None }
+    let from = 5 + std.bytes.load_u32_le(bytes, 1).to_u64()
+    if from + 8 > bytes.len() { return .None }
+    let c = squeeze.Coder.reader(bytes[5..from])
+    let rare = squeeze.fair(RARE_ALL)
+    let slots = c.raw(0, 20)
+    let unit = c.raw(0, 40).to_f64()
+    let part = [c.raw(0, 20), 0]
+    if slots > MOST_SLOTS || part[0] >= MS { return .None }
+    let out = Vec.with_capacity<Input>(std.num.min(count, slots + 4096))
+    let stop = c.number(mut rare.slice_mut(RARE_GAP, RARE_BACK), 0)
+    let w = Words { bytes: bytes[from + 8..].to_vec() }
+    // Each axis learns for itself. A processor could not do both at once if they shared.
+    let across_odds = Odds.new()
+    let down_odds = across_odds.clone()
+    let across = Axis {}
+    let down = Axis {}
+    let first = std.bytes.load_u32_le(bytes, from)
+    let second = std.bytes.load_u32_le(bytes, from + 4)
+    for slot in 0..slots {
+        let x = read_count(mut across, mut across_odds, mut first, mut w, mut c, mut rare)
+        let y = read_count(mut down, mut down_odds, mut second, mut w, mut c, mut rare)
+        if x == 0 && y == 0 { continue }
+        let at = slot * MS + part[0]
+        let e = Input { timestamp: at, apply: at, dx: motion_of(x.to_i64(), unit), dy: motion_of(y.to_i64(), unit), button: 0, down: 0 }
+        if out.len().to_i64() == stop { e = read_odd(mut c, mut rare, mut part, mut out, mut stop, count, .Some(e), slot, unit)? }
+        out.push(e)
+    }
+    if out.len() < count { read_odd(mut c, mut rare, mut part, mut out, mut stop, count, .None, slots, unit)? }
+    // Both end where writing began, unless something is damaged.
+    if out.len() != count || first != STATE || second != STATE || w.at != w.bytes.len() { return .None }
+    .Some(out)
+}
+
+/// The odd inputs that come next, up to the motion `e` of this millisecond, which may be one of them.
+@cold
+fn read_odd(mut c: squeeze.Coder, mut rare: Vec<u16>, mut part: [u64; 2], mut out: Vec<Input>, mut stop: i64, count: u64, e: Option<Input>, slot: u64, unit: f64) -> Option<Input> {
+    let none = Input { timestamp: 0, apply: 0, dx: 0.0, dy: 0.0, button: 0, down: 0 }
+    while out.len().to_i64() == stop && out.len() < count {
+        // Zeros follow the end, and they could go on for long.
+        if c.at > c.bytes.len() { return .None }
+        let main = c.rare(mut rare, RARE_KIND, false)
+        if main && e.is_none() { return .None }
+        let odd = code_odd(mut c, mut rare, mut part, e ?? none, main, slot, unit)?
+        let gap = c.number(mut rare.slice_mut(RARE_GAP, RARE_BACK), 0)
+        if gap < 0 { return .None }
+        stop = out.len().to_i64() + 1 + gap
+        if main { return .Some(odd) }
+        out.push(odd)
+    }
+    .Some(e ?? none)
+}

@@ -1,0 +1,81 @@
+namespace aim
+
+test "only a higher version counts as newer" {
+    for pair in [("0.2.1", "0.2.0"), ("0.10.0", "0.9.9"), ("1.0.0", "0.99.99")] {
+        assert newer(pair.0, pair.1) && !newer(pair.1, pair.0) && !newer(pair.0, pair.0)
+    }
+    for odd in ["", "1.2", "1.2.3.4", "1.2.x", "v1.2.3", "1..3", "1.2.-3", "1.2.999999"] { assert !newer(odd, "0.0.1") && version_numbers(odd).is_none() }
+}
+
+test "the version is the one in package.blood" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$RELEASE\"") }
+}
+
+test "an update has to be for this system, and name a file of its version" {
+    let hash = sha("game")
+    let note = update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", hash)
+    let u = read_payload(note)?
+    assert u.version == "1.2.3" && u.size == 5000 && u.sha256 == hash
+    for wrong in [
+        update_note("linux-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", hash), update_note("windows-x64", "1.2", "BreezyAim-1.2.exe", "5000", hash)
+        update_note("windows-x64", "1.2.3", "../BreezyAim-1.2.3.exe", "5000", hash), update_note("windows-x64", "1.2.3", "BreezyAim-1.2.4.exe", "5000", hash)
+        update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "0", hash), update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "999999999999", hash)
+        update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", "abc"), "{}", "[]", ""
+    ] { assert (try read_payload(wrong)).is_err() }
+}
+
+fn update_note(system: str, version: str, file: str, size: str, hash: str) -> str {
+    "{\"system\":\"$system\",\"version\":\"$version\",\"file\":\"$file\",\"size\":$size,\"sha256\":\"$hash\"}"
+}
+
+test "the new and old files go beside the game, whatever it is called" {
+    let p = places("C:\\Games\\My Aim.EXE")
+    assert p.fresh == "C:\\Games\\My Aim.new.exe" && p.old == "C:\\Games\\My Aim.old.exe"
+    assert places("/x/aim").old == "/x/aim.old.exe"
+}
+
+test "hex and long messages" {
+    assert from_hex("00ff1a") == [0u8, 255, 26] && from_hex("abc").is_empty() && from_hex("zz").is_empty() && from_hex(UPDATE_KEY).len() == 64
+    assert broken("one two three", 7) == ["one two", "three"] && broken("", 7) == [""]
+}
+
+fn offers_update(s: Shelf, list: Vec<Entry>) -> bool { s.buttons(list, 0, [0]).any({ b => b.act == .Update }) }
+
+test "the browser offers an update once it has heard of one" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let env = quiet()
+        provide { std.sys.Env.Fixed(env) } {
+            let g = Game.open(plain_look())?
+            let list: Vec<Entry> = [entry("A", 0)]
+            let q = BoardQueue.new()
+            defer { BoardQueue.release(move q) }
+            g.shelf.looking = true
+            assert !g.shelf.hear_of_update(q) && g.shelf.looking && !offers_update(g.shelf, list)
+            let _ = q.updates.try_send(.Some(Update { version: "9.0.0", file: "", size: 1, sha256: "" }))
+            assert g.shelf.hear_of_update(q) && !g.shelf.looking && offers_update(g.shelf, list)
+            // Resume takes its place while a run is paused.
+            g.shelf.paused = "Paused"
+            assert !offers_update(g.shelf, list)
+            g.shelf.paused = ""
+            let p = page_place(g.canvas)
+            g.typed = [tap(p.x + 400.0 * p.s, p.y + 12.0 * p.s)]
+            assert g.browse_with(mut list, 0, "", q)? is .Update { at: 0 }
+        }
+    } }
+}
+
+/// Made with `openssl`, as `tools/release.py` does.
+@target(os: "windows") test "Windows accepts what the key signed and nothing else" {
+    provide { updater.System } {
+        let key = from_hex("d440889083242d93e3d8640a35b6c20f7e7e8a12fa2813db7e11bf54cf0250d89a41a8dd929cfd2e32db52e3b4f74da8a25a24e2a5b0c502366aab3dd7592a1a")
+        let signature = from_hex("f2a71fcf3f407b09026dc4244e7984b24df6369cde4daa4521d102fb821d363191edd7788db191d83814a8a44526f95dcedafecbcd827ec5fc66d2ceea75db8a")
+        assert updater.signed(std.bytes.of_str("BreezyAim"), signature, key)
+        assert !updater.signed(std.bytes.of_str("BreezyAin"), signature, key)
+        assert !updater.signed(std.bytes.of_str("BreezyAim"), signature, from_hex(UPDATE_KEY))
+        signature[40] ^= 1
+        assert !updater.signed(std.bytes.of_str("BreezyAim"), signature, key)
+        assert !updater.signed(std.bytes.of_str("BreezyAim"), [], key)
+        let .Some(digest) = updater.sha256(std.bytes.of_str("game")) else { fail Problem { message: "No hash" } }
+        assert hex(digest) == sha("game")
+    }
+}

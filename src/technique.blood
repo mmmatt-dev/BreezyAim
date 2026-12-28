@@ -1,0 +1,416 @@
+/// How the player moved, in the words players use for it. Measured from the replay, never part of the score.
+namespace aim
+
+/// What happened when the target turned, or when there was a new one to flick to.
+@derive(std.Json)
+struct Moves {
+    measured: u64 = 0
+    /// Went past the target, or stopped short of it.
+    over_pct: Option<f64> = .None, under_pct: Option<f64> = .None
+    /// The mean number of further movements it took to get on target.
+    micro_adjustments: Option<f64> = .None
+    /// The mean time until the crosshair was on target to stay, for the times it was off.
+    on_target_ms: Option<f64> = .None
+    /// The furthest past and the furthest short, to watch back.
+    @std.Json(omit_empty: true) worst_over_ms: Option<u64> = .None
+    @std.Json(omit_empty: true) worst_under_ms: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct Technique {
+    @std.Json(omit_empty: true) transitions: Option<Transitions> = .None
+    @std.Json(omit_empty: true) pace: Option<Matching> = .None
+    turns: Moves = Moves {}, flicks: Moves = Moves {}
+    /// 100 when the crosshair always moves at the target's speed, in its direction.
+    speed_matching_pct: Option<f64> = .None
+    /// The typical size of the small back and forth movements.
+    shakiness_deg: Option<f64> = .None
+    /// The same for the first and last third, since tension builds up.
+    shakiness_start_deg: Option<f64> = .None, shakiness_end_deg: Option<f64> = .None
+}
+
+/// Fewer turns or flicks than this say nothing.
+const FEWEST_MOVES: u64 = 5
+/// Nor does less time than this, in milliseconds.
+const LEAST_TRACKING: u64 = 3000
+/// The target counts as reached once the crosshair stays on it this long.
+const STAY_MS: u64 = 100
+/// The longest that one turn or flick can take.
+const MOVE_MS: u64 = 700
+
+/// Three running means in a row come close to a Gaussian, at the same cost for any width.
+fn smoothed(x: [f64], half: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(x.len())
+    for v in x { out.push(v) }
+    let n = x.len()
+    let wide = (2 * half + 1).to_f64()
+    let from = Vec.with_capacity<f64>(n)
+    for _ in 0..3u64 {
+        from.clear()
+        for v in out { from.push(v) }
+        let sum = from[0] * (half + 1).to_f64()
+        for i in 1..=half { sum += from[std.num.min(n - 1, i)] }
+        for i in 0..n {
+            out[i] = sum / wide
+            sum += from[std.num.min(n - 1, i + half + 1)] - from[i.saturating_sub(half)]
+        }
+    }
+    out
+}
+
+/// The run as smooth paths. The target's leaves out its jumps to somewhere else.
+struct Paths {
+    samples: Vec<Sample>
+    /// Smoothed a little and a lot. `gap` is from the target to the crosshair.
+    fine: [Vec<f64>; 2], broad: [Vec<f64>; 2], led: [Vec<f64>; 2], gap: [Vec<f64>; 2]
+    target: [Vec<f64>; 2]
+    jumps: Vec<u64>
+}
+
+fn Paths.new(move samples: Vec<Sample>) -> Paths {
+    let n = samples.len()
+    let aim: [Vec<f64>; 2] = [Vec.with_capacity<f64>(n), Vec.with_capacity<f64>(n)]
+    let target: [Vec<f64>; 2] = [Vec.with_capacity<f64>(n), Vec.with_capacity<f64>(n)]
+    let gap: [Vec<f64>; 2] = [Vec.with_capacity<f64>(n), Vec.with_capacity<f64>(n)]
+    let jumps: Vec<u64> = []
+    let at: [f64; 4] = [0.0, samples[0].pitch, 0.0, samples[0].target_pitch]
+    let before: f64 = 0.0
+    for i in 0..n {
+        let x = samples[i]
+        if i > 0 {
+            let was = samples[i - 1]
+            let flat = std.f64.cos(x.target_pitch * RAD)
+            at[0] += wrap_degrees(x.yaw - was.yaw) * flat
+            at[1] = x.pitch
+            let across = wrap_degrees(x.target_yaw - was.target_yaw) * flat
+            let up = x.target_pitch - was.target_pitch
+            let moved = std.f64.hypot(across, up)
+            if moved > 0.25 * x.radius && moved > 4.0 * before { jumps.push(i); before = 0.0 } else {
+                at[2] += across
+                at[3] += up
+                before = moved
+            }
+        }
+        for k in 0..2u64 {
+            aim[k].push(at[k])
+            target[k].push(at[k + 2])
+            gap[k].push(at[k] - at[k + 2])
+        }
+    }
+    Paths { fine: [smoothed(aim[0], 8), smoothed(aim[1], 8)], broad: [smoothed(aim[0], 40), smoothed(aim[1], 40)]
+        led: [smoothed(target[0], 40), smoothed(target[1], 40)], gap: [smoothed(gap[0], 12), smoothed(gap[1], 12)]
+        target: target, jumps: jumps, samples: samples }
+}
+
+/// Degrees a second at `i`.
+fn speed_at(path: Vec<f64>, i: u64) -> f64 {
+    let a = i.saturating_sub(1)
+    let b = std.num.min(path.len() - 1, i + 1)
+    if a == b { 0.0 } else { (path[b] - path[a]) * 1000.0 / (b - a).to_f64() }
+}
+
+fn Paths.on(p: Paths, i: u64) -> bool { p.samples[i].error <= p.samples[i].radius }
+
+/// How fast the crosshair moves compared with the target.
+fn Paths.closing(p: Paths, i: u64) -> f64 { std.f64.hypot(speed_at(p.gap[0], i), speed_at(p.gap[1], i)) }
+
+/// Separate movements that begin from `from` until `to`. One ends when it has clearly slowed down.
+fn Paths.movements(p: Paths, from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    let rising = false
+    let last = p.closing(from)
+    for i in from..to {
+        let v = p.closing(i)
+        if rising {
+            last = std.f64.max(last, v)
+            if v < 0.6 * last { rising = false; last = v }
+        } else {
+            last = std.f64.min(last, v)
+            if v > 1.5 * last + 1.0 { rising = true; last = v; count += 1 }
+        }
+    }
+    count
+}
+
+/// When the crosshair gets on target to stay, if it does before `to`.
+fn Paths.settles(p: Paths, from: u64, to: u64) -> Option<u64> {
+    let since = from
+    for i in from..to {
+        if !p.on(i) { since = i + 1 } else if i + 1 - since >= STAY_MS { return .Some(since) }
+    }
+    .None
+}
+
+/// Adds up turns or flicks.
+struct Landings { n: u64 = 0, over: u64 = 0, under: u64 = 0, micros: u64 = 0, took: u64 = 0, settled: u64 = 0, past: f64 = 0.0, short: f64 = 0.0, past_at: u64 = 0, short_at: u64 = 0 }
+
+/// The first movement after `start` ended at `end`, this many target sizes past its centre. Negative is short of it.
+fn Landings.add(mut t: Landings, p: Paths, start: u64, end: u64, to: u64, place: f64, missed: bool) {
+    t.n += 1
+    if missed && place > 0.0 {
+        t.over += 1
+        if place > t.past { t.past = place; t.past_at = start }
+    } else if missed {
+        t.under += 1
+        if place < t.short { t.short = place; t.short_at = start }
+    }
+    if !missed { return }
+    let there = p.settles(end, to)
+    t.micros += p.movements(end, there ?? to)
+    if there is .Some(at) { t.took += at - start; t.settled += 1 }
+}
+
+fn Landings.moves(t: Landings) -> Moves {
+    let out = Moves { measured: t.n }
+    if t.n < FEWEST_MOVES { return out }
+    let n = t.n.to_f64()
+    out.over_pct = .Some(round_to(100.0 * t.over.to_f64() / n, 1))
+    out.under_pct = .Some(round_to(100.0 * t.under.to_f64() / n, 1))
+    out.micro_adjustments = .Some(round_to(t.micros.to_f64() / n, 2))
+    if t.settled > 0 { out.on_target_ms = .Some(round_to(t.took.to_f64() / t.settled.to_f64(), 0)) }
+    if t.over > 0 { out.worst_over_ms = .Some(t.past_at) }
+    if t.under > 0 { out.worst_under_ms = .Some(t.short_at) }
+    out
+}
+
+/// Where the target turns back along one axis, and which way it goes from there.
+fn Paths.turns(p: Paths, axis: u64) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    let way: f64 = 0.0
+    for i in 1..p.samples.len() {
+        let moved = p.target[axis][i] - p.target[axis][i - 1]
+        if moved == 0.0 { continue }
+        let sign: f64 = if moved > 0.0 { 1.0 } else { -1.0 }
+        if way != 0.0 && sign != way { out.push((i - 1, sign)) }
+        way = sign
+    }
+    out
+}
+
+/// How the crosshair followed the target through its turns along one axis.
+fn Paths.follow_turns(p: Paths, axis: u64, turns: [(u64, f64)], mut t: Landings) {
+    let n = p.samples.len()
+    let jump: u64 = 0
+    for k in 0..turns.len() {
+        let at = turns[k].0
+        let way = turns[k].1
+        let next = if k + 1 < turns.len() { turns[k + 1].0 } else { n }
+        while jump < p.jumps.len() && p.jumps[jump] <= at { jump += 1 }
+        let since = if k > 0 { turns[k - 1].0 } else { 0 }
+        if jump > 0 { since = std.num.max(since, p.jumps[jump - 1]) }
+        if jump < p.jumps.len() { next = std.num.min(next, p.jumps[jump]) }
+        // Only turns with enough time around them to see the whole movement.
+        if at < since + 200 || next < at + 350 { continue }
+        let to = std.num.min(next, at + MOVE_MS)
+        // The target leaves the crosshair behind before the player answers.
+        let back = at
+        let most: f64 = 0.0
+        for i in at..std.num.min(to, at + 400) {
+            let behind = -way * p.off(axis, i)
+            if behind > most { most = behind; back = i }
+        }
+        if most < 0.5 * p.samples[at].radius { continue }
+        let peak: f64 = 0.0
+        for i in back..to {
+            let v = way * speed_at(p.gap[axis], i)
+            peak = std.f64.max(peak, v)
+            if peak < 3.0 || v > std.f64.max(1.0, 0.2 * peak) { continue }
+            let place = way * p.off(axis, i) / p.samples[i].radius
+            t.add(p, at, i, to, place, std.f64.abs(place) > 1.0)
+            break
+        }
+    }
+}
+
+/// From the target's centre to the crosshair along one axis.
+fn Paths.off(p: Paths, axis: u64, i: u64) -> f64 {
+    let x = p.samples[i]
+    if axis == 0 { wrap_degrees(x.yaw - x.target_yaw) * std.f64.cos(x.target_pitch * RAD) } else { x.pitch - x.target_pitch }
+}
+
+/// Flicks to targets that appeared or jumped. `quiet` gets the times they took.
+fn Paths.follow_flicks(p: Paths, mut quiet: Vec<(u64, u64)>, mut t: Landings) {
+    let n = p.samples.len()
+    let done: u64 = 0
+    for k in 0..p.jumps.len() {
+        let start = p.jumps[k]
+        // Part of the flick before.
+        if start < done { continue }
+        let to = std.num.min(n, start + MOVE_MS)
+        let peak: f64 = 0.0
+        let end: Option<u64> = .None
+        let next = k + 1
+        for i in start..to {
+            if next < p.jumps.len() && i == p.jumps[next] {
+                // Gone because it was hit. Otherwise the crosshair is just closer to another one now.
+                if p.on(i - 1) && !p.on(start) { end = .Some(i - 1); break }
+                next += 1
+            }
+            let v = p.closing(i)
+            peak = std.f64.max(peak, v)
+            if peak < 10.0 || v >= 0.2 * peak { continue }
+            // The mouse may still be moving from before, so it has to come closer than it was.
+            if p.on(i) || p.samples[i].error < 0.6 * p.samples[start].error { end = .Some(i); break }
+            peak = 0.0
+        }
+        let .Some(land) = end else { quiet.push((start, to)); done = to; continue }
+        done = land + 1
+        quiet.push((start, land))
+        let across = p.gap[0][land] - p.gap[0][start]
+        let up = p.gap[1][land] - p.gap[1][start]
+        let far = std.f64.hypot(across, up)
+        let r = p.samples[land].radius
+        if far < r { continue }
+        let place = (p.off(0, land) * across + p.off(1, land) * up) / (far * r)
+        let until = std.num.min(n, land + MOVE_MS)
+        if next < p.jumps.len() { until = std.num.min(until, std.num.max(land, p.jumps[next])) }
+        t.add(p, start, land, until, place, !p.on(land))
+    }
+}
+
+/// `samples` is the whole run, one for each millisecond.
+fn technique(move samples: Vec<Sample>) -> Technique {
+    review_paths(move samples, .General)
+}
+
+/// What a scenario trains, which decides what else to measure.
+@derive(Copy, Eq)
+enum Focus { General, Flow, Pace }
+
+fn About.trains(a: About, skill: str) -> bool {
+    for tag in a.technique.split(",") { if tag.trim() == skill { return true } }
+    false
+}
+
+fn Saved.review(s: Saved) -> Technique fails { Problem } {
+    let about = s.rules.base.about ?? About {}
+    let run = s.replay(0, 600000)?
+    if about.trains("Flick to smoothness") { review_paths(move run.samples, .Flow) }
+    else if about.trains("Speed matching") { review_paths(move run.samples, .Pace) }
+    else { technique(move run.samples) }
+}
+
+fn review_paths(move samples: Vec<Sample>, focus: Focus) -> Technique {
+    let out = Technique {}
+    let n = samples.len()
+    if n < LEAST_TRACKING { return out }
+    let p = Paths.new(move samples)
+    let steady = Vec.with_capacity<bool>(n)
+    // The first second is spent getting to the target.
+    for i in 0..n { steady.push(i >= 1000 && p.samples[i].error < 4.0 * p.samples[i].radius) }
+
+    let quiet: Vec<(u64, u64)> = []
+    let flicks = Landings {}
+    p.follow_flicks(mut quiet, mut flicks)
+    out.flicks = flicks.moves()
+    for q in quiet { for i in q.0.saturating_sub(80)..std.num.min(n, q.1 + 80) { steady[i] = false } }
+
+    let turned = Landings {}
+    for axis in 0..2u64 {
+        let turns = p.turns(axis)
+        p.follow_turns(axis, turns, mut turned)
+        // Nobody can match a turn before they have seen it.
+        for t in turns { for i in t.0..std.num.min(n, t.0 + 250) { steady[i] = false } }
+    }
+    out.turns = turned.moves()
+    if focus == .Flow && p.jumps.is_empty() { out.transitions = p.transitions(out.turns) }
+    if focus == .Pace && p.jumps.is_empty() { out.pace = p.pace(steady) }
+
+    let apart: f64 = 0.0
+    let pace: f64 = 0.0
+    let tracked: u64 = 0
+    let shake: [f64; 3] = [0.0, 0.0, 0.0]
+    let still: [u64; 3] = [0, 0, 0]
+    for i in 0..n {
+        if !steady[i] { continue }
+        let third = 3 * i / n
+        let a = p.fine[0][i] - p.broad[0][i]
+        let b = p.fine[1][i] - p.broad[1][i]
+        shake[third] += a * a + b * b
+        still[third] += 1
+        let x = speed_at(p.led[0], i)
+        let y = speed_at(p.led[1], i)
+        let fast = std.f64.hypot(x, y)
+        if fast < 2.0 { continue }
+        apart += std.f64.hypot(speed_at(p.broad[0], i) - x, speed_at(p.broad[1], i) - y)
+        pace += fast
+        tracked += 1
+    }
+    if tracked >= LEAST_TRACKING { out.speed_matching_pct = .Some(round_to(100.0 * std.f64.max(0.0, 1.0 - apart / pace), 1)) }
+    let total = still[0] + still[1] + still[2]
+    if total >= LEAST_TRACKING { out.shakiness_deg = .Some(typical(shake[0] + shake[1] + shake[2], total)) }
+    if still[0] >= LEAST_TRACKING && still[2] >= LEAST_TRACKING {
+        out.shakiness_start_deg = .Some(typical(shake[0], still[0]))
+        out.shakiness_end_deg = .Some(typical(shake[2], still[2]))
+    }
+    out
+}
+
+fn typical(squares: f64, n: u64) -> f64 { round_to(std.f64.sqrt(squares / n.to_f64()), 3) }
+
+/// This run beside the ones before it with the same setup.
+struct Habits { now: Technique, usual: Vec<Technique> }
+const USUAL_RUNS: u64 = 10
+
+/// One line of the scorecard. Clicking it goes to `at`.
+struct Measure { name: str, now: str, usual: str, about: str, at: Option<u64> = .None }
+
+/// The mean of what the earlier runs have.
+fn Habits.mean(h: Habits, pick: fn(Technique) -> Option<f64>) -> Option<f64> {
+    let sum: f64 = 0.0
+    let n: u64 = 0
+    for t in h.usual { if pick(t) is .Some(x) { sum += x; n += 1 } }
+    if n == 0 { .None } else { .Some(sum / n.to_f64()) }
+}
+
+fn Habits.add(h: Habits, mut out: Vec<Measure>, name: str, unit: str, places: u64, about: str, at: Option<u64>, pick: fn(Technique) -> Option<f64>) {
+    let .Some(now) = pick(h.now) else { return }
+    let usual = if h.mean(pick) is .Some(x) { "${std.text.fmt_f64_fixed_ties_even(x, places)}$unit" } else { "--" }
+    out.push(Measure { name: name.clone(), now: "${std.text.fmt_f64_fixed_ties_even(now, places)}$unit", usual: usual, about: about.clone(), at: at })
+}
+
+fn Habits.measures(h: Habits) -> Vec<Measure> {
+    let out: Vec<Measure> = []
+    let t = h.now
+    if t.transitions.is_some() {
+        h.add(mut out, "Technique score", "/100", 0, "Smooth tracking, with a larger penalty for overshooting.", .None, { x => if x.transitions is .Some(f) { .Some(f.score) } else { .None } })
+    }
+    if t.pace is .Some(now) {
+        h.add(mut out, "Speed matching", "%", 0, "How closely you moved at the target's speed.", .None, { x => x.speed_matching_pct })
+        h.add(mut out, "Right speed", "%", 0, "Time within 25% of its speed.", now.worst_ms, { x => if x.pace is .Some(f) { .Some(f.right_pct) } else { .None } })
+        h.add(mut out, "Too slow", "%", 0, "Time spent moving slower than that.", .None, { x => if x.pace is .Some(f) { .Some(f.slow_pct) } else { .None } })
+        h.add(mut out, "Too fast", "%", 0, "Time spent moving faster than that.", .None, { x => if x.pace is .Some(f) { .Some(f.fast_pct) } else { .None } })
+        h.add(mut out, "Time to match", " ms", 0, "From a change of speed until you held the new one.", .None, { x => if x.pace is .Some(f) { f.match_ms } else { .None } })
+    }
+    h.add(mut out, "Over-aiming", "%", 0, "Turns where you went past the target.", t.turns.worst_over_ms, { x => x.turns.over_pct })
+    h.add(mut out, "Under-aiming", "%", 0, "Turns where you stopped short.", t.turns.worst_under_ms, { x => x.turns.under_pct })
+    if t.transitions.is_some() {
+        h.add(mut out, "Reacquisition", " ms", 0, "From the turn to first contact after losing the ball.", .None, { x => if x.transitions is .Some(f) { f.reacquisition_ms } else { .None } })
+        h.add(mut out, "Time to smooth", " ms", 0, "From the turn to 60 ms of matching on the ball.", .None, { x => if x.transitions is .Some(f) { f.time_to_smooth_ms } else { .None } })
+        h.add(mut out, "Smoothness", " ms", 0, "Duration of the first sustained match after a turn.", .None, { x => if x.transitions is .Some(f) { f.smoothness_ms } else { .None } })
+        h.add(mut out, "Possible wrong turns", "", 0, "Turned away for 50 ms and lost the ball.", .None, { x => if x.transitions is .Some(f) { .Some(f.wrong_turns.to_f64()) } else { .None } })
+        h.add(mut out, "On target 0-150 ms", "%", 0, "Contact just after a horizontal turn.", .None, { x => if x.transitions is .Some(f) { f.early_pct } else { .None } })
+        h.add(mut out, "On target 150-300 ms", "%", 0, "Contact while catching up.", .None, { x => if x.transitions is .Some(f) { f.middle_pct } else { .None } })
+        h.add(mut out, "On target 300-450 ms", "%", 0, "Contact as you match speed.", .None, { x => if x.transitions is .Some(f) { f.late_pct } else { .None } })
+    } else if t.pace.is_none() {
+        h.add(mut out, "Micro adjustments a turn", "", 2, "Extra movements to get back on target.", .None, { x => x.turns.micro_adjustments })
+        h.add(mut out, "Overflicks", "%", 0, "Flicks that landed past the target.", t.flicks.worst_over_ms, { x => x.flicks.over_pct })
+        h.add(mut out, "Underflicks", "%", 0, "Flicks that landed short of the target.", t.flicks.worst_under_ms, { x => x.flicks.under_pct })
+        h.add(mut out, "Micro adjustments a flick", "", 2, "Extra movements to get on target.", .None, { x => x.flicks.micro_adjustments })
+    }
+    if t.pace.is_none() { h.add(mut out, "Speed matching", "%", 0, "How closely you moved at the target's speed.", .None, { x => x.speed_matching_pct }) }
+    let about = "Small back and forth moves."
+    if t.shakiness_start_deg is .Some(a) && t.shakiness_end_deg is .Some(b) { about.push(" ${std.text.fmt_f64_fixed_ties_even(a, 2)} at first, ${std.text.fmt_f64_fixed_ties_even(b, 2)} by the end.") }
+    h.add(mut out, "Shakiness", " deg", 2, about, .None, { x => x.shakiness_deg })
+    out
+}
+
+/// Whether shakiness grew through the run, which is what tension looks like from the mouse.
+fn Technique.tenser(t: Technique) -> bool {
+    let a = t.shakiness_start_deg ?? { return false }
+    let b = t.shakiness_end_deg ?? { return false }
+    b >= 1.15 * a && b - a >= 0.02
+}
+
+/// What the line at the bottom says about a measure.
+fn Measure.hint(m: Measure) -> str { "${m.about}${if m.at.is_some() { " Click to watch the worst." } else { "" }}" }

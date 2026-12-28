@@ -1,0 +1,7 @@
+/aim
+/build/
+.tools/
+.blood/
+*.sce
+*.aat
+!/tests/runs/*.aat

@@ -1,0 +1,55 @@
+/// Letting go of memory that only starting up needed. NVIDIA's driver reads through some 50 MB of its own code while it opens,
+/// most of that its shader compiler, and a game that waits in a menu then uses less than 1 MB of it.
+namespace screen.linux
+
+/// Throw the pages away. The next look at one maps it from the file again.
+const DROP: i32 = 4
+
+/// A stretch of memory with a file in it, as the system lists it in `smaps`. `fixed` when nobody can write to it, and
+/// `changed` when something in it is no longer as in the file.
+struct Stretch { from: u64, to: u64, file: str, fixed: bool, changed: bool = false }
+
+/// `None` for memory without a file, or one that is shared with others, such as the graphics card's.
+fn stretch(line: str) -> Option<Stretch> {
+    let name = line.find(" /") ?? { return .None }
+    let words = line.split(" ")
+    if words.len() < 5 || !words[1].ends_with("p") || line.contains(" /dev/") { return .None }
+    let ends = words[0].split("-")
+    if ends.len() != 2 { return .None }
+    let from = std.num.parse_u64_radix(ends[0], 16) ?? { return .None }
+    let to = std.num.parse_u64_radix(ends[1], 16) ?? { return .None }
+    if to <= from { return .None }
+    .Some(Stretch { from: from, to: to, file: line[name + 1..].clone(), fixed: words[1] == "r-xp" || words[1] == "r--p" })
+}
+
+/// What can be dropped and read from its file again. That leaves out anything that can be written to or was changed, such as
+/// the addresses that a library fills in as it loads. Until it has filled in some, the library may still be on its way in on
+/// another thread, so it is left alone altogether.
+fn droppable(smaps: str) -> Vec<(u64, u64)> {
+    let all: Vec<Stretch> = []
+    let inside = false
+    for line in smaps.lines() {
+        if line.is_empty() { continue }
+        // Each stretch starts with its address in small letters, and what follows about it with capitals.
+        if line.byte(0) >= 'A' && line.byte(0) <= 'Z' {
+            if inside && (line.starts_with("Anonymous:") || line.starts_with("Swap:")) && !line.ends_with(" 0 kB") { all[all.len() - 1].changed = true }
+            continue
+        }
+        let next = stretch(line)
+        inside = next.is_some()
+        if next is .Some(s) { all.push(s) }
+    }
+    let loaded: Set<str> = Set.new()
+    for s in all { if s.changed { let _ = loaded.insert(s.file.clone()) } }
+    let out: Vec<(u64, u64)> = []
+    for s in all { if s.fixed && !s.changed && loaded.contains(s.file) { out.push((s.from, s.to)) } }
+    out
+}
+
+/// Give back what nothing uses any more. It takes a few milliseconds, so not during play.
+pub fn trim() needs { screen.C, std.sys.Fs } {
+    let smaps = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/self/smaps") ?? [])
+    for part in droppable(smaps) { let _ = screen.C.madvise(part.0, part.1 - part.0, DROP) }
+    // What opening freed is otherwise kept, which is 5 MB after a run.
+    let _ = screen.C.malloc_trim(0)
+}

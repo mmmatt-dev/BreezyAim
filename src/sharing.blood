@@ -1,0 +1,206 @@
+/// One run in one file, for a player to send to others. It has the scenario too, so it opens on a computer that has never seen it.
+///
+/// | Bytes | |
+/// |---|---|
+/// | 0 | `BZY` |
+/// | 3 | `SHARED_FORMAT` |
+/// | 4 | Length of the scenario |
+/// | 8 | The scenario as in `runs/scenarios`, in zstd |
+/// | | The run as the leaderboards get it, in the layout of `replay.blood` |
+///
+/// These come from strangers. Nothing in one is used until its numbers are within reason and the run has been simulated again, and
+/// it is never saved among the player's own runs.
+namespace aim
+
+const SHARED: str = ".breezy"
+const SHARED_FORMAT: u8 = 1
+const SHARED_HEAD: u64 = 8
+/// A minute takes about 10 KB, or 200 KB if its motion has no common step.
+const MOST_SHARED: u64 = 8388608
+const MOST_SCENE: u64 = 1048576
+/// Half an hour at 1000 Hz. Runs last 10 minutes at most, but older ones kept what a faster mouse sent.
+const MOST_SHARED_INPUTS: u64 = 2097152
+
+fn is_shared(path: str) -> bool { std.text.lower(path).ends_with(SHARED) }
+
+fn Saved.shared(s: Saved) -> std.bytes.Bytes fails { Problem } {
+    let scene = s.meta.rules.scene()
+    // What the player wrote about their own scenario stays here, unless the ID covers it.
+    let bare = scene.clone()
+    bare.base.about = .None
+    if bare.id() == scene.id() { scene = move bare }
+    let packed = std.compress.zstd.compress(std.bytes.of_str(std.json.encode(scene)))
+    let file = std.bytes.Bytes.new()
+    file.push_str("BZY")
+    file.push_byte(SHARED_FORMAT)
+    file.push_u32_le(packed.len().to_u32())
+    file.push_bytes(packed)
+    file.push_bytes(s.public_copy())
+    // Better to hear now that nobody could open it.
+    try { open_shared("", file)? } catch { Problem { message } => { fail Problem { message: "This run can't be shared: $message" } } }
+    if file.len() > MOST_SHARED { refuse("This run is too large to share")? }
+    file
+}
+
+/// `run` is what to call it in answers, since it has no ID here.
+fn open_shared(run: str, raw: [u8]) -> Saved fails { Problem } {
+    if raw.len() < SHARED_HEAD || raw[0] != 'B' || raw[1] != 'Z' || raw[2] != 'Y' { refuse("This is not a BreezyAim replay")? }
+    if raw[3] != SHARED_FORMAT { refuse("This replay is from a newer version of BreezyAim")? }
+    let start = SHARED_HEAD + std.bytes.load_u32_le(raw, 4).to_u64()
+    if start > raw.len() { fail damaged() }
+    let text = std.compress.zstd.decompress(raw[SHARED_HEAD..start], MOST_SCENE) ?? { fail damaged() }
+    let scene = std.json.decode_bytes<Scene>(text) ?? { fail damaged() }
+    let replay = raw[start..]
+    let head = read_head(replay)?
+    if head.events > MOST_SHARED_INPUTS { refuse("This replay has too many inputs")? }
+    // Before its ID, which is worked out from some of these.
+    if (try head.check(scene)).is_err() || scene.id() != head.scene { fail damaged() }
+    let s = open_replay(run, replay, head, scene)?
+    if !sane(s.events) { fail damaged() }
+    s.confirm(replay)?
+    // The file could claim any of this. Some settings are paths, and only opening those could already do harm.
+    if option_index("player simulation aimbot", s.meta.kind).is_none() { fail damaged() }
+    if s.meta.kind == "player" && s.events.any({ e => e.button == AIM_BOT }) { s.meta.kind = "aimbot" }
+    s.meta.look = "{}"
+    s.meta.played = .None
+    s.meta.complete = head.elapsed == scene.duration
+    let name = tidy_name(scene.base.name)
+    s.meta.rules.base.name = name.clone()
+    s.rules.base.name = name
+    s
+}
+
+/// What `Rules.check` leaves to `make_rules`, or doesn't expect in a file.
+fn Head.check(h: Head, s: Scene) fails { Problem } {
+    if s.version < 1 || option_index(SHAPES, s.shape).is_none() { fail damaged() }
+    bounded(s.base.seconds.value, 0.000001, 1000000.0)?
+    bounded(h.fov, 45.0, 150.0)?
+    h.rules(s).check()?
+}
+
+/// Inputs in the order that they took effect, with numbers that the game could have written.
+fn sane(events: [Input]) -> bool {
+    let last: u64 = 0
+    for e in events {
+        if e.apply < last || e.timestamp > e.apply { return false }
+        last = e.apply
+        let range: (f64, f64) = match e.button {
+            257 => (0.00001, 10.0)
+            258 => (45.0, 150.0)
+            259 => (NUMBERS[DPI].1.to_f64(), NUMBERS[DPI].2.to_f64())
+            260 => (0.0, CHOICES[UNIT].1.split(" ").len().to_f64() - 1.0)
+            _ => {
+                if !(std.f32.abs(e.dx) <= 1000000.0) || !(std.f32.abs(e.dy) <= 1000000.0) { return false }
+                continue
+            }
+        }
+        let x = e.setting()
+        if !(x >= range.0 && x <= range.1) { return false }
+    }
+    true
+}
+
+/// It goes in the window's title and in answers to agents.
+fn tidy_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in name.chars() {
+        if n == 100 { break }
+        n += 1
+        if c < 32 || c >= 127 && c < 160 { out.push(" ") } else { out.push_char(std.text.Char.check(c) ?? std.text.Char(63)) }
+    }
+    if out.trim().is_empty() { "Unnamed" } else { out.trim() }
+}
+
+fn read_shared(path: str) -> Saved needs { std.sys.Fs } fails { Problem } {
+    if std.os.target() is .Wasm { refuse("Open shared replays in the desktop game")? }
+    if !is_shared(path) { refuse("Expected a $SHARED replay")? }
+    let raw = std.sys.Fs.read_regular_bounded(path, MOST_SHARED) catch {
+        std.sys.IoError { kind: .Invalid, .. } => { fail Problem { message: "This is not a BreezyAim replay" } }
+        std.sys.IoError { kind, .. } => { fail Problem { message: "Could not read the replay: ${kind.message()}" } }
+    }
+    open_shared(path, raw)?
+}
+
+/// A run by its ID, `latest`, or a file that someone shared. Only for looking at it: whatever submits, publishes or compares with
+/// the player's own scores takes saved runs alone.
+fn load_any(home: str, run: str) -> Saved needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if is_shared(run) { read_shared(run)? } else { Runs.open(home)?.load(run)? }
+}
+
+/// Where the **Share replay** button puts files, as easy to find as a download. A library of its own keeps them to itself.
+fn share_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = "$home/shared"
+    if std.sys.Env.var_non_empty("AIM_HOME").is_some() { return own }
+    let person = (if std.os.target() is .Windows { std.sys.Env.var_non_empty("USERPROFILE") } else { std.sys.Env.var_non_empty("HOME") }) ?? { return own }
+    let downloads = "$person/Downloads"
+    if std.os.target() is .Linux {
+        let settings = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$person/.config"
+        if (try std.sys.Fs.read("$settings/user-dirs.dirs")).ok() is .Some(raw) { downloads = named_downloads(std.text.from_utf8_lossy(raw), person) ?? downloads }
+    }
+    if (try std.sys.Fs.exists(downloads)).ok() ?? false { "$downloads/$SHARE_FOLDER" } else { own }
+}
+const SHARE_FOLDER: str = "BreezyAim replays"
+
+/// Linux desktops can call the folder something else, in a file of lines such as `XDG_DOWNLOAD_DIR="$HOME/Downloads"`.
+fn named_downloads(settings: str, person: str) -> Option<str> {
+    for line in settings.lines() {
+        let pair = std.text.split_once(line.trim(), "=") ?? { continue }
+        if pair.before != "XDG_DOWNLOAD_DIR" { continue }
+        let path = pair.after.replace("\"", "").replace(r"$HOME", person)
+        if path.starts_with("/") { return .Some(path) }
+    }
+    .None
+}
+
+/// Such as `snapglide-940`. The run's ID would say when it was played.
+fn Saved.file_stem(s: Saved) -> str {
+    let name = cut(file_name(s.meta.rules.base.name), 60)
+    "$name-${if s.meta.kind == "player" { plain(round_to(s.meta.row().score(), 2)) } else { s.meta.kind.clone() }}"
+}
+
+/// Write a run to a file for others. Returns where it is.
+fn share_run(home: str, s: Saved, path: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if path is .Some(to) && !is_shared(to) { refuse("Give the file a name that ends in $SHARED")? }
+    let file = s.shared()?
+    if path is .Some(to) {
+        std.sys.Fs.write_atomic(to, file)?
+        return std.path.resolve(to)?
+    }
+    let folder = share_folder(home)
+    std.sys.Fs.make_dir_all(folder)?
+    let stem = s.file_stem()
+    let to = "$folder/$stem$SHARED"
+    // Another run can have the same score. Sharing one again gives the file from before.
+    let n: u64 = 1
+    while std.sys.Fs.exists(to)? {
+        if (try std.sys.Fs.read_regular_bounded(to, MOST_SHARED)).ok() is .Some(old) && old.view_of() == file.view_of() { return to }
+        n += 1
+        to = "$folder/$stem-$n$SHARED"
+    }
+    std.sys.Fs.write_atomic(to, file)?
+    to
+}
+
+/// What became of **Share replay**, for the results screen.
+struct SharedNote { run: str, text: str, failed: bool = false }
+
+/// Write the file and show it in its folder, ready to send.
+fn Game.share_replay(mut g: Game, runs: Runs, run: str) -> SharedNote needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let folder = std.path.parent(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
+        // Without a file manager the note still says where it is.
+        if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
+        SharedNote { run: run.clone(), text: if folder.ends_with(SHARE_FOLDER) { "Saved in Downloads/$SHARE_FOLDER" } else { "Saved in $folder" } }
+    } catch {
+        Problem { message } => SharedNote { run: run.clone(), text: message.clone(), failed: true }
+        std.sys.IoError { kind, .. } => SharedNote { run: run.clone(), text: "Could not save it: ${kind.message()}", failed: true }
+    }
+}
+
+fn open_folder(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return open_page(path)? }
+    let cmd = std.sys.command("explorer.exe")
+    std.sys.arg(mut cmd, path.replace("/", "\\"))
+    let _ = std.sys.run_bytes(cmd, 0)?
+}

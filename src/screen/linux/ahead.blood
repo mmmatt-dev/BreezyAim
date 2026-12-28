@@ -1,0 +1,59 @@
+/// Sending frames to the GPU a few at a time, before there is anything in them. Each send stops NVIDIA's GPUs for about 4 us
+/// between two frames. So one send brings several, and all but the first wait for a count that the CPU raises once it has
+/// filled them in. Such a frame starts the moment its turn comes, and reads input as new as if it had been sent then.
+namespace screen.linux
+
+/// How many frames go in one send. More gain little, and each takes another image.
+const AHEAD: u64 = 4
+
+/// Frames are numbered from 1. Those up to `begun` may start, and those up to `sent` are with the GPU.
+struct Ahead {
+    gate: Semaphore, begun: u64 = 0, sent: u64 = 0
+    /// The image that each frame will be drawn in, by its number, and whether they expect the room to cover the picture.
+    images: [u64; 4] = [0; 4], covered: bool = false
+    /// What the driver reads: the frames, and which count each waits for.
+    list: Vec<Submit>, turns: std.ffi.MutPtr<u64>, stage: std.ffi.Ptr<u32>, on: std.ffi.Ptr<Semaphore>, waits: std.ffi.MutPtr<Turn>, block: screen.Block
+}
+
+fn Ahead.open(g: Gpu) -> Ahead needs { Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+    let block = screen.Block.new(1024)?
+    let out: Option<Semaphore> = .None
+    let gate = made(Vk.create_semaphore(g.device, SemaphoreInfo { next: block.put(Counting {}).raw() }, .None, mut out), move out, "vkCreateSemaphore")?
+    let turns = block.room<u64>(AHEAD)
+    let waits = block.room<Turn>(AHEAD)
+    for i in 0..AHEAD { waits.write_at(i, Turn { values: turns.raw() + 8 * i }) }
+    Ahead { gate: gate, list: Vec.with_capacity<Submit>(AHEAD), turns: turns, stage: block.put(STAGE_ALL), on: block.put(gate), waits: waits, block: move block }
+}
+
+fn Ahead.close(move a: Ahead, g: Gpu) needs { Vk, screen.C } {
+    Vk.destroy_semaphore(g.device, a.gate, .None)
+    let Ahead { block, .. } = move a
+    screen.Block.free(move block)
+}
+
+/// Whether frames are with the GPU that may not start yet.
+fn Ahead.waiting(a: Ahead) -> bool { a.begun < a.sent }
+/// The image of the next frame. Only while one waits.
+fn Ahead.image(a: Ahead) -> u64 { a.images[(a.begun + 1) % AHEAD] }
+
+/// Let every frame up to number `n` start.
+fn Ahead.begin(mut a: Ahead, g: Gpu, n: u64) needs { Vk } fails { screen.Broken } {
+    ok(Vk.signal(g.device, Signal { on: a.gate, value: n }), "vkSignalSemaphore")?
+    a.begun = n
+}
+
+/// Add a frame to the send, which waits for its turn unless it is the first. Frame `n` is `s` when it need not wait.
+fn Ahead.add(mut a: Ahead, n: u64, s: Submit, image: u64) needs { std.Unsafe } {
+    let i = n - a.sent - 1
+    a.images[n % AHEAD] = image
+    a.turns.write_at(i, n)
+    if i == 0 { a.list.clear() }
+    let send = s.clone()
+    if i != 0 {
+        send.next = a.waits.raw() + i * std.mem.size_of<Turn>()
+        send.wait_count = 1
+        send.waits = a.on
+        send.stages = a.stage
+    }
+    a.list.push(move send)
+}

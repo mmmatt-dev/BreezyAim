@@ -1,0 +1,197 @@
+namespace aim
+
+test "only https servers and this computer are accepted" {
+    provide { std.sys.Host } {
+        for good in ["http://127.0.0.1:8787", "http://localhost", "http://localhost:8787"] { assert is_local(good) }
+        for bad in ["http://localhost.example.com", "http://127.0.0.10", "http://localhost:1@example.com", "http://example.com", "https://localhost"] { assert !is_local(bad) }
+        let a = Online { home: "/h", server: "https://a.example" }
+        assert a.token_path() != Online { home: "/h", server: "https://b.example" }.token_path()
+    }
+}
+
+test "a submitted replay keeps the run and nothing about the player's computer" {
+    provide { std.sys.Host } {
+        let runs = Runs { folder: "tests/runs" }
+        for file in std.sys.Fs.list(runs.folder)? {
+            if !file.name.ends_with(".aat") { continue }
+            let mine = runs.load(file.name.replace(".aat", ""))?
+            mine.meta.look = "{\"wall_image\":\"/home/someone/wall.png\"}"
+            let raw = mine.public_copy()
+            let scene = mine.meta.rules.scene()
+            let head = read_head(raw)?
+            let theirs = verify_online("", raw, head, scene)?
+            assert theirs.meta.summary == mine.meta.summary && event_bytes(theirs.events).view_of() == event_bytes(mine.events).view_of()
+            assert theirs.meta.look == "{}" && theirs.meta.played.is_none()
+            theirs.meta.look()?
+
+            // A better score with a new seal, as a cheat would send it.
+            let forged = raw.view_of().to_vec()
+            let better = std.f64.to_bits(99.0)
+            for i in 0..8u64 { forged[47 + i] = ((better >> (i * 8)) & 255).to_u8() }
+            let end = forged.len() - SEAL_BYTES
+            let seal = std.crypto.sha256(forged.view_of()[..end])
+            for i in 0..SEAL_BYTES { forged[end + i] = seal[i] }
+            let caught: Option<Saved> = try verify_online("", forged, read_head(forged)?, scene)
+            assert caught.is_none()
+        }
+    }
+}
+
+test "a leaderboard's scenario plays under its own ID" {
+    let look = Look.defaults()
+    for name in ["Orbit", "Pinpoint Switch", "Long Sweep"] {
+        let setup = Setup { speed: 90.5, size: 120.0, distance: 110.0, shape: "pill" }
+        let mine = make_rules(fixture(name)?, setup, 7, look)?
+        let sent = std.json.decode<Scene>(std.json.encode(mine.scene())) ?? { fail damaged() }
+        let theirs = sent.rules(7, look)?
+        assert theirs.variant == mine.variant && theirs.scene().id() == mine.scene().id()
+        assert summarise(simulate(theirs, []).score) == summarise(simulate(mine, []).score)
+    }
+}
+
+test "a scrolled leaderboard keeps server ranks and watch the right run" {
+    let id = "72f0a65b878bfc41d309"
+    let raw = std.bytes.of_str(r#"{"id":"72f0a65b878bfc41d309","name":"Snapglide","unit":"points","entries":[{"rank":1,"player":"Matt","score":949.099,"run":"8d821bafccc2893fdb4efc46e38faf7c","player_id":1}]}"#)
+    let b = read_board(raw, id)?
+    assert (try read_board(raw, "c2b120a40a6114af4d52")).is_err()
+    assert b.entries[0].score == 949.099
+    for _ in 0..10u64 { b.entries.push(b.entries[0].clone()) }
+    let r = Rankings { open: true, id: id, board: .Some(b) }
+    assert scroll(mut r.scroll, 1.0, r.count(), BOARD_ROWS) && !scroll(mut r.scroll, 5.0, r.count(), BOARD_ROWS)
+    let buttons: Vec<Button> = []
+    r.buttons(mut buttons)
+    assert r.first() == 1
+    assert hit(buttons, Place { x: 0.0, y: 0.0, s: 1.0 }, 350.0, 79.0) is .WatchOnline { n: 1 }
+    assert scroll(mut r.scroll, -1.0, r.count(), BOARD_ROWS) && r.first() == 0
+}
+
+test "leaderboard submission distinguishes a rank from an unchanged best" {
+    assert submission(r#"{"accepted":true,"rank":7}"#)?.contains("#7")
+    assert submission(r#"{"accepted":false,"best":949.099}"#)?.contains("949.099")
+    assert (try submission("{}")).is_err()
+}
+
+test "leaderboard controls work without local scores and logging in says what will be public" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let list: Vec<Entry> = [entry("A", 0)]
+            g.typed.push(tap(640.0, 124.0))
+            g.typed.push(tap(550.0, 644.0))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Discord, .. }
+            assert g.shelf.board.open && g.shelf.board.pending
+            keys(mut g, [RETURN, ESCAPE])
+            assert !g.prompt_online("Log in?", PUBLIC_NOTICE, "Log in")?
+            // Cancelling the notice opens no browser and leaves the player logged out.
+            keys(mut g, [ESCAPE])
+            g.sign_in(Online { home: "/nowhere", server: "http://127.0.0.1:9" }, "Log in?")?
+            assert !g.shelf.board.logged_in && PUBLIC_NOTICE.contains("public") && PUBLIC_NOTICE.contains("automatically")
+            assert g.typed.is_empty()
+            assert !result_buttons(false).any({ b => b.act is .Submit })
+            assert result_buttons(true).any({ b => b.act is .Submit })
+        }
+    } }
+}
+
+test "leaderboard errors stay in the browser and refresh keeps existing scores" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let env = quiet()
+        provide { std.sys.Env.Fixed(env) } {
+            let g = Game.open(plain_look())?
+            let list: Vec<Entry> = [entry("A", 0)]
+            list[0].refresh(g.look)
+            let q = BoardQueue.new()
+            defer { BoardQueue.release(move q) }
+            g.shelf.board.open = true
+            g.shelf.board.fetch(q, "earlier", false)
+            g.shelf.board.fetch(q, list[0].variant, false)
+            let _ = q.replies.try_send(BoardReply { ticket: 1, error: "stale" })
+            assert !g.shelf.board.receive(q) && g.shelf.board.pending
+            let _ = q.replies.try_send(BoardReply { ticket: 2, error: "offline" })
+            assert g.shelf.board.receive(q) && !g.shelf.board.pending
+            keys(mut g, [RETURN])
+            assert g.browse_with(mut list, 0, "", q)? is .Play
+            assert g.canvas.eye.is_some() && g.shelf.board.open && g.shelf.board.unavailable
+            assert g.shelf.board.loading == .None && !g.shelf.board.notice.is_empty()
+            g.shelf.board.board = .Some(Board { id: list[0].variant.clone(), unit: "points", entries: [] })
+            g.shelf.board.fetch(q, list[0].variant, true)
+            assert g.shelf.board.open && g.shelf.board.board.is_some()
+            g.typed.push(tap(520.0, 124.0))
+            keys(mut g, [RETURN])
+            assert g.browse(mut list, 0, "")? is .Play && !g.shelf.board.open
+        }
+    } }
+}
+
+test "going back to a leaderboard asks the server again only after a refresh or a new best" {
+    provide { std.sys.Host } {
+        let q = BoardQueue.new()
+        defer { BoardQueue.release(move q) }
+        let r = Rankings {}
+        for id in ["a", "b"] {
+            r.fetch(q, id, false)
+            assert r.pending && q.requests.try_recv().is_ok()
+            let _ = q.replies.try_send(BoardReply { ticket: r.ticket, ids: ["a", "b"], board: .Some(Board { id: id.clone(), unit: "points", entries: [] }) })
+            assert r.receive(q)
+        }
+        r.fetch(q, "a", false)
+        assert !r.pending && q.requests.try_recv().is_err() && (if r.board is .Some(b) { b.id == "a" } else { false })
+        // A refresh only asks for the list of boards if this one wasn't on it.
+        r.fetch(q, "a", true)
+        assert r.pending && (if q.requests.try_recv() is .Ok(sent) { sent.published.is_some() } else { false })
+        r.fetch(q, "private", false)
+        assert !r.pending && r.board.is_none() && q.requests.try_recv().is_err()
+        r.fetch(q, "private", true)
+        assert r.pending && (if q.requests.try_recv() is .Ok(sent) { sent.published.is_none() } else { false })
+        let _ = q.posts.try_send(PostReply { run: "x", board: "b", accepted: true, post: Post { state: .Done } })
+        assert r.collect(q)
+        r.fetch(q, "b", false)
+        assert r.pending && q.requests.try_recv().is_ok()
+    }
+}
+
+test "leaderboard watch keeps the browser visible while checking a replay" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let list: Vec<Entry> = [entry("A", 0)]
+            list[0].refresh(g.look)
+            let id = list[0].variant.clone()
+            // An invalid run ID fails before curl, after the loading frame is painted.
+            let row = Standing { rank: 1, player: "Player", score: 7.0, run: "invalid" }
+            g.shelf.board = Rankings { open: true, id: id.clone(), board: .Some(Board { id: id, unit: "points", entries: [row] }) }
+            g.online_action(list, 0, .WatchOnline { n: 0 })?
+            assert g.canvas.eye.is_some() && g.shelf.board.open && g.shelf.board.board.is_some()
+            assert g.shelf.board.loading == .None && !g.shelf.board.notice.is_empty()
+        }
+    } }
+}
+
+test "results switch between local runs and leaderboard without losing the selected run" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let runs = Runs { folder: "tests/runs" }
+            let saved = runs.load("20261227T170157814254Z-d446aa")?
+            let run = saved.replay(0, 0)?
+            let r = results(runs, saved.meta.row(), run, entry("A", 0))
+            r.history = [Past { id: r.id.clone(), score: run.score.value() }]
+            r.preview = .Some(RunPreview { index: 0, run: run })
+            let chart = Chart {}
+            assert r.entry.variant == saved.rules.variant
+            g.typed.push(tap(1150.0, 126.0))
+            g.typed.push(tap(980.0, 126.0))
+            keys(mut g, [ESCAPE])
+            assert g.results(r, mut chart)? is .Library && !chart.online && g.shelf.board.pending
+            g.typed.push(tap(1150.0, 126.0))
+            let row = Standing { rank: 1, player: "Player", score: 7.0, run: "invalid" }
+            g.shelf.board.board = .Some(Board { id: r.entry.variant.clone(), unit: "points", entries: [row] })
+            g.typed.push(tap(1194.0, 192.0))
+            assert g.results(r, mut chart)? is .Online { act: .WatchOnline { n: 0 } }
+            g.typed.push(tap(980.0, 126.0))
+            g.typed.push(tap(1224.0, 217.0))
+            assert g.results(r, mut chart)? is .Watch { previous: .Some(0), ms: 0 }
+            assert !chart.online && r.previous() == .Some(0)
+        }
+    } }
+}

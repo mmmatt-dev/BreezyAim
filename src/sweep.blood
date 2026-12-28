@@ -1,0 +1,902 @@
+/// The whole of a run at once, for checking a replay on a server. Gives the score that `Run.advance` does, to the bit.
+///
+/// `Run.advance` takes one millisecond after another, because the game needs each as it comes. With the whole run at hand
+/// it is quicker to do the same sum for a few hundred at a time: first where the target goes, then the aim, then how far
+/// apart they are. That needs a target whose path doesn't depend on the player. `Config.sweeps` says which those are.
+namespace aim
+
+/// How many ticks to work out together, and how many inputs. Small enough to stay in the nearest cache.
+const LAP: u64 = 256
+const HELD: u64 = 1024
+
+/// How far an error from `spread` can be from what `angular_error` says: a share of itself, and a little more.
+const SLACK: f64 = 0.0000000001
+const SPECK: f64 = 0.00000000000001
+const YES: u64 = 0xffffffffffffffff
+
+/// Where the target is after each step of its own. At other speeds than the usual there are more or fewer of those than ticks.
+struct Course {
+    yaw: [f64; 512] = [0.0; 512], away: [f64; 512] = [0.0; 512], rise: [f64; 512] = [0.0; 512]
+    pitch: [f64; 512] = [0.0; 512], radius: [f64; 512] = [0.0; 512]
+    /// The straight line to it, and how steeply it goes up.
+    far: [f64; 512] = [0.0; 512], slope: [f64; 512] = [0.0; 512]
+}
+
+/// The aim before each of the next few inputs, and when that input comes. There is one more aim than there are inputs, but
+/// 2048 makes it quick to stay within.
+struct Grip {
+    until: [u64; 2048] = [0; 2048], yaw: [f64; 2048] = [0.0; 2048], pitch: [f64; 2048] = [0.0; 2048], firing: [u64; 2048] = [0; 2048]
+}
+
+/// Stretches of time in which neither the aim nor the target moves. Some end with an input, the others with a tick.
+struct Cuts {
+    /// How long.
+    ns: [u32; 1024] = [0; 1024]
+    /// The target's place.
+    aside: [f64; 1024] = [0.0; 1024], other: [f64; 1024] = [0.0; 1024], radius: [f64; 1024] = [0.0; 1024]
+    /// Squares of the angles between, and of the sum of both pitches.
+    across: [f64; 1024] = [0.0; 1024], along: [f64; 1024] = [0.0; 1024], sum: [f64; 1024] = [0.0; 1024]
+    error: [f64; 1024] = [0.0; 1024], on: [u64; 1024] = [0; 1024]
+}
+
+/// Whether `sweep` can do this scenario: one target that never dies and doesn't mind the player.
+fn Config.sweeps(c: Config) -> bool {
+    if c.reacts() { return false }
+    let a = c.arms
+    a.count == 0 || (a.count == 1 && !a.timed && a.health == 0.0 && a.fires == BEAM && a.ammo == 0.0 && !a.walking())
+}
+
+/// `wrap` for an angle that is hardly ever past the seam.
+@inline(always) fn turned(a: f64) -> f64 { if a.abs() < 3.14 { a } else { wrap(a) } }
+
+/// `x` within `most` of 0.
+@inline(always) fn limited(x: f64, most: f64) -> f64 { if x > most { most } else if x < -most { -most } else { x } }
+
+@inline(always) fn Course.put(mut s: Course, i: u64, yaw: f64, away: f64, rise: f64) {
+    s.yaw[i] = yaw
+    s.away[i] = away
+    s.rise[i] = rise
+}
+
+/// The next `count` steps of a target, after the place it is in now, which goes first.
+fn Course.plot(mut s: Course, mut b: Bot, c: Config, count: u64, mut q: Queue) {
+    s.put(0, b.yaw, b.distance, b.height + c.height + b.offset)
+    let n = std.num.min(count, 511)
+    if c.tracks == 0 { s.orbit(mut b, c, n, mut q); return }
+    let apart = true
+    for i in 0..c.tracks { if c.lanes[i].way > DEPTH { apart = false } }
+    if apart { s.slide(mut b, c, n); return }
+    for i in 0..n {
+        glide(mut b, c)
+        s.put(i + 1, b.yaw, b.distance, b.height + c.height + b.offset)
+    }
+}
+
+/// `step` without a pattern. Nothing is drawn between two turns or jumps, so those stretches are a plain loop.
+@inline(never) @overflow(wrap)
+fn Course.orbit(mut s: Course, mut b: Bot, c: Config, count: u64, mut q: Queue) {
+    let axis = c.speed * 0.7071067811865476
+    let delta = c.accel * 0.001
+    let fall = c.gravity * 0.001
+    let milli = kept(0.001)
+    let spare = q.count - q.at >= count
+    let digest = q.digest
+    let words = q.at
+    let i: u64 = 0
+    while i < count {
+        if b.tick == b.turn {
+            b.lr = -b.lr
+            b.turn += delay(mut b.rng, c.lr_min, c.lr_max)
+        }
+        if b.tick == b.reverse {
+            b.fb = -b.fb
+            b.reverse += delay(mut b.rng, c.fb_min, c.fb_max)
+        }
+        if b.tick >= b.jump_at {
+            if b.height == 0.0 && b.rng.unit() < c.chance { b.vertical = c.jump }
+            b.jump_at += std.num.max(1u64, (c.interval * 1000.0).to_u64())
+        }
+        // Times that have passed wrap to a very long way off.
+        let calm = std.num.min(count - i, std.num.min(b.turn - b.tick, b.reverse - b.tick))
+        calm = if b.jump_at > b.tick { std.num.min(calm, b.jump_at - b.tick) } else { 1 }
+        if c.switch_ms != 0 { calm = std.num.min(calm, c.switch_ms - b.tick % c.switch_ms) }
+        let side = b.side
+        let radial = b.radial
+        let away = b.distance
+        let yaw = b.yaw
+        let vertical = b.vertical
+        let height = b.height
+        let fb = b.fb
+        let across = b.lr * axis
+        let along = fb * axis
+        for k in i + 1..std.num.min(i + calm + 1, 512) {
+            if spare { digest = fingerprint(digest, q.words[(words + k - 1) % 1024]) }
+            side += limited(across - side, delta)
+            radial += limited(along - radial, delta)
+            away += radial * milli
+            if away <= c.near || away >= c.far {
+                if away < c.near { away = c.near } else if away > c.far { away = c.far }
+                fb = if away <= c.near { 1.0 } else { -1.0 }
+                along = fb * axis
+                radial = 0.0
+            }
+            yaw = turned(yaw + side * milli / away)
+            vertical -= fall
+            height += vertical * milli
+            if !(height > 0.0) { height = 0.0; vertical = 0.0 }
+            s.put(k, yaw, away, height + c.height + b.offset)
+        }
+        b.side = side
+        b.radial = radial
+        b.distance = away
+        b.yaw = yaw
+        b.vertical = vertical
+        b.height = height
+        b.fb = fb
+        b.tick += calm
+        i += calm
+        if c.switch_ms != 0 && b.tick % c.switch_ms == 0 {
+            let sign = if b.yaw >= 0.0 { -1.0 } else { 1.0 }
+            b.yaw = sign * b.rng.range_f64(9.0, 28.0) * RAD
+            b.offset = b.rng.range_f64(-175.0, 175.0)
+            s.put(i, b.yaw, b.distance, b.height + c.height + b.offset)
+        }
+    }
+    if spare { q.digest = digest; q.at = words + count }
+}
+
+/// `glide` for tracks that each go along one line. Only sideways needs to know of another, for how far away the target is,
+/// so each can go all the way by itself.
+@inline(never)
+fn Course.slide(mut s: Course, mut b: Bot, c: Config, count: u64) {
+    let start = b.tick
+    let away = b.distance
+    let height = b.height
+    let sideways = MOST_TRACKS
+    let depth = MOST_TRACKS
+    for i in 0..count + 1 { s.away[i] = away; s.rise[i] = height }
+    for i in 0..c.tracks {
+        if c.lanes[i].way == SIDEWAYS { sideways = i }
+        else {
+            if c.lanes[i].way == DEPTH { depth = i }
+            s.slide_one(mut b, c, i, start, count)
+        }
+    }
+    for i in 1..count + 1 { s.yaw[i] = b.yaw }
+    if sideways < MOST_TRACKS {
+        // It sees the step that depth has just made only if that comes first.
+        s.slide_sideways(mut b, c, sideways, start, count, if depth < sideways { 1 } else { 0 })
+    }
+    b.distance = s.away[count]
+    b.tick = start + count
+    for i in 0..count + 1 { s.rise[i] = s.rise[i] + c.height + b.offset }
+}
+
+/// Up and down, or nearer and further.
+@overflow(wrap)
+fn Course.slide_one(mut s: Course, mut b: Bot, c: Config, track: u64, start: u64, count: u64) {
+    let lane = c.lanes[track]
+    let up = lane.way == VERTICAL
+    let middle = if up { 0.0 } else { (c.near + c.far) * 0.5 }
+    let limit = if up { lane.limit } else { (c.far - c.near) * 0.5 }
+    let milli = kept(0.001)
+    let i: u64 = 0
+    while i < count {
+        b.tick = start + i
+        if b.tick >= b.drifts[track].until { begin(mut b, c, track, .None) }
+        let d = b.drifts[track]
+        let accel = lane.steps[d.at].accel
+        let change = accel * 0.001
+        let twice = 2.0 * accel
+        let at = if up { b.height } else { b.distance }
+        let v = d.vx
+        let heading = d.heading
+        let calm = if d.until > b.tick { std.num.min(count - i, d.until - b.tick) } else { 1 }
+        for k in i + 1..std.num.min(i + calm + 1, 512) {
+            let place = at - middle
+            if limit > 0.0 && place * v > 0.0 && limit - place.abs() <= v * v / twice && place * heading > 0.0 { heading = -heading }
+            v += limited(heading * d.speed - v, change)
+            at += v * milli
+            if up {
+                if limit > 0.0 && at.abs() > limit { at = limited(at, limit); if at * v > 0.0 { v = 0.0 } }
+                s.rise[k] = at
+            } else {
+                if at < c.near { at = c.near } else if at > c.far { at = c.far }
+                s.away[k] = at
+            }
+        }
+        if up { b.height = at } else { b.distance = at }
+        b.drifts[track].vx = v
+        b.drifts[track].heading = heading
+        i += calm
+    }
+}
+
+@overflow(wrap)
+fn Course.slide_sideways(mut s: Course, mut b: Bot, c: Config, track: u64, start: u64, count: u64, late: u64) {
+    let lane = c.lanes[track]
+    let middle = (c.near + c.far) * 0.5
+    let limit = lane.limit
+    let most = limit / middle
+    let milli = kept(0.001)
+    let i: u64 = 0
+    while i < count {
+        b.tick = start + i
+        b.distance = s.away[i + late]
+        if b.tick >= b.drifts[track].until { begin(mut b, c, track, .None) }
+        let d = b.drifts[track]
+        let accel = lane.steps[d.at].accel
+        let change = accel * 0.001
+        let twice = 2.0 * accel
+        let yaw = b.yaw
+        let v = d.vx
+        let heading = d.heading
+        let calm = if d.until > b.tick { std.num.min(count - i, d.until - b.tick) } else { 1 }
+        for k in i + 1..std.num.min(i + calm + 1, 512) {
+            let place = yaw * middle
+            if limit > 0.0 && place * v > 0.0 && limit - place.abs() <= v * v / twice && place * heading > 0.0 { heading = -heading }
+            v += limited(heading * d.speed - v, change)
+            yaw = turned(yaw + v * milli / s.away[k - 1 + late])
+            if limit > 0.0 && yaw.abs() > most { yaw = limited(yaw, most); if yaw * v > 0.0 { v = 0.0 } }
+            s.yaw[k] = yaw
+        }
+        b.yaw = yaw
+        b.drifts[track].vx = v
+        b.drifts[track].heading = heading
+        i += calm
+    }
+}
+
+/// A number that a loop needs. V8 makes a constant from scratch each time round a loop, but keeps a variable in a register.
+/// `black_box` stops the compiler from seeing that this one never changes.
+@inline(always) fn kept(x: f64) -> f64 { x.black_box() }
+@inline(always) fn both(x: f64) -> simd<f64, 2> { std.simd.f64x2.splat(x.black_box()) }
+
+/// A condition as a number. `|` of these has no branches, which `||` can have.
+@inline(always) fn bit(x: bool) -> u64 { if x { 1 } else { 0 } }
+
+/// `x` without its last 27 bits, so that its square is exact. By way of memory, as that is how to see lanes as bits, but
+/// the compiler leaves only the `&`.
+@inline(always) fn upper2(x: simd<f64, 2>, mask: simd<u8, 16>) -> simd<f64, 2> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.f64x2.store(x, mut bytes, 0)
+    std.simd.u8x16.store(std.simd.u8x16.load(bytes, 0) & mask, mut bytes, 0)
+    std.simd.f64x2.load(bytes, 0)
+}
+
+@inline(always) fn upper_mask() -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.f64x2.store(both(std.f64.from_bits(0xfffffffff8000000)), mut bytes, 0)
+    std.simd.u8x16.load(bytes, 0)
+}
+
+/// Numbers waiting to be mixed into the digest. Each has to wait for the one before, and most of that is waiting for a
+/// multiplication, so the loops that are busy with something else take one along each time round.
+struct Queue { words: [u64; 1024] = [0; 1024], count: u64 = 0, at: u64 = 0, digest: u64 = 0 }
+
+/// Mix in whatever is left.
+@inline(never) @overflow(wrap)
+fn Queue.drain(mut q: Queue) {
+    let digest = q.digest
+    for i in std.num.min(q.at, 1024)..std.num.min(q.count, 1024) { digest = fingerprint(digest, q.words[i]) }
+    q.digest = digest
+    q.at = 0
+    q.count = 0
+}
+
+/// Pitch and radius of a target, as in `target`. These are the steps `std.f64.hypot`, `atan` and `asin` take for a target
+/// that is much further away than it is high, two at a time.
+/// Several short loops, because a processor can only look a few hundred steps ahead for something to do meanwhile.
+fn Course.look(mut s: Course, size: f64, count: u64, mut q: Queue) {
+    let n = std.num.min((count + 1) / 2, 256)
+    // Whatever is past the end has to be ordinary too.
+    s.away[std.num.min(count, 511)] = s.away[0]
+    s.rise[std.num.min(count, 511)] = s.rise[0]
+    s.look_far(n, mut q)
+    let odd = s.look_up(n, mut q) | s.look_out(size, n, mut q)
+    if odd != 0 { s.look_again(size, count) }
+}
+
+@inline(never) @overflow(wrap)
+fn Course.look_far(mut s: Course, pairs: u64, mut q: Queue) {
+    // As many words as there are, and the last pairs take them.
+    let n = std.num.min(pairs, 256)
+    let spare = std.num.min(n, q.count - q.at)
+    let digest = q.digest
+    let from = q.at - (n - spare)
+    let mask = upper_mask()
+    let i: u64 = 0
+    while i < n {
+        if i >= n - spare { digest = fingerprint(digest, q.words[(from + i) % 1024]) }
+        let a = std.simd.f64x2.load_slice(s.away, 2 * i)
+        let b = std.simd.f64x2.load_slice(s.rise, 2 * i)
+        let ah = upper2(a, mask)
+        let bh = upper2(b, mask)
+        let p1 = ah * ah
+        let p2 = bh * bh
+        let high = p1 + p2
+        let low = (p2 - (high - p1)) + ((a - ah) * (a + ah) + (b - bh) * (b + bh))
+        let root = (high + low).sqrt()
+        let rh = upper2(root, mask)
+        let rest = ((high - rh * rh) + low) - (root - rh) * (root + rh)
+        (root + rest / (root + root)).store_slice(mut s.far, 2 * i)
+        i += 1
+    }
+    q.digest = digest
+    q.at += spare
+}
+
+@inline(never) @overflow(wrap)
+fn Course.look_up(mut s: Course, pairs: u64, mut q: Queue) -> u64 {
+    // As many words as there are, and the last pairs take them.
+    let n = std.num.min(pairs, 256)
+    let spare = std.num.min(n, q.count - q.at)
+    let digest = q.digest
+    let from = q.at - (n - spare)
+    let a1 = both(3.333333333333293e-1)
+    let a2 = both(1.4285714272503466e-1)
+    let a3 = both(9.090887133436507e-2)
+    let a4 = both(6.661073137387531e-2)
+    let a5 = both(4.9768779946159324e-2)
+    let a6 = both(1.6285820115365782e-2)
+    let b1 = both(-1.9999999999876483e-1)
+    let b2 = both(-1.1111110405462356e-1)
+    let b3 = both(-7.69187620504483e-2)
+    let b4 = both(-5.8335701337905735e-2)
+    let b5 = both(-3.6531572744216916e-2)
+    let i: u64 = 0
+    while i < n {
+        if i >= n - spare { digest = fingerprint(digest, q.words[(from + i) % 1024]) }
+        let z = std.simd.f64x2.load_slice(s.rise, 2 * i) / std.simd.f64x2.load_slice(s.away, 2 * i)
+        let w = z * z
+        let w2 = w * w
+        let s1 = w * (a1 + w2 * (a2 + w2 * (a3 + w2 * (a4 + w2 * (a5 + w2 * a6)))))
+        let s2 = w2 * (b1 + w2 * (b2 + w2 * (b3 + w2 * (b4 + w2 * b5))))
+        (z - z * (s1 + s2)).store_slice(mut s.pitch, 2 * i)
+        z.store_slice(mut s.slope, 2 * i)
+        i += 1
+    }
+    q.digest = digest
+    q.at += spare
+    let steep = kept(0.4375)
+    let flat = kept(0.000001)
+    let odd: u64 = 0
+    for i in 0..2 * std.num.min(pairs, 256) {
+        let z = s.slope[i]
+        odd |= bit(!(z.abs() < steep)) | bit(!(s.away[i] > flat)) | (bit(!(z.abs() > flat)) & bit(z.to_bits() != 0))
+    }
+    odd
+}
+
+@inline(never) @overflow(wrap)
+fn Course.look_out(mut s: Course, size: f64, pairs: u64, mut q: Queue) -> u64 {
+    // As many words as there are, and the last pairs take them.
+    let n = std.num.min(pairs, 256)
+    let spare = std.num.min(n, q.count - q.at)
+    let digest = q.digest
+    let from = q.at - (n - spare)
+    let r = both(size)
+    let p1 = both(1.6666666666666666e-1)
+    let p2 = both(-3.255658186224009e-1)
+    let p3 = both(2.0121253213486293e-1)
+    let p4 = both(-4.005553450067941e-2)
+    let p5 = both(7.915349942898145e-4)
+    let p6 = both(3.479331075960212e-5)
+    let q1 = both(-2.4033949117344142)
+    let q2 = both(2.0209457602335057)
+    let q3 = both(-6.882839716054533e-1)
+    let q4 = both(7.703815055590194e-2)
+    let one = both(1.0)
+    let i: u64 = 0
+    while i < n {
+        if i >= n - spare { digest = fingerprint(digest, q.words[(from + i) % 1024]) }
+        let x = r / std.simd.f64x2.load_slice(s.far, 2 * i)
+        let t = x * x
+        let p = t * (p1 + t * (p2 + t * (p3 + t * (p4 + t * (p5 + t * p6)))))
+        let d = one + t * (q1 + t * (q2 + t * (q3 + t * q4)))
+        (x + x * (p / d)).store_slice(mut s.radius, 2 * i)
+        i += 1
+    }
+    q.digest = digest
+    q.at += spare
+    // The arcsine is a little more than the sine, so these are bounds for that as well.
+    let least = kept(0.000001)
+    let most = kept(0.5)
+    let odd: u64 = 0
+    for i in 0..2 * std.num.min(pairs, 256) { odd |= bit(!(s.radius[i] < most)) | bit(!(s.radius[i] > least)) }
+    odd
+}
+
+/// The rest of them, one at a time.
+@inline(never) fn Course.look_again(mut s: Course, size: f64, count: u64) {
+    for i in 0..std.num.min(count, 512) {
+        let a = s.away[i]
+        let b = s.rise[i]
+        let far = std.f64.hypot(a, b)
+        s.pitch[i] = simulation_angle(b, a)
+        s.radius[i] = std.f64.asin(std.num.min(1.0, size / far))
+    }
+}
+
+/// The angle between aim and target over each stretch, near enough that `SLACK` and `SPECK` cover the difference.
+/// `on` says whether the crosshair is on the target, and that is never a guess.
+/// Most aim is near the target, which takes fewer terms.
+fn Cuts.spread(mut s: Cuts, count: u64, c: Config, yaw: [f64], pitch: [f64]) {
+    let n = std.num.min(count, HELD)
+    if n == 0 { return }
+    // One more to make pairs. It has to be ordinary.
+    let pairs = (n + 1) / 2
+    if n % 2 == 1 {
+        s.radius[n % HELD] = s.radius[n - 1]
+        s.aside[n % HELD] = s.aside[n - 1]
+        s.other[n % HELD] = s.other[n - 1]
+    }
+    let most = s.apart(pairs, yaw, pitch)
+    let near = most.0 < 0.16 && most.1 < 1.0
+    if near { s.height_near(pairs) } else { s.height_far(pairs) }
+    let odd = s.touch(pairs)
+    if odd != 0 || !(most.0 < 1.96) || !(most.1 < 1.96) || c.shape != 0 { s.spread_again(n, c, yaw, pitch) }
+}
+
+/// Differences between aim and target. Returns the greatest squares, first of how far apart they are.
+@inline(never) fn Cuts.apart(mut s: Cuts, pairs: u64, yaw: [f64], pitch: [f64]) -> (f64, f64) {
+    let far = std.simd.f64x2.splat(0.0)
+    let high = std.simd.f64x2.splat(0.0)
+    let whole = both(6.283185307179586)
+    let n = std.num.min(std.num.min(pairs, HELD / 2), std.num.min(yaw.len(), pitch.len()) / 2)
+    for i in 0..n {
+        // The angle the shorter way round.
+        let u = (std.simd.f64x2.load_slice(yaw, 2 * i) - std.simd.f64x2.load_slice(s.aside, 2 * i)).abs()
+        let round = whole - u
+        u = std.simd.f64x2.select(round < u, round, u)
+        let up = std.simd.f64x2.load_slice(pitch, 2 * i)
+        let other = std.simd.f64x2.load_slice(s.other, 2 * i)
+        let v = up - other
+        let w = up + other
+        u = u * u
+        v = v * v
+        w = w * w
+        u.store_slice(mut s.across, 2 * i)
+        v.store_slice(mut s.along, 2 * i)
+        w.store_slice(mut s.sum, 2 * i)
+        let apart = u + v
+        far = std.simd.f64x2.select(far < apart, apart, far)
+        high = std.simd.f64x2.select(high < w, w, high)
+    }
+    (far.reduce_max(), high.reduce_max())
+}
+
+/// The haversine formula, as in `error_between`, up to the arcsine. The product of both cosines is 1 less the square of
+/// the sine of half the difference, less that of half the sum.
+/// The square of the sine of half an angle is a polynomial in the square of the angle, and so is the arcsine but for a root.
+/// These are fitted to angles between of at most 0.4, and a sum of at most 1. They are good to 1 part in 10^11.
+@inline(never) fn Cuts.height_near(mut s: Cuts, pairs: u64) {
+    let k0 = both(0.24999999999929623)
+    let k1 = both(0.020833333192576155)
+    let k2 = both(0.0006944400448823161)
+    let k3 = both(0.000012356775349926229)
+    let l0 = both(0.24999999999798908)
+    let l1 = both(0.020833333232775756)
+    let l2 = both(0.0006944436395181731)
+    let l3 = both(0.00001239853697273272)
+    let l4 = both(0.00000013520017127666235)
+    let one = both(1.0)
+    let n = std.num.min(pairs, HELD / 2)
+    for i in 0..n {
+        let w = std.simd.f64x2.load_slice(s.sum, 2 * i)
+        let v = std.simd.f64x2.load_slice(s.along, 2 * i)
+        let u = std.simd.f64x2.load_slice(s.across, 2 * i)
+        let ww = w * w
+        let vv = v * v
+        let uu = u * u
+        let lean = w * l0 - ww * ((l1 - w * l2) + ww * (l3 - w * l4))
+        let up = v * k0 - vv * ((k1 - v * k2) + vv * k3)
+        let side = u * k0 - uu * ((k1 - u * k2) + uu * k3)
+        (up + ((one - lean) - up) * side).store_slice(mut s.error, 2 * i)
+    }
+    let a0 = both(2.000000000009681)
+    let a1 = both(0.3333333212396531)
+    let a2 = both(0.15000241083441002)
+    let a3 = both(0.08911817252753822)
+    let a4 = both(0.06547409052183704)
+    for i in 0..n {
+        let h = std.simd.f64x2.load_slice(s.error, 2 * i)
+        let hh = h * h
+        (h.sqrt() * ((a0 + h * a1) + hh * ((a2 + h * a3) + hh * a4))).store_slice(mut s.error, 2 * i)
+    }
+}
+
+/// 7 terms, up to 1.4.
+@inline(always) fn half_sine(u: simd<f64, 2>, k: [simd<f64, 2>; 7]) -> simd<f64, 2> {
+    u * (k[0] - u * (k[1] - u * (k[2] - u * (k[3] - u * (k[4] - u * (k[5] - u * k[6]))))))
+}
+
+@inline(never) fn Cuts.height_far(mut s: Cuts, pairs: u64) {
+    let k = [both(0.25), both(0.020833333333333332), both(0.0006944444444444445), both(0.0000124007936507936508), both(0.00000013778659611992945), both(0.0000000010438378493934050), both(0.0000000000057353728)]
+    let one = both(1.0)
+    let n = std.num.min(pairs, HELD / 2)
+    for i in 0..n {
+        let w = std.simd.f64x2.load_slice(s.sum, 2 * i)
+        (one - half_sine(w, k)).store_slice(mut s.error, 2 * i)
+    }
+    for i in 0..n {
+        let up = half_sine(std.simd.f64x2.load_slice(s.along, 2 * i), k)
+        let side = half_sine(std.simd.f64x2.load_slice(s.across, 2 * i), k)
+        (up + (std.simd.f64x2.load_slice(s.error, 2 * i) - up) * side).store_slice(mut s.error, 2 * i)
+    }
+    let p1 = both(1.6666666666666666e-1)
+    let p2 = both(-3.255658186224009e-1)
+    let p3 = both(2.0121253213486293e-1)
+    let p4 = both(-4.005553450067941e-2)
+    let p5 = both(7.915349942898145e-4)
+    let p6 = both(3.479331075960212e-5)
+    let q1 = both(-2.4033949117344142)
+    let q2 = both(2.0209457602335057)
+    let q3 = both(-6.882839716054533e-1)
+    let q4 = both(7.703815055590194e-2)
+    for i in 0..n {
+        let h = std.simd.f64x2.load_slice(s.error, 2 * i)
+        let root = h.sqrt()
+        let p = h * (p1 + h * (p2 + h * (p3 + h * (p4 + h * (p5 + h * p6)))))
+        let d = one + h * (q1 + h * (q2 + h * (q3 + h * q4)))
+        let error = root + root * (p / d)
+        // Past 60 degrees the series doesn't hold. `touch` sees that.
+        (error + error).store_slice(mut s.error, 2 * i)
+    }
+}
+
+/// Which are on target. Returns whether any was too close to call.
+@inline(never) fn Cuts.touch(mut s: Cuts, pairs: u64) -> u64 {
+    let odd: u64 = 0
+    let slack = kept(SLACK)
+    let speck = kept(SPECK)
+    let most = kept(1.04)
+    for i in 0..2 * std.num.min(pairs, HELD / 2) {
+        let error = s.error[i]
+        let r = s.radius[i]
+        s.on[i] = if error <= r { YES } else { 0 }
+        odd |= bit(!((error - r).abs() > r * slack + speck)) | bit(!(error < most))
+    }
+    odd
+}
+
+/// The ones that were too close to call or far apart, and shapes that aren't round.
+@inline(never) fn Cuts.spread_again(mut s: Cuts, count: u64, c: Config, yaw: [f64], pitch: [f64]) {
+    for i in 0..std.num.min(count, HELD) {
+        let far = !(s.across[i] <= 1.96) || !(s.along[i] <= 1.96) || !(s.sum[i] <= 1.96) || !(s.error[i] <= 1.04)
+        let slack = s.radius[i] * SLACK + SPECK
+        // No shape reaches less far than its radius.
+        if !far && (s.error[i] < s.radius[i] - slack || (c.shape == 0 && s.error[i] > s.radius[i] + slack)) { continue }
+        let a = Aim { yaw: yaw[i], pitch: pitch[i], firing: false, locked: false }
+        let target = Target { yaw: s.aside[i], pitch: s.other[i], radius: s.radius[i], shape: c.shape }
+        s.error[i] = angular_error(a, target)
+        let on = if c.arms.count > 0 { covers(a, target) } else { s.error[i] <= edge(a, target) }
+        s.on[i] = if on { YES } else { 0 }
+    }
+}
+
+/// The time on target and off it, and the error of `count` stretches.
+@inline(never) @overflow(wrap)
+fn Cuts.tally(mut s: Cuts, count: u64, mut score: Score) {
+    let n = std.num.min(count, HELD)
+    let tracked: u64 = 0
+    for i in 0..n { tracked += s.ns[i].to_u64() & s.on[i] }
+    score.tracked += tracked
+    // Four sums side by side, as each addition has to wait for the one before.
+    let a = std.simd.f64x2.splat(0.0)
+    let b = std.simd.f64x2.splat(0.0)
+    let i: u64 = 0
+    while i + 4 <= n {
+        a += std.simd.f64x2.from_array([s.ns[i].to_i32().to_f64(), s.ns[i + 1].to_i32().to_f64()]) * std.simd.f64x2.load_slice(s.error, i)
+        b += std.simd.f64x2.from_array([s.ns[i + 2].to_i32().to_f64(), s.ns[i + 3].to_i32().to_f64()]) * std.simd.f64x2.load_slice(s.error, i + 2)
+        i += 4
+    }
+    let error = (a + b).reduce_add()
+    while i < n {
+        error += s.ns[i].to_f64() * s.error[i]
+        i += 1
+    }
+    score.error_sum += error
+}
+
+struct Sweep {
+    aim: Aim = Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }, sensitivity: f64 = 0.0, score: Score
+    /// The inputs in `grip` that are still to come, and how many have been read from the file.
+    from: u64 = 0, to: u64 = 0, next: u64 = 0, last: u64 = 0
+    course: Course = Course {}, grip: Grip = Grip {}, inputs: Cuts = Cuts {}, ticks: Cuts = Cuts {}
+    /// For each tick, how many of the lap's inputs come before its end, when the last one was, and the target's place.
+    after: [u32; 256] = [0; 256], since: [u32; 256] = [0; 256], place: [u32; 256] = [0; 256]
+    /// For each input, its tick, the target's place, and the time fired and hit until then.
+    tick: [u32; 1024] = [0; 1024], spot: [u32; 1024] = [0; 1024], hit: [u64; 2048] = [0; 2048], fired: [u64; 2048] = [0; 2048]
+    queue: Queue = Queue {}
+    /// The time hit and fired until the end of each tick, as the digest has it.
+    marks: [u64; 256] = [0; 256]
+    /// The aim at the end of each tick.
+    yaw: [f64; 256] = [0.0; 256], pitch: [f64; 256] = [0.0; 256], firing: [u64; 256] = [0; 256]
+    /// Points of every stretch in the order they are given.
+    gains: [f64; 2304] = [0.0; 2304], points: [f64; 256] = [0.0; 256]
+}
+
+/// Read more inputs and follow the aim through them. False if there is one that only `Run.advance` can do.
+@inline(never) @overflow(wrap)
+fn Sweep.read(mut s: Sweep, events: [Input]) -> bool {
+    let kept = s.to - s.from
+    if s.from > 0 {
+        for i in 0..std.num.min(kept, HELD) + 1 {
+            let j = s.from + i
+            s.grip.until[i] = s.grip.until[j]
+            s.grip.yaw[i] = s.grip.yaw[j]
+            s.grip.pitch[i] = s.grip.pitch[j]
+            s.grip.firing[i] = s.grip.firing[j]
+        }
+    }
+    let count = std.num.min(HELD - kept, events.len() - s.next)
+    let yaw = s.aim.yaw
+    let pitch = s.aim.pitch
+    let last = s.last
+    let wrong: u64 = 0
+    let lowest = -89.9 * RAD
+    let highest = 89.9 * RAD
+    let firing: u64 = if s.aim.firing { YES } else { 0 }
+    let some = events[s.next..s.next + count]
+    for i in 0..std.num.min(count, some.len()) {
+        let to = std.num.min(kept + i, HELD - 1)
+        let apply = some[i].apply
+        s.grip.until[to] = apply
+        wrong |= bit(apply < last)
+        last = apply
+        let button = some[i].button
+        if button == 0 {
+            yaw = turned(yaw + some[i].dx.to_f64() * s.sensitivity * RAD)
+            pitch -= some[i].dy.to_f64() * s.sensitivity * RAD
+            if pitch < lowest { pitch = lowest } else if pitch > highest { pitch = highest }
+        } else {
+            if button == AIM_BOT { wrong = 1 }
+            if button == AIM_SENS { s.sensitivity = some[i].setting() }
+            if button == 1 { firing = if some[i].down != 0 { YES } else { 0 } }
+        }
+        s.grip.yaw[to + 1] = yaw
+        s.grip.pitch[to + 1] = pitch
+        s.grip.firing[to + 1] = firing
+    }
+    s.aim = Aim { yaw: yaw, pitch: pitch, firing: firing != 0, locked: false }
+    s.next += count
+    s.from = 0
+    s.to = kept + count
+    s.last = last
+    // Anything that isn't a number stays that way.
+    wrong == 0 && yaw.abs() < 4.0 && pitch.abs() < 4.0
+}
+
+/// Cut `count` ticks from `start` on wherever there is an input. Returns how many inputs that took.
+/// The aim for each stretch that ends with an input is the one in `grip`, from `from` on. For the others it is in `yaw`,
+/// `pitch` and `firing`.
+@inline(never) @overflow(wrap)
+fn Sweep.cut(mut s: Sweep, start: u64, count: u64) -> u64 {
+    let n = std.num.min(count, LAP)
+    let base = start * MS
+    let end = (n * MS).to_u32()
+    for i in 0..n { s.after[i] = 0; s.since[i] = 0 }
+    let first = std.num.min(s.from, HELD)
+    let last: u32 = 0
+    let taken: u64 = 0
+    // None is more than a lap past the start, or there would be fewer ticks.
+    for k in 0..std.num.min(s.to - first, HELD - first) {
+        let until = std.num.min(s.grip.until[first + k] - base, 0xffffffff).to_u32()
+        if until >= end { break }
+        // `until / MS`, exact for as long as a lap can be.
+        let tick = ((((until >> 6).to_u64()) * 2305843009214) >> 55) % LAP
+        s.inputs.ns[k] = until - std.num.max(last, tick.to_u32() * 1000000)
+        s.spot[k] = s.place[tick]
+        s.tick[k] = tick.to_u32()
+        taken = k + 1
+        s.after[tick] = taken.to_u32()
+        s.since[tick] = until
+        last = until
+    }
+    s.inputs.stand(taken, s.course, s.spot)
+    let after: u32 = 0
+    let begun: u32 = 0
+    for i in 0..n {
+        after = std.num.max(after, s.after[i])
+        s.after[i] = after
+        s.ticks.ns[i] = begun + 1000000 - std.num.max(begun, s.since[i])
+        begun += 1000000
+        let g = (first + after.to_u64()) % 2048
+        s.yaw[i] = s.grip.yaw[g]
+        s.pitch[i] = s.grip.pitch[g]
+        s.firing[i] = s.grip.firing[g]
+    }
+    taken
+}
+
+/// Where the target is over the first `count` stretches.
+@inline(always) fn Cuts.stand(mut s: Cuts, count: u64, course: Course, place: [u32]) {
+    for k in 0..std.num.min(std.num.min(count, HELD), place.len()) {
+        let at = place[k].to_u64() % 512
+        s.aside[k] = course.yaw[at]
+        s.other[k] = course.pitch[at]
+        s.radius[k] = course.radius[at]
+    }
+}
+
+/// Count the hits, and leave what the digest needs of these ticks in the queue.
+@inline(never) @overflow(wrap)
+fn Sweep.settle(mut s: Sweep, count: u64, taken: u64, armed: bool) {
+    let hit = s.score.hit
+    let fired = s.score.fired
+    let from = std.num.min(s.from, HELD)
+    s.hit[0] = hit
+    s.fired[0] = fired
+    for i in 0..std.num.min(taken, HELD) {
+        let now = s.inputs.ns[i].to_u64() & s.grip.firing[from + i]
+        fired += now
+        hit += now & s.inputs.on[i]
+        s.fired[i + 1] = fired
+        s.hit[i + 1] = hit
+    }
+    let more: u64 = 0
+    let extra: u64 = 0
+    let n = std.num.min(count, LAP)
+    for i in 0..n {
+        let now = s.ticks.ns[i].to_u64() & s.firing[i]
+        more += now
+        extra += now & s.ticks.on[i]
+        let k = s.after[i].to_u64() % 2048
+        s.marks[i] = (s.hit[k] + extra) ^ (s.fired[k] + more)
+    }
+    s.score.hit = hit + extra
+    s.score.fired = fired + more
+    s.queue.drain()
+    if armed {
+        for i in 0..n {
+            let place = s.ticks.aside[i].to_bits() ^ s.ticks.other[i].to_bits()
+            s.queue.words[4 * i] = place ^ s.ticks.radius[i].to_bits()
+            s.queue.words[4 * i + 1] = s.yaw[i].to_bits() ^ s.pitch[i].to_bits() ^ s.marks[i]
+            s.queue.words[4 * i + 2] = s.points[i].to_bits()
+            s.queue.words[4 * i + 3] = place
+        }
+        s.queue.count = 4 * n
+    } else {
+        for i in 0..n {
+            s.queue.words[2 * i] = s.ticks.aside[i].to_bits() ^ s.ticks.other[i].to_bits() ^ s.ticks.radius[i].to_bits()
+            s.queue.words[2 * i + 1] = s.yaw[i].to_bits() ^ s.pitch[i].to_bits() ^ s.marks[i]
+        }
+        s.queue.count = 2 * n
+    }
+}
+
+/// What a stretch is worth, as `Run.spend` counts it for a beam that never runs out.
+@inline(always) fn Cuts.worth(s: Cuts, i: u64, firing: u64, a: Arms) -> f64 {
+    let ns = s.ns[i].to_f64()
+    let part = ns / 1000000000.0
+    let gain = if a.by == BY_TIME { a.each * ns / 1000000000.0 } else if a.by == BY_DAMAGE { a.damage * part * a.each } else { 0.0 }
+    let change = if s.on[i] != 0 { gain } else { -(a.miss * part) }
+    if firing != 0 { change } else { 0.0 }
+}
+
+/// The points after each tick. They have to be added up in order, because every sum is rounded.
+@inline(never)
+fn Sweep.pay(mut s: Sweep, count: u64, taken: u64, a: Arms) {
+    let n = std.num.min(count, LAP)
+    let m = std.num.min(taken, HELD)
+    for i in 0..m { s.gains[i + s.tick[i].to_u64() % LAP] = s.inputs.worth(i, s.grip.firing[(s.from + i) % 2048], a) }
+    for i in 0..n { s.gains[i + s.after[i].to_u64() % 2048] = s.ticks.worth(i, s.firing[i], a) }
+    let points = s.score.points
+    for i in 0..n + m { points += s.gains[i]; s.gains[i] = points }
+    for i in 0..n { s.points[i] = s.gains[i + s.after[i].to_u64() % 2048] }
+    s.score.points = points
+}
+
+struct Swept { score: Score, slack: f64 }
+
+/// Play a whole run. `error_sum` is only good to within `slack`,
+/// everything else is exact. Nothing if this run needs `Run.advance`.
+@overflow(wrap)
+fn sweep(c: Config, events: [Input]) -> Option<Swept> {
+    if !c.sweeps() { return .None }
+    let run = Run.new(c)
+    let armed = c.arms.count > 0
+    let bot = if armed { run.foes[0].bot.clone() } else { run.bot.clone() }
+    let home = if armed { run.foes[0].home } else { 0.0 }
+    let s = Sweep { aim: run.aim, sensitivity: run.sensitivity, score: run.score.clone() }
+    s.grip.yaw[0] = run.aim.yaw
+    s.grip.pitch[0] = run.aim.pitch
+    let total = events.len()
+    let start: u64 = 0
+    while start < c.duration {
+        if s.to - s.from < HELD / 2 && s.next < total { if !s.read(events) { return .None } }
+        let ticks = std.num.min(LAP, c.duration - start)
+        // At most 500 steps, and none past the inputs that are here.
+        if c.rate > MS { ticks = std.num.min(ticks, 500 * MS / c.rate) }
+        if s.next < total {
+            let known = s.last / MS
+            if known <= start { return .None }
+            ticks = std.num.min(ticks, known - start)
+        }
+        let before = bot.tick
+        let steps = (start + ticks - 1) * c.rate / MS - before
+        s.course.plot(mut bot, c, steps, mut s.queue)
+        if c.rate == MS {
+            // The first lap has one step fewer than ticks, as the target starts where it is.
+            let skip = start - before
+            for i in 0..std.num.min(ticks, LAP) { s.place[i] = (i + skip).to_u32() }
+        } else {
+            // `(start + i) * c.rate / MS`, by carrying over what is left.
+            let whole = c.rate / MS
+            let part = c.rate % MS
+            let at = start * c.rate / MS - before
+            let left = start * c.rate % MS
+            for i in 0..std.num.min(ticks, LAP) {
+                s.place[i] = at.to_u32()
+                left += part
+                let over = bit(left >= MS)
+                left -= MS & (0 - over)
+                at += whole + over
+            }
+        }
+        if armed { for i in 0..steps + 1 { s.course.yaw[i] = turned(s.course.yaw[i] + home) } }
+        s.course.look(c.radius, steps + 1, mut s.queue)
+        s.ticks.stand(ticks, s.course, s.place)
+        let taken = s.cut(start, ticks)
+        let from = std.num.min(s.from, HELD)
+        let to = std.num.min(from + taken + 1, 1026)
+        s.inputs.spread(taken, c, s.grip.yaw[from..to], s.grip.pitch[from..to])
+        s.inputs.tally(taken, mut s.score)
+        s.ticks.spread(ticks, c, s.yaw, s.pitch)
+        s.ticks.tally(ticks, mut s.score)
+        if armed { s.pay(ticks, taken, c.arms) }
+        s.settle(ticks, taken, armed)
+        s.from += taken
+        s.score.events += taken
+        start += ticks
+    }
+    s.queue.drain()
+    let score = s.score.clone()
+    score.digest = s.queue.digest
+    score.elapsed = c.duration
+    .Some(swept(move score, c.duration, c.duration + total))
+}
+
+/// A score whose `error_sum` is still in radians and came from `count` stretches.
+fn swept(move score: Score, duration: u64, count: u64) -> Swept {
+    // How far the stretches can be out, and how far adding them up in another order can be.
+    let share = SLACK + 0.0000000000000003 * count.to_f64()
+    let slack = (score.error_sum * share + SPECK * (duration * MS).to_f64()) / RAD
+    score.error_sum /= RAD
+    Swept { score: move score, slack: slack }
+}
+
+/// Play the runs that `sweep` can't. `Run.advance` does all of it but the errors.
+fn play_taped(c: Config, inputs: [Input]) -> Swept {
+    let run = Run.new(c)
+    run.taped = true
+    let cuts = Cuts {}
+    let yaw: [f64; 1024] = [0.0; 1024]
+    let pitch: [f64; 1024] = [0.0; 1024]
+    let total = Score { elapsed: 0, tracked: 0, fired: 0, hit: 0, events: 0, digest: 0, error_sum: 0.0 }
+    let count: u64 = 0
+    while run.score.elapsed < c.duration {
+        run.advance(c, inputs, std.num.min(c.duration, run.score.elapsed + LAP))
+        count += run.tape.len()
+        let from: u64 = 0
+        while from < run.tape.len() {
+            let n = std.num.min(HELD, run.tape.len() - from)
+            for i in 0..n {
+                let s = run.tape[from + i]
+                cuts.ns[i] = s.ns.to_u32()
+                yaw[i] = s.aim
+                pitch[i] = s.height
+                cuts.aside[i] = s.yaw
+                cuts.other[i] = s.pitch
+            }
+            cuts.spread(n, c, yaw, pitch)
+            cuts.tally(n, mut total)
+            from += n
+        }
+        run.tape.clear()
+    }
+    let score = run.score.clone()
+    score.error_sum = total.error_sum
+    swept(move score, c.duration, count)
+}

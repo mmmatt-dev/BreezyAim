@@ -1,0 +1,149 @@
+/**
+ * Logging in from a game that has no safe place for a password or a client secret:
+ *
+ * 1. The game makes up a secret and opens /login with its hash, `code`.
+ * 2. The player logs in with Discord, then confirms that the code on the page is the one their game shows.
+ * 3. The game, which has been asking, sends the secret and gets a token.
+ *
+ * Discord's own token never leaves this file, and is dropped once we know who the player is.
+ */
+import { json, readBody, readJson, Refused } from './http'
+import { hex, sha256 } from './replay'
+
+const MINUTES = 10 * 60_000
+const random = () => hex(crypto.getRandomValues(new Uint8Array(32)))
+const hash = async (text: string) => hex(await sha256(text))
+const isHash = (text: unknown): text is string => typeof text === 'string' && /^[0-9a-f]{64}$/.test(text)
+const escape = (text: string) => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+/** What the player compares. The game shows the same eight characters. */
+const short = (code: string) => `${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()
+
+/** The same bar as in public/*.html. */
+const NAV = '<header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards">Leaderboards</a><a href="/download">Download</a><a href="/play/">Play in browser</a></nav></header>'
+
+function page(title: string, body: string, status = 200, headers: Record<string, string> = {}) {
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><link rel="stylesheet" href="/style.css">${NAV}<main><h1>${title}</h1>${body}</main></html>`, {
+        status, headers: {
+            'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers,
+        },
+    })
+}
+const again = (why: string, status = 400) => page('Login didn’t work', `<p>${escape(why)}</p><p>Run <code>aim login</code> again.</p>`, status)
+
+const callback = (url: URL) => `${url.origin}/login/discord`
+/** Browsers only take a __Host- cookie over HTTPS. */
+const cookieName = (url: URL) => url.protocol === 'https:' ? '__Host-login' : 'login'
+
+function start(url: URL, env: Env) {
+    const code = url.searchParams.get('code')
+    if (!isHash(code)) return again('This link is incomplete.')
+    if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET) return again('Discord login is not set up on this server.', 503)
+    const state = random()
+    const to = new URL('/oauth2/authorize', env.DISCORD_URL)
+    to.search = new URLSearchParams({ client_id: env.DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: callback(url), scope: 'identify', state }).toString()
+    const secure = url.protocol === 'https:' ? '; Secure' : ''
+    return new Response(null, { status: 302, headers: {
+        location: to.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'set-cookie': `${cookieName(url)}=${state}.${code}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`,
+    } })
+}
+
+async function whoIs(code: string, url: URL, env: Env): Promise<{ id: string, name: string } | null> {
+    const granted = await fetch(new URL('/api/v10/oauth2/token', env.DISCORD_URL), {
+        method: 'POST', headers: { authorization: `Basic ${btoa(`${env.DISCORD_CLIENT_ID}:${env.DISCORD_CLIENT_SECRET}`)}` },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callback(url) }),
+    })
+    if (!granted.ok) return null
+    const { access_token } = await granted.json<{ access_token?: string }>()
+    const asked = await fetch(new URL('/api/v10/users/@me', env.DISCORD_URL), { headers: { authorization: `Bearer ${access_token}` } })
+    if (!asked.ok) return null
+    const user = await asked.json<{ id?: unknown, username?: unknown, global_name?: unknown }>()
+    if (typeof user.id !== 'string' || typeof user.username !== 'string') return null
+    return { id: user.id, name: (typeof user.global_name === 'string' && user.global_name || user.username).slice(0, 32) }
+}
+
+/** The player behind an account, made on their first login. Another provider only needs its own name here. */
+async function playerFor(db: D1Database, provider: string, account: string, name: string): Promise<number> {
+    const find = () => db.prepare('SELECT player FROM identities WHERE provider = ? AND account = ?').bind(provider, account).first<number>('player')
+    const known = await find()
+    if (known !== null) {
+        await db.prepare('UPDATE players SET name = ? WHERE id = ? AND name <> ?').bind(name, known, name).run()
+        return known
+    }
+    // In one transaction, so two first logins at once can't make two players.
+    await db.batch([
+        db.prepare('INSERT INTO players (name, created) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND account = ?)').bind(name, Date.now(), provider, account),
+        db.prepare('INSERT INTO identities (provider, account, player) SELECT ?, ?, last_insert_rowid() WHERE changes() = 1').bind(provider, account),
+    ])
+    return (await find())!
+}
+
+async function back(request: Request, url: URL, env: Env) {
+    const cookie = request.headers.get('cookie')?.split('; ').find(c => c.startsWith(`${cookieName(url)}=`))
+    const [state, code] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
+    if (!isHash(state) || !isHash(code) || url.searchParams.get('state') !== state) return again('This login has expired or was started in another browser.')
+    const grant = url.searchParams.get('code')
+    if (!grant) return again('Discord didn’t log you in.')
+    const user = await whoIs(grant, url, env)
+    if (!user) return again('Discord didn’t say who you are.', 502)
+    const player = await playerFor(env.DB, 'discord', user.id, user.name)
+    const ticket = random()
+    const now = Date.now()
+    await env.DB.batch([
+        env.DB.prepare('DELETE FROM logins WHERE expires < ? OR player = ?').bind(now, player),
+        env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, await hash(ticket), player, now + MINUTES),
+    ])
+    return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
+<p>While your game is logged in, it submits every finished run on a leaderboard scenario. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
+<p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
+<form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
+        200, { 'set-cookie': `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}` })
+}
+
+async function confirm(request: Request, env: Env) {
+    const form = new URLSearchParams(new TextDecoder().decode(await readBody(request, 1024)))
+    const done = await env.DB.prepare('UPDATE logins SET confirmed = 1 WHERE code = ? AND ticket = ? AND expires > ?')
+        .bind(form.get('code') ?? '', await hash(form.get('ticket') ?? ''), Date.now()).run()
+    return done.meta.changes ? page('You’re logged in', '<p>Go back to BreezyAim. You can close this page.</p>') : again('This login has expired.')
+}
+
+async function collect(request: Request, env: Env) {
+    const { secret } = await readJson(request)
+    if (!isHash(secret)) throw new Refused(400, 'Expected a secret of 64 hex digits')
+    // Taking the row away means that only one asker can ever get a token for it.
+    const player = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND confirmed = 1 AND expires > ? RETURNING player').bind(await hash(secret), Date.now()).first<number>('player')
+    if (player === null) return json({ waiting: true })
+    const token = random()
+    await env.DB.prepare('INSERT INTO tokens (hash, player, created) VALUES (?, ?, ?)').bind(await hash(token), player, Date.now()).run()
+    const name = await env.DB.prepare('SELECT name FROM players WHERE id = ?').bind(player).first<string>('name')
+    return json({ waiting: false, token, player: name })
+}
+
+export async function login(request: Request, url: URL, env: Env): Promise<Response | null> {
+    switch (`${request.method} ${url.pathname}`) {
+        case 'GET /login': return start(url, env)
+        case 'GET /login/discord': return back(request, url, env)
+        case 'POST /login/confirm': return confirm(request, env)
+        case 'POST /login/token': return collect(request, env)
+        default: return null
+    }
+}
+
+export interface Player { id: number, name: string, admin: boolean }
+
+/** Who sent this request. The game sends its token with every one that needs a player. */
+export async function whoSent(request: Request, env: Env): Promise<Player> {
+    const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
+    const row = token && await env.DB.prepare(`SELECT p.id, p.name, p.banned, (SELECT account FROM identities WHERE player = p.id AND provider = 'discord') AS discord
+        FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?`).bind(await hash(token)).first<{ id: number, name: string, banned: number, discord: string | null }>()
+    if (!row) throw new Refused(401, 'Log in first: aim login')
+    if (row.banned) throw new Refused(403, 'This account is banned')
+    return { id: row.id, name: row.name, admin: row.discord !== null && env.ADMINS.split(/\s+/).includes(row.discord) }
+}
+
+export async function logout(request: Request, env: Env) {
+    const token = request.headers.get('authorization')?.slice('Bearer '.length) ?? ''
+    await env.DB.prepare('DELETE FROM tokens WHERE hash = ?').bind(await hash(token)).run()
+    return json({ logged_in: false })
+}

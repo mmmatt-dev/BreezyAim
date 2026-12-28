@@ -1,0 +1,53 @@
+/// Reading /proc.
+namespace meter.linux
+
+fn read_words(path: str, start: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read(path)?).lines() {
+        if line.starts_with(start) { return std.text.split_whitespace(line) }
+    }
+    []
+}
+
+fn whole_word(words: Vec<str>, at: u64) -> u64 { if at < words.len() { std.num.parse_u64(words[at]) ?? 0 } else { 0 } }
+
+/// CPU nanoseconds and voluntary wakeups across every thread.
+pub fn thread_use(pid: u32) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cpu: u64 = 0
+    let wakes: u64 = 0
+    for task in std.sys.Fs.list("/proc/$pid/task")? {
+        let folder = "/proc/$pid/task/${task.name}"
+        // A thread may end while it is being read.
+        cpu += whole_word((try read_words("$folder/schedstat", "")).ok() ?? [], 0)
+        wakes += whole_word((try read_words("$folder/status", "voluntary_ctxt_switches")).ok() ?? [], 1)
+    }
+    (cpu, wakes)
+}
+
+/// Busy and total ticks for all cores.
+pub fn pc_ticks() -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let words = read_words("/proc/stat", "cpu ")?
+    let total: u64 = 0
+    for i in 1u64..9 { total += whole_word(words, i) }
+    (total - whole_word(words, 4) - whole_word(words, 5), total)
+}
+
+pub fn process(pid: u32) -> meter.Process needs { std.sys.Fs } fails { std.sys.IoError } {
+    let use_of = thread_use(pid)?
+    let memory = "/proc/$pid/smaps_rollup"
+    meter.Process { cpu_ns: use_of.0, wakes: use_of.1, rss_mb: whole_word(read_words(memory, "Rss:")?, 1).to_f64() * 0.001024
+        pss_mb: whole_word(read_words(memory, "Pss:")?, 1).to_f64() * 0.001024 }
+}
+
+pub fn memory_gb() -> (f64, f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let total = whole_word(read_words("/proc/meminfo", "MemTotal")?, 1)
+    ((total - whole_word(read_words("/proc/meminfo", "MemAvailable")?, 1)).to_f64() / 1048576.0, total.to_f64() / 1048576.0)
+}
+
+pub fn about() -> meter.About needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = meter.About { cpu: "Unknown CPU", threads: 0, system: "Linux ${std.text.from_utf8_lossy(std.sys.Fs.read("/proc/sys/kernel/osrelease")?).trim()}" }
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read("/proc/cpuinfo")?).lines() {
+        if line.starts_with("processor") { out.threads += 1 }
+        if line.starts_with("model name") { out.cpu = line.split(":")[1].trim() }
+    }
+    out
+}

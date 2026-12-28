@@ -1,0 +1,2 @@
+# Mesa's software driver is not built for TSan, so it cannot see how the driver's own threads coordinate.
+race:libvulkan_lvp.so

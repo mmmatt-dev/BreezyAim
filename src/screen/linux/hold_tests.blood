@@ -1,0 +1,223 @@
+/// Holding frames back, against pretend desktops.
+namespace screen.linux
+
+/// A desktop that takes a frame as soon as one comes, unless it has drawn since the last refresh, as Hyprland does. If it
+/// `waits` it takes the newest at `need` before each refresh instead.
+struct Pretend {
+    refresh: u64 = 4170838
+    /// How long before a refresh it must have a frame for it, and how long it takes to say that it has.
+    need: u64 = 200000, reply: u64 = 60000
+    waits: bool = false
+    /// Another window redraws this often, or never.
+    busy: u64 = 0
+    /// It says when frames are shown, and how often the screen refreshes.
+    answers: bool = true, steady: bool = true
+    /// Every so often a frame of ours takes this much longer.
+    often: u64 = 0, slow: u64 = 0
+    /// Every so many frames of ours that it takes hold it up for this long.
+    stuck: u64 = 0, stall: u64 = 0
+    /// So do this many at the start.
+    rough: u64 = 0
+}
+
+/// A frame the desktop has: when it looked for input, which refresh it is for, when we gave it, and whether we asked.
+@derive(Copy) struct Frame { read: u64, due: u64 = 0, at: u64 = 0, asked: bool = false }
+
+/// What a pretend desktop is doing.
+struct Desk {
+    p: Pretend
+    /// The newest frame it has, and whether it still has to draw that or another window.
+    newest: Frame, fresh: bool = false, damage: bool = false
+    /// The one it has drawn, and the refresh that will show it.
+    coming: Option<Frame> = .None, due: u64 = 0
+    /// How many of ours it has taken, and until when it is held up.
+    count: u64 = 0, held: u64 = 0
+    /// When we gave it each frame that it has not said it took, and when it will say so, or 0.
+    waiting: Vec<(u64, u64)> = []
+}
+
+/// Draw at `now` if there is anything to draw and it can, for the refresh at `tick` or the one after.
+fn Desk.draw(mut d: Desk, now: u64, tick: u64) {
+    if d.coming.is_some() || now < d.held || !d.fresh && !d.damage { return }
+    let stall: u64 = 0
+    if d.fresh {
+        d.count += 1
+        if d.count <= d.p.rough || d.p.stuck != 0 && d.count % d.p.stuck == 0 { stall = d.p.stall }
+        for k in 0..d.waiting.len() { if d.waiting[k].1 == 0 { d.waiting[k].1 = now + stall + d.p.reply } }
+    }
+    d.held = now + stall
+    d.coming = .Some(d.newest)
+    d.due = if d.held + d.p.need <= tick { tick } else { tick + d.p.refresh }
+    d.fresh = false
+    d.damage = false
+}
+
+/// What a player saw: refreshes that showed the last frame again, the usual and highest age, how far from evenly spaced the
+/// frames were at most, all counted in the last half, and how many frames the desktop got for each refresh.
+@derive(Copy) struct Seen { repeats: u64 = 0, usual: u64 = 0, oldest: u64 = 0, uneven: u64 = 0, each: u64 = 0 }
+
+/// Play `refreshes` refreshes at 40,000 frames a second, `holding` some back or not.
+fn Pretend.play(p: Pretend, refreshes: u64, holding: bool) -> Seen {
+    let b = Beat {}
+    let h = Hold {}
+    let start: u64 = 1000000000
+    let now = start
+    let frames: u64 = 0
+    let handed: u64 = 0
+    let d = Desk { p: p.clone(), newest: Frame { read: start } }
+    let last = d.newest
+    let last_at: u64 = 0
+    // When the newest finished frame had looked for input, and until when a slow one takes.
+    let read = start
+    let late: u64 = 0
+    let ages: Vec<u64> = []
+    let out = Seen {}
+    let other = start
+    for n in 1..refreshes + 1 {
+        let tick = start + n * p.refresh
+        let counts = n > refreshes / 2
+        while now < tick {
+            // Our next frame. While a slow one is being drawn, the one before is the newest.
+            now += 25000
+            frames += 1
+            if p.often != 0 && frames % p.often == 0 { late = now + p.slow }
+            if now >= late { read = now - 25000 }
+            while !d.waiting.is_empty() && d.waiting[0].1 != 0 && now >= d.waiting[0].1 {
+                let (given, taken) = d.waiting[0]
+                let _ = try d.waiting.remove(0)
+                h.took(b, given, taken, d.waiting.is_empty())
+            }
+            let next: Next = if holding { h.next(mut b, now) } else { .Give }
+            if next != .Keep && (next == .Ask || read != d.newest.read) {
+                d.newest = Frame { read: read, due: h.due(), at: now, asked: next == .Ask }
+                d.fresh = true
+                if h.given && !p.waits { d.waiting.push((now, 0)) }
+                if counts { handed += 1 }
+            }
+            if p.busy != 0 && now >= other { d.damage = true; other += p.busy }
+            if !p.waits { d.draw(now, tick) }
+        }
+        if p.waits && d.fresh { d.coming = .Some(d.newest); d.due = tick; d.fresh = false }
+        let c = d.newest
+        let shows = if d.coming is .Some(f) { c = f; d.due <= tick } else { false }
+        if shows { d.coming = .None }
+        if !shows || c.read == last.read { if counts { out.repeats += 1 } } else {
+            if counts {
+                ages.push(tick - c.read)
+                let game = c.read - last.read
+                let passed = tick - last_at
+                out.uneven = std.num.max(out.uneven, if game > passed { game - passed } else { passed - game })
+            }
+            last = c
+            last_at = tick
+            if c.asked && p.answers {
+                b.saw(tick, if p.steady { p.refresh } else { 0 }, c.due, c.at + p.reply, false)
+                h.saw(b, c.read, tick)
+            }
+        }
+        // It draws again at once if anything has changed.
+        if !p.waits { d.draw(tick, tick + p.refresh) }
+    }
+    ages.sort()
+    out.usual = ages[ages.len() / 2]
+    out.oldest = ages[ages.len() - 1]
+    out.each = handed / (refreshes / 2)
+    out
+}
+
+test "a desktop that would show every frame a refresh late gets one just in time" {
+    for refresh in [2000000u64, 2777778, 4170838, 6944444, 16666667] {
+        for part in [1u64, 2, 4] {
+            let p = Pretend { refresh: refresh, need: refresh * part / 16 }
+            let before = p.play(4000, false)
+            let after = p.play(4000, true)
+            assert before.repeats == 0 && before.usual > refresh
+            assert after.usual < p.need + p.reply + refresh / 4
+            assert after.repeats <= 4
+            assert after.each <= before.each / 4
+        }
+    }
+}
+
+/// Whether playing this way is no worse than giving the desktop everything, but for `spare` more repeats and a moment.
+fn Seen.as_good(s: Seen, before: Seen, refresh: u64, spare: u64) -> bool {
+    s.repeats <= before.repeats + spare && s.usual <= before.usual + refresh / 50 && s.oldest <= before.oldest + refresh / 8
+}
+
+test "nothing changes where holding frames back would not help" {
+    for refresh in [4170838u64, 6944444, 16666667] {
+        // It never says when frames are shown, the refresh rate varies, or it already takes frames just in time.
+        for p in [Pretend { answers: false }, Pretend { steady: false }, Pretend { waits: true, need: 1500000 }] {
+            let desk = Pretend { refresh: refresh, ..p }
+            let before = desk.play(4000, false)
+            let after = desk.play(4000, true)
+            assert after.as_good(before, refresh, 0)
+            assert after.each == before.each
+        }
+    }
+}
+
+test "another window that redraws brings back what we had, and costs a few repeats at most" {
+    for refresh in [4170838u64, 6944444, 16666667] {
+        // From every refresh to once a second.
+        for busy in [refresh, 16666667, 41000000, 250000000, 1000000000] {
+            let desk = Pretend { refresh: refresh, busy: busy }
+            let before = desk.play(6000, false)
+            let after = desk.play(6000, true)
+            assert after.as_good(before, refresh, 6)
+        }
+    }
+}
+
+test "a slow frame of ours costs nothing, as the one before is ready" {
+    let desk = Pretend { often: 9973, slow: 1500000 }
+    let before = desk.play(6000, false)
+    let after = desk.play(6000, true)
+    assert after.repeats <= before.repeats + 4
+    assert after.usual < desk.refresh / 4
+}
+
+test "a desktop that is slow to say it has a frame gets it that much sooner" {
+    for reply in [200000u64, 800000, 1500000] {
+        let desk = Pretend { reply: reply }
+        let after = desk.play(4000, true)
+        assert after.repeats <= 2
+        assert after.usual < desk.need + reply + desk.refresh / 4
+    }
+}
+
+test "a desktop that is held up now and then gets frames early enough for that" {
+    // Every 507th frame takes 1.9 ms, as with NVIDIA's driver, and then every one is given that much sooner.
+    let desk = Pretend { stuck: 507, stall: 1900000 }
+    let after = desk.play(16000, true)
+    assert after.repeats <= 1
+    assert after.usual < desk.stall + desk.refresh / 4
+    // It never goes back to getting every frame for that.
+    assert after.each <= 2
+    // A single one is forgotten after a while.
+    let once = Pretend { stuck: 14000, stall: 1900000 }.play(24000, true)
+    assert once.repeats <= 1 && once.usual < desk.refresh / 4
+}
+
+test "one repeat after a calm time changes nothing else" {
+    // Another window redraws every 5 seconds. That repeats a frame each time, and no more.
+    let desk = Pretend { busy: 5000000000 }
+    let after = desk.play(24000, true)
+    assert after.repeats <= 11
+    assert after.each <= 2 && after.usual < desk.refresh / 4
+}
+
+test "being held up once soon after the start does not end it" {
+    let after = Pretend { stuck: 150, stall: 1900000 }.play(400, true)
+    assert after.each <= 2 && after.repeats <= 4
+}
+
+test "a rough start does not keep us from holding frames later" {
+    // While a window goes to full screen, the desktop can take most of a refresh over each frame.
+    for rough in [4u64, 8, 12, 20] {
+        for stall in [1500000u64, 2200000, 3000000, 3600000, 4000000] {
+            let seen = Pretend { rough: rough, stall: stall }.play(4000, true)
+            assert seen.usual < 1200000 && seen.repeats < 3
+        }
+    }
+}

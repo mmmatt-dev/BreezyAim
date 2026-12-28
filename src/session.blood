@@ -1,0 +1,430 @@
+/// Playing: one run, a replay, or a session that keeps the window open between runs.
+namespace aim
+
+struct Attempt { played: Telemetry, run: Run, events: Vec<Input>, sensitivity: f64, fov: f64, look: Look }
+
+/// Browser previews and replays reuse Game, so keep the live attempt separately.
+struct PausedRun {
+    attempt: Attempt, rules: Rules, entry: Entry, trial: Option<Reading>
+    tally: WholePace, cursor: u64, last_apply: u64, began: std.time.Timestamp, origin: u64
+}
+
+fn attempt(mut g: Game, rules: Rules, mode: u32) -> Option<Attempt> needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let pause: Option<PausedRun> = .None
+    play_attempt(mut g, rules, mode, mut pause, .None, .None)?
+}
+
+fn play_attempt(mut g: Game, rules: Rules, mode: u32, mut pause: Option<PausedRun>, entry: Option<view Entry>, trial: Option<Reading>) -> Option<Attempt>
+        needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let c = rules.engine()
+    g.watch.scenario = rules.base.name.clone()
+    let events = Vec.with_capacity<Input>(c.duration * 2)
+    let began = std.sys.Clock.wall()
+    let origin = g.origin
+    let run = if std.mem.replace(mut pause, .None) is .Some(saved) {
+        let current = g.look.aim()
+        g.prepare(c, mode)
+        g.look.sensitivity = current[0]
+        g.look.fov = current[1]
+        g.title(rules.base.name)
+        g.tally = move saved.tally
+        g.cursor = saved.cursor
+        g.last_apply = saved.last_apply
+        began = saved.began
+        origin = saved.origin
+        let run = move saved.attempt.run
+        events = move saved.attempt.events
+        g.now = run.score.elapsed * MS
+        g.origin = std.sys.Clock.now() - g.now
+        g.resume_play(mut events, run.score.elapsed, saved.attempt.look.aim(), false)?
+        run
+    } else {
+        if !g.ready(mut events, c, mode, rules.base.name)? { return .None }
+        c.sensitivity = g.look.sensitivity
+        c.fov = g.look.fov
+        let run = Run.new(c)
+        run.record_score(c.duration)
+        began = std.sys.Clock.wall()
+        origin = g.origin
+        run
+    }
+    let shown = Run.new(c)
+    while run.score.elapsed < c.duration { if g.play(mut run, mut shown, c, mut events)?.is_none() { break } }
+    g.end_watch()
+    g.stop()
+    run.advance(c, events, g.now / MS)
+    let played = g.played(began, g.origin.saturating_sub(origin))
+    let result = Attempt { played: played, run: move run, events: move events, sensitivity: c.sensitivity, fov: c.fov, look: g.look.clone() }
+    if entry is .Some(item) && g.to_list && !g.closed && g.restart is .Default && result.run.score.elapsed < c.duration {
+        g.shelf.paused = "Paused   ${cut(ascii(item.name), 26)}   ${stamp(result.run.score.elapsed)} / ${stamp(c.duration)}"
+        g.shelf.paused_key = item.key.clone()
+        pause = .Some(PausedRun { attempt: move result, rules: rules.clone(), entry: item.to_owned(), trial: trial.clone(),
+            tally: g.tally.clone(), cursor: g.cursor, last_apply: g.last_apply, began: began, origin: origin })
+        return .None
+    }
+    result.finish(c)
+    .Some(result)
+}
+
+/// Normalise only when leaving for good. Pending release events belong to the next tick on resume.
+fn Attempt.finish(mut a: Attempt, c: Config) {
+    a.events.truncate(a.run.next)
+    a.played.mouse_hz = report_rate(a.events)
+    if standardise(mut a.events, a.run.score.elapsed * MS) {
+        a.played.mouse_adjusted = true
+        let elapsed = a.run.score.elapsed
+        a.run = Run.new(c)
+        a.run.record_score(c.duration)
+        a.run.advance(c, a.events, elapsed)
+    }
+}
+
+fn Runs.abandon(mut runs: Runs, move saved: PausedRun, mut latest: Option<Row>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let a = move saved.attempt
+    if a.run.score.elapsed == 0 { return }
+    a.finish(saved.rules.engine())
+    latest = .Some(runs.save_played(saved.rules, a.look, a.run.score, a.events, "player", .Some(a.played))?)
+}
+
+/// Show a saved run as it looked, with the player's own keys and screen. True once it has played to the end.
+fn watch(home: str, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let look = s.meta.look()?
+    look.localise(read_settings(home)?)
+    let g = Game.open(look)?
+    let finished = play_back(mut g, s)?
+    Game.close(move g)?
+    finished
+}
+
+fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q: BoardQueue) -> After needs { Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let chart = r.chart(fresh)
+    loop {
+        let action = g.results_with(r, mut chart, q)?
+        chart.party_ms = PARTY_MS
+        if action is .Online { act } {
+            g.scorecard_online(r, chart, act)?
+            if g.closed { return .Exit }
+            continue
+        }
+        if action is .Submit {
+            g.submit_run(q, r.shown_id())
+            if g.closed { return .Exit }
+            continue
+        }
+        if action is .Select { previous } {
+            r.preview = if previous is .Some(i) {
+                .Some(RunPreview { index: i, run: runs.load(r.history[i].id)?.replay(0, 0)? })
+            } else { .None }
+            continue
+        }
+        if action is .Technique { r.preview = .None; chart.habits = .Some(habits(runs, r)?); continue }
+        if action is .Share {
+            chart.shared = .Some(g.share_replay(runs, r.shown_id()))
+            continue
+        }
+        let .Watch { previous, ms } = action else { return action }
+        let saved = if previous is .Some(i) { runs.load(r.history[i].id)? } else { runs.load(r.id)? }
+        let mine = g.look.clone()
+        let look = saved.meta.look()?
+        look.localise(mine)
+        g.look = move look
+        g.load_images()?
+        play_back_from(mut g, saved, ms)?
+        g.look = move mine
+        if g.closed { return .Exit }
+        g.load_images()?
+    }
+}
+
+fn Game.scorecard_online(mut g: Game, r: Results, chart: Chart, act: Act)
+        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    g.shelf.board.prepare(act)
+    defer { g.shelf.board.loading = .None }
+    if g.shelf.board.loading != .None { g.draw_results(r, chart, .None, .None)? }
+    g.finish_online_action(r.entry.variant, act)
+}
+
+/// Every run has to be unpacked and played through again for this.
+fn habits(runs: Runs, r: Results) -> Habits needs { std.tasks.Tasks, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let out = Habits { now: runs.load(r.id)?.review()?, usual: [] }
+    let ids: Vec<str> = []
+    for i in 0..std.num.min(USUAL_RUNS, r.history.len()) { ids.push(r.history[i].id.clone()) }
+    // One that no longer loads or replays is only left out.
+    let usual = std.tasks.par_map_dynamic(ids, 1) { id => runs.technique(id) }
+    for t in usual { if t is .Some(x) { out.usual.push(x) } }
+    out
+}
+
+fn Runs.technique(runs: Runs, id: str) -> Option<Technique> needs { std.sys.Fs } {
+    try { .Some(runs.load(id)?.review()?) } catch { Problem { .. } | std.sys.IoError { .. } => .None }
+}
+
+/// The browser's rows, with each scenario's remembered setup.
+struct Catalogue { setups: Vec<Setup>, entries: Vec<Entry> }
+
+fn catalogue(home: str, launch: Option<(str, Setup)>) -> Catalogue needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let out = Catalogue { setups: [], entries: [] }
+    let defaults = Look.defaults()
+    for group in families(home)? {
+        let first = out.entries.len()
+        for base in group {
+            let setup = if launch is .Some(l) && l.0 == base.name { l.1.clone() } else { read_tuning(home, base)? }
+            let entry = Entry { base: base.clone(), key: base.member_key(), name: ascii(base.name), first: first, shape: option_index(SHAPES, setup.shape) ?? 0, speed: setup.speed, size: setup.size,
+                wall: setup.wall, elevation: setup.elevation ?? 0.0, acceleration: setup.acceleration, distance: setup.distance, duration: setup.duration ?? base.seconds.value, accel: base.sharpness() }
+            let rung = base.rung()
+            entry.kind = rung.0.clone()
+            entry.level = rung.1
+            // Only the score key is needed until the player selects this row.
+            if (try make_rules(base, setup, 1, defaults)).ok() is .Some(rules) { entry.variant = rules.variant.clone() }
+            out.entries.push(entry)
+            out.setups.push(setup)
+        }
+    }
+    for i in 0..out.entries.len() { if out.entries[i].level == OWN_LEVEL { out.entries[i].kind = parent_kind(out.entries, i) } }
+    out
+}
+
+fn results(runs: Runs, row: Row, run: Run, entry: Entry) -> Results {
+    let earlier = runs.earlier(row.run, row.variant, runs.rows.len())
+    let setup = entry.clone()
+    setup.variant = row.variant.clone()
+    Results { id: row.run.clone(), entry: setup, run: run.clone(), best: earlier.best, history: earlier.history }
+}
+
+/// What a named launch overrides for the whole session.
+struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .None, look: Look }
+
+/// Enter follows the launch options. Explicit restarts override them for one attempt.
+@derive(Copy) enum SeedChoice { Default, Random, Fixed { seed: u64 } }
+
+fn random_seed() -> u64 needs { std.sys.Random } fails { Problem } {
+    let raw = std.sys.Random.bytes(8) ?? { fail Problem { message: "No random bytes available" } }
+    std.bytes.load_u64_le(raw, 0) >> 11
+}
+
+/// Keep one window open between runs. Returns the last run saved.
+fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
+        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+    let q = BoardQueue.new()
+    defer { BoardQueue.release(move q) }
+    if std.os.target() is .Wasm || g.desk.is_empty() { return session_loop(mut g, home, launch, q)? }
+    scope {
+        let server = try Online.open(home)
+        let uploads = try Online.open(home)
+        let reader = fork { q.serve(server) }
+        let sender = fork { q.submit_runs(home, uploads) }
+        let updates = try Online.open(home)
+        // Elsewhere there is nothing to find, and it says so at once.
+        let looker = fork { q.look_for_update(updates) }
+        defer { q.requests.close(); q.jobs.close(); std.tasks.Task.join_ok(move reader); std.tasks.Task.join_ok(move sender); std.tasks.Task.join_ok(move looker) }
+        let last = session_loop(mut g, home, launch, q)?
+        // The last run may still be on its way, so don't leave a dead window up while it gets there.
+        g.close_window()?
+        last
+    }
+}
+
+fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option<Row>
+        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+    let runs = Runs.open(home)?
+    let look = launch.look.clone()
+    // Refuse a bad launch before opening a window.
+    let start: Option<(str, Setup)> = .None
+    if launch.name is .Some(name) {
+        let base = lookup(home, name)?
+        make_rules(base, launch.setup, 0, look)?
+        start = .Some((base.name.clone(), launch.setup.clone()))
+    }
+    let list = catalogue(home, start)?
+    g.shelf = Shelf { home: home.clone(), groups: collections(home)? }
+    g.shelf.scores(runs)
+    g.shelf.looking = can_update() && !g.desk.is_empty()
+    if !(std.os.target() is .Wasm) && (try Online.open(home)).ok() is .Some(o) {
+        g.shelf.board.logged_in = (try std.sys.Fs.exists(o.token_path())).ok() ?? false
+    }
+    let selected: u64 = 0
+    let ready = false
+    if start is .Some(s) {
+        selected = list.entries.find_index({ b => b.base.name == s.0 }) ?? 0
+        ready = true
+    }
+    let fixed = selected
+    let choice = SeedChoice.Default
+    let latest: Option<Row> = .None
+    let error = ""
+    let paused: Option<PausedRun> = .None
+    while !g.closed {
+        let resume = false
+        let trial: Option<Reading> = .None
+        if !ready {
+            // The scorecard has settings of its own.
+            save_changes(home, mut look, g.look)?
+            let pick = g.browse_with(mut list.entries, selected, error, q)?
+            error = ""
+            // Someone has seen the window and used it, so this version works.
+            forget_old()
+            // Settings opened from the list are saved as soon as they close, because a browser tab can go without a word.
+            save_changes(home, mut look, g.look)?
+            let preview = false
+            let recent: Option<u64> = .None
+            match pick {
+                .Resume => { resume = true }
+                .Update { at } => {
+                    selected = at
+                    g.update_game()?
+                    continue
+                }
+                .Online { at, act } => {
+                    selected = at
+                    g.online_action(list.entries, at, act)?
+                    continue
+                }
+                .Recent { at, n } => { selected = at; recent = .Some(n) }
+                .Save { at } => {
+                    selected = at
+                    try {
+                        let copy = save_copy(home, list.entries[at].base, list.entries[at].setup(), g.shelf.typed)?
+                        g.shelf.overlay = .List
+                        g.shelf.query = ""
+                        if g.shelf.group != 0 {
+                            let n = g.shelf.group - 1
+                            let added: Option<()> = try g.shelf.change(.Member { n: n }, copy.member_key())
+                            if added.is_none() {
+                                g.shelf.select(0)
+                                error = "Saved scenario, but could not add to group"
+                            }
+                        }
+                        let previous = list.entries[fixed].base.name.clone()
+                        list = catalogue(home, start)?
+                        selected = list.entries.find_index({ b => b.base.name == copy.name }) ?? 0
+                        fixed = list.entries.find_index({ b => b.base.name == previous }) ?? 0
+                    } catch {
+                        Problem { message } => { error = message.clone() }
+                        std.sys.IoError { kind, .. } => { error = "Could not save scenario: ${kind.message()}" }
+                    }
+                    continue
+                }
+                .Performance { at } => {
+                    selected = at
+                    trial = g.performance(home)?
+                    save_changes(home, mut look, g.look)?
+                    if trial.is_none() { continue }
+                    if list.entries.is_empty() { error = "Import a scenario to try a run"; continue }
+                }
+                .Leave => { break }
+                // A scenario or a shared replay dropped on the list.
+                .Import { at } => {
+                    selected = at
+                    let path = if g.desk.is_empty() { g.clip.clone() } else { g.desk[0].window.dropped() }
+                    try {
+                        if is_shared(path) { g.watch_online(read_shared(path)?)?; continue }
+                        let name = import_scenario(home, path)?.name.clone()
+                        g.shelf.select(0)
+                        list = catalogue(home, start)?
+                        selected = list.entries.find_index({ b => b.base.name == name }) ?? 0
+                        if launch.name is .Some(kept) { fixed = list.entries.find_index({ b => std.text.lower(b.base.name) == std.text.lower(kept) }) ?? 0 }
+                    } catch {
+                        Problem { message } => { error = message.clone() }
+                        std.sys.IoError { kind, .. } => { error = "Could not read file: ${kind.message()}" }
+                    }
+                    continue
+                }
+                .Link { at } => {
+                    selected = at
+                    let link = g.desk[0].window.take_link()
+                    try { g.watch_from(home, link)? } catch {
+                        Problem { message } => { error = message.clone() }
+                    }
+                    continue
+                }
+                .Changed { at } => { selected = at; continue }
+                .Play { at } => { selected = at }
+                .Info { at } => { selected = at; g.show_guide(list.entries[at].base.guide()?)?; continue }
+                .Preview { at } => { selected = at; preview = true }
+            }
+            if !resume {
+                let entry = list.entries[selected].clone()
+                let setup = entry.setup()
+                try {
+                    let rules = make_rules(list.entries[selected].base, setup, if preview { random_seed()? } else { 0 }, look)?
+                    if preview { g.show_preview(rules)?; continue }
+                    if recent is .Some(n) {
+                        let .Some(k) = g.shelf.index.lookup(rules.variant) else { fail Problem { message: "No completed runs for this version and setup yet." } }
+                        let saved = runs.load(g.shelf.records[k].runs[n].id)?
+                        let report = results(runs, saved.meta.row(), saved.replay(0, 0)?, entry)
+                        match g.scorecard_with(runs, move report, false, q)? {
+                            .Exit | .Online | .Submit | .Share | .Watch | .Select | .Technique => { break }
+                            .Library => { continue }
+                            .Retry { next } => { choice = next }
+                        }
+                    }
+                    if setup != list.setups[selected] {
+                        write_tuning(home, list.entries[selected].base, setup)?
+                        list.setups[selected] = setup.clone()
+                    }
+                } catch {
+                    Problem { message } => { error = message.clone(); continue }
+                    _ => ?
+                }
+            }
+        }
+        ready = false
+        // Another scenario's paused run waits until this one starts, so looking at its ready screen loses nothing.
+        let held: Option<PausedRun> = if resume { .None } else { std.mem.replace(mut paused, .None) }
+        let held_label = std.mem.replace(mut g.shelf.paused, "")
+        let (rules, active) = if paused is .Some(saved) {
+            let rules = saved.rules.clone()
+            let active = saved.entry.clone()
+            trial = saved.trial.clone()
+            selected = list.entries.find_index({ e => e.key == active.key }) ?? selected
+            (rules, active)
+        } else {
+            let seed = match choice {
+                .Fixed { seed } => seed
+                .Random => random_seed()?
+                .Default => if launch.seed is .Some(s) && launch.name.is_some() && selected == fixed { s } else { random_seed()? }
+            }
+            choice = .Default
+            let rules = make_rules(list.entries[selected].base, list.setups[selected], seed, look)?
+            let active = list.entries[selected].clone()
+            (rules, active)
+        }
+        if trial is .Some(r) { r.apply_video(mut g.look); g.arrange() }
+        let played = play_attempt(mut g, rules, MODE_SESSION, mut paused, .Some(active), trial)?
+        if std.mem.replace(mut held, .None) is .Some(old) {
+            if played.is_none() && paused.is_none() {
+                paused = .Some(move old)
+                g.shelf.paused = move held_label
+            } else { runs.abandon(move old, mut latest)? }
+        }
+        if trial.is_some() {
+            // Keep the attempted mode in the replay, but restore only the controls the trial touched.
+            for i in [DISPLAY_MODE, ENHANCED_VSYNC, TEARING] { g.look.choices[i] = look.choices[i] }
+            g.look.numbers[FPS_LIMIT] = look.numbers[FPS_LIMIT]
+            g.arrange()
+        }
+        let done: Option<(Row, Run)> = .None
+        if played is .Some(p) && p.run.score.elapsed > 0 {
+            rules.sensitivity = p.sensitivity
+            rules.fov = p.fov
+            let row = runs.save_played(rules, p.look, p.run.score, p.events, "player", .Some(p.played))?
+            latest = .Some(row.clone())
+            g.shelf.board.finished(q, home, row)
+            if row.complete { g.shelf.scores(runs); done = .Some((row, p.run.clone())) }
+        }
+        save_changes(home, mut look, g.look)?
+        if g.closed { break }
+        if !(g.restart is .Default) { choice = g.restart; ready = true; continue }
+        if done is .Some(d) {
+            match g.scorecard_with(runs, move results(runs, d.0, d.1, active), true, q)? {
+                .Exit | .Online | .Submit | .Share | .Watch | .Select | .Technique => { break }
+                .Library => {}
+                .Retry { next } => { choice = next; ready = true }
+            }
+        }
+    }
+    if std.mem.replace(mut paused, .None) is .Some(old) { runs.abandon(move old, mut latest)? }
+    // The scorecard has settings of its own.
+    save_changes(home, mut look, g.look)?
+    latest
+}

@@ -1,0 +1,101 @@
+/// Keys and mouse buttons the player can assign, and their names.
+namespace aim
+
+/// Marks a mouse button. Everything else is a keysym.
+const MOUSE: u32 = 0x80000000
+const SETTINGS_KEY: u32 = 0xffbe
+const ESCAPE: u32 = 0xff1b
+const RETURN: u32 = 0xff0d
+const KEYPAD_ENTER: u32 = 0xff8d
+const SPACE: u32 = 32
+
+/// The actions, in the order of `Look.keys`.
+const FIRE: u64 = 0
+const START: u64 = 1
+const PAUSE: u64 = 2
+const RESTART: u64 = 3
+const AIMBOT: u64 = 4
+const RELOAD: u64 = 5
+const FORWARD: u64 = 6
+const SAME_SEED: u64 = 10
+const KEYS: [(str, u32); 11] = [("key_fire", 0x80000001), ("key_start", SPACE), ("key_pause", 'p'), ("key_restart", 'r'), ("key_aimbot", 'b'), ("key_reload", 'e'),
+    ("key_forward", 'w'), ("key_left", 'a'), ("key_back", 's'), ("key_right", 'd'), ("key_same_seed", 't')]
+
+/// Letters and signs go by their character, the rest by these.
+const KEY_NAMES: [(str, u32, str); 23] = [
+    ("space", SPACE, "Space"), ("backspace", 0xff08, "Backspace"), ("tab", 0xff09, "Tab"), ("enter", RETURN, "Enter"),
+    ("delete", 0xffff, "Delete"), ("capslock", 0xffe5, "Caps Lock"), ("insert", 0xff63, "Insert"), ("home", 0xff50, "Home"),
+    ("end", 0xff57, "End"), ("pageup", 0xff55, "Page Up"), ("pagedown", 0xff56, "Page Down"), ("left", 0xff51, "Left"),
+    ("up", 0xff52, "Up"), ("right", 0xff53, "Right"), ("down", 0xff54, "Down"), ("lshift", 0xffe1, "Left Shift"),
+    ("rshift", 0xffe2, "Right Shift"), ("lctrl", 0xffe3, "Left Ctrl"), ("rctrl", 0xffe4, "Right Ctrl"),
+    ("lalt", 0xffe9, "Left Alt"), ("ralt", 0xffea, "Right Alt"), ("lgui", 0xffeb, "Left Super"), ("rgui", 0xffec, "Right Super")
+]
+
+/// The number after `prefix`, if it is from `lo` to `hi`.
+fn numbered(name: str, prefix: str, lo: u64, hi: u64) -> Option<u32> {
+    if !name.starts_with(prefix) { return .None }
+    let n = std.num.parse_u64(name[prefix.len()..]) ?? { return .None }
+    if n < lo || n > hi { return .None }
+    .Some(n.to_u32())
+}
+
+/// Read a saved or typed name. Escape is reserved for navigation.
+fn key_code(name: str) -> Option<u32> {
+    let want = std.text.lower(name)
+    if want.len() == 1 && want.byte(0) > 32 && want.byte(0) < 127 { return .Some(want.byte(0).to_u32()) }
+    for k in KEY_NAMES { if k.0 == want { return .Some(k.1) } }
+    if numbered(want, "mouse", 1, 32) is .Some(n) { return .Some(MOUSE | n) }
+    if numbered(want, "f", 1, 12) is .Some(n) { return .Some(0xffbd + n) }
+    if numbered(want, "kp", 0, 9) is .Some(n) { return .Some(0xffb0 + n) }
+    if numbered(want, "key:", 1, 0x1fffffff) is .Some(n) { if n != ESCAPE { return .Some(n) } }
+    .None
+}
+
+/// The name in settings files, or the one in the menus.
+fn key_name(code: u32, shown: bool) -> str {
+    if (code & MOUSE) != 0 {
+        let n = code & 0xff
+        if !shown { return "mouse$n" }
+        return if n == 1 { "Left click" } else if n == 2 { "Middle click" } else if n == 3 { "Right click" } else { "Mouse $n" }
+    }
+    for k in KEY_NAMES { if k.1 == code { return if !shown { k.0.clone() } else if std.os.target() is .MacOs { k.2.replace("Super", "Command").replace("Alt", "Option") } else { k.2.clone() } } }
+    if code > 32 && code < 127 {
+        let out = ""
+        std.text.push_byte(mut out, code.to_u8())
+        return if shown { std.text.upper(out) } else { out }
+    }
+    if code > 0xffbd && code <= 0xffc9 { return "${if shown { "F" } else { "f" }}${code - 0xffbd}" }
+    if code >= 0xffb0 && code <= 0xffb9 { return "${if shown { "Keypad " } else { "kp" }}${code - 0xffb0}" }
+    "${if shown { "Key " } else { "key:" }}$code"
+}
+
+/// Two actions never share a key. The other one takes the old key.
+fn Look.rebind(mut l: Look, action: u64, code: u32) {
+    for i in 0..KEYS.len() { if l.keys[i] == code { l.keys[i] = l.keys[action] } }
+    l.keys[action] = code
+}
+
+/// A key or button going down or up, whichever device it is on.
+@derive(Copy) struct Press { code: u32, down: bool, at: u64 }
+
+fn press_of(e: screen.Event) -> Option<Press> {
+    match e {
+        .Button { button, down, at, .. } => .Some(Press { code: MOUSE | button, down: down, at: at })
+        .Key { sym, repeat: false, at, .. } => .Some(Press { code: sym, down: true, at: at })
+        .KeyUp { sym, at } => .Some(Press { code: sym, down: false, at: at })
+        _ => .None
+    }
+}
+
+/// Whether this event is the action's key going down.
+fn Look.pressed(l: Look, e: screen.Event, action: u64) -> bool {
+    if press_of(e) is .Some(p) { p.down && p.code == l.keys[action] } else { false }
+}
+
+test "key names read back as the same key" {
+    for code in [MOUSE | 1, MOUSE | 5, SPACE, 'p', ';', 0xffe1, 0xffbe, 0xffc9, 0xffb0, 0xfe03] {
+        assert key_code(key_name(code, false)) == .Some(code)
+    }
+    assert key_name(MOUSE | 2, true) == "Middle click" && key_name(0xffc2, true) == "F5" && key_code("Mouse2") == .Some(MOUSE | 2)
+    for bad in ["", "nope", "mouse0", "mouse33", "f13", "escape", "key:65307", "key:0"] { assert key_code(bad).is_none() }
+}

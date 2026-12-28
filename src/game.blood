@@ -1,0 +1,777 @@
+/// The game window: input, timing and the screens around a run. Drawing goes through `Canvas`, and the
+/// system's part is in screen/ and speaker/.
+namespace aim
+
+/// Services the window and sound need. `main` and tests provide it.
+bundle Stage = { screen.System, speaker.System, std.Unsafe }
+
+const MODE_LIST: u32 = 0
+const MODE_PLAY: u32 = 1
+const MODE_SESSION: u32 = 2
+const MODE_WATCH: u32 = 3
+const MODE_BENCHMARK: u32 = 4
+
+/// Inputs can reach us a few milliseconds after they happened. The run is only scored up to this many
+/// milliseconds ago, so that they still count from when they happened, whatever the frame rate.
+const SETTLE: u64 = 10
+
+/// `built` is which room the screen has.
+struct Desk { window: screen.Window, view: screen.Screen, built: u64 = 0 }
+
+struct Game {
+    shelf: Shelf = Shelf {}
+    look: Look, defaults: Look, mode: u32 = MODE_LIST, duration: u64 = 0, shape: u64 = 0
+    /// One, or none when headless.
+    desk: Vec<Desk>, canvas: Canvas, sound: Sound, pace: Pace, tally: WholePace = WholePace {}, watch: Watch = Watch {}
+    /// When this run began on the clock, less any pauses.
+    origin: u64 = 0, last_apply: u64 = 0
+    /// How far into the run the picture is, in nanoseconds.
+    now: u64 = 0
+    /// When this frame looked at the clock. It goes on after `now` stops at the run's end, while the last inputs settle.
+    looked: u64 = 0
+    closed: bool = false, to_list: bool = false
+    /// There is a new version in this one's place, to start once this has closed.
+    updated: bool = false
+    /// The player dropped this attempt to go again.
+    restart: SeedChoice = .Default
+    /// Keep replay overlays set for the next replay in this session.
+    graph: bool = false, show_mouse: bool = false
+    /// The aimbot key is down.
+    helping: bool = false
+    movement: bool = false, walking: [bool; 4] = [false; 4]
+    /// The monitors' names, as of the last look.
+    monitors: Vec<str> = []
+    /// The last menu drawn has reached the screen, and when it did.
+    shown: bool = true, shown_at: u64 = 0
+    /// Memory that only starting up or the last run needed has been given back.
+    trimmed: bool = false
+    /// Recorded inputs to feed in at their original pace, instead of a player.
+    script: Vec<Input> = [], cursor: u64 = 0
+    /// Nobody is playing, so menus ignore the mouse and keyboard. The window can still be closed.
+    unattended: bool = false
+    /// Where the pointer last was in a menu. The wheel scrolls what is under it.
+    mouse: [f64; 2] = [0.0, 0.0]
+    /// Headless only: what arrives during a run, and what each menu wait gets.
+    live: Vec<screen.Event> = [], typed: Vec<screen.Event> = [], clip: str = ""
+    /// The custom images last tried, and which of them could be used.
+    images: [str; 3], usable: [bool; 3] = [false; 3]
+    /// What the canvas shows, if it is a run, and how many pictures of one there have been.
+    sight: Option<Sight> = .None, drawn: u64 = 0
+}
+
+/// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
+@derive(Eq) struct Sight {
+    aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, mode: u32, duration: u64, shape: u64, meter: u64
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], usable: [bool; 3]
+}
+
+// The window's own errors, in words for the player.
+
+fn Desk.begin(mut d: Desk, playing: bool) -> bool needs { Stage, std.sys.Clock } fails { Problem } {
+    try {
+        if playing { d.window.turn(mut d.view)? }
+        d.view.begin(mut d.window, playing)?
+    } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+fn Desk.pump(mut d: Desk, ms: i32) needs { Stage, std.sys.Clock } fails { Problem } {
+    try { d.window.pump(ms)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+/// `picture` and `more` are as for `Screen.present`.
+fn Desk.present(mut d: Desk, c: Canvas, frame: screen.Frame) needs { Stage, std.sys.Clock } fails { Problem } {
+    try {
+        if d.built != c.built { d.view.build(c.corners, c.ends)?; d.built = c.built }
+        d.view.present(mut d.window, c.out, c.back, c.eye, frame)?
+        if frame.playing { d.view.finish(mut d.window)? }
+    } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+fn Desk.rest(mut d: Desk, at: u64) needs { Stage, std.sys.Clock } fails { Problem } {
+    try { d.view.rest(at)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+fn Desk.grab(mut d: Desk) needs { Stage } fails { Problem } {
+    try { d.window.grab()? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+/// Fill a monitor or not, and time frames to the screen, as the settings say.
+fn Desk.arrange(mut d: Desk, look: Look) needs { Stage } {
+    d.window.fill(look.choices[DISPLAY_MODE] == 1, look.numbers[DISPLAY])
+    // Without word of when frames are shown, it is plain VSync. A Mac times them in its own way.
+    let steady = look.choices[ENHANCED_VSYNC] == 1
+    let in_time = steady && d.window.can_time()
+    d.window.pace(screen.Pacing { in_time: in_time, tears: look.tears() })
+    d.window.watch_lag(look.choices[FPS_METER] == 0)
+    d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || look.numbers[FPS_LIMIT] != 0 })
+}
+
+fn refused(what: str, code: i32) -> Problem { Problem { message: screen.explain(what, code) } }
+
+fn open_desk(look: Look) -> Desk needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let letters = sheet()?
+    try {
+        let window = screen.Window.open("BreezyAim", 1280, 720)?
+        window.icon(unpack(ICON))
+        if look.choices[DISPLAY_MODE] == 1 {
+            window.fill(true, look.numbers[DISPLAY])
+            window.settle()?
+        }
+        let view = screen.Screen.open(window, SHEET_W, SHEET_H, letters)?
+        Desk { window: move window, view: move view }
+    } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+/// `AIM_HEADLESS` runs without a window, for tests. Menus then close at once.
+fn Game.open(look: Look) -> Game needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let g = Game { look: look.clone(), defaults: Look.defaults(), desk: [], canvas: Canvas.new(), sound: Sound {}, pace: Pace {}, images: ["", "", ""] }
+    if std.sys.Env.var("AIM_HEADLESS").is_none() { g.desk.push(open_desk(look)?) }
+    g.arrange()
+    g.load_images()?
+    g
+}
+
+fn Game.close(move g: Game) needs { Stage } fails { Problem } { g.close_window()? }
+
+fn Game.close_window(mut g: Game) needs { Stage } fails { Problem } {
+    g.sound.close()
+    while !g.desk.is_empty() {
+        let d = g.desk.pop_linear() ?? { return }
+        let Desk { window, view } = move d
+        try { screen.Screen.close(move view)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+        screen.Window.close(move window)
+    }
+}
+
+/// Read the custom images the settings name, if they changed. One that cannot be used leaves its surface plain.
+fn Game.load_images(mut g: Game) needs { Stage, std.sys.Fs } fails { Problem } {
+    for i in 0..3u64 {
+        if g.images[i] == g.look.images[i] { continue }
+        g.images[i] = g.look.images[i].clone()
+        let .Some(loaded) = load_image(g.images[i]) else { g.usable[i] = false; continue }
+        g.usable[i] = true
+        if g.desk.is_empty() { continue }
+        try { g.desk[0].view.hang(i + 1, loaded.w, loaded.h, loaded.pixels)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+    }
+}
+
+fn load_image(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    let bytes = std.sys.Fs.read(path) ?? { return .None }
+    // Look at the size before making room for the pixels.
+    let head = image.inspect(bytes, image.Caps.default()) ?? { return .None }
+    if head.w > 2048 || head.h > 2048 { return .None }
+    (try image.decode(bytes, image.Caps.default())).ok()
+}
+
+/// Apply the video settings to the window.
+fn Game.arrange(mut g: Game) needs { Stage } {
+    if g.desk.is_empty() { return }
+    g.desk[0].arrange(g.look)
+    g.monitors = g.desk[0].window.monitors()
+}
+
+fn Game.title(mut g: Game, title: str) needs { Stage } { if !g.desk.is_empty() { g.desk[0].window.title(title) } }
+
+/// Get ready for a picture the size of the window. It starts with `Canvas.room` or `Canvas.clear`.
+fn Game.start_canvas(mut g: Game) {
+    g.sight = .None
+    if g.desk.is_empty() { g.canvas.start(1280, 720) } else {
+        let size = g.desk[0].window.size()
+        g.canvas.d = g.desk[0].window.density()
+        g.canvas.start(size.0, size.1)
+    }
+    g.canvas.t = Skin.new(g.look.choices[ACCENT])
+    g.canvas.menu_size = g.look.choices[MENU_SIZE]
+}
+
+/// Put the canvas on the screen. While the window is hidden this can fail, and `wait` tries again.
+fn Game.show(mut g: Game) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.shown = g.desk.is_empty()
+    if g.shown || !g.desk[0].begin(false)? { return }
+    g.desk[0].present(g.canvas, screen.Frame {})?
+    g.shown = true
+    g.shown_at = std.sys.Clock.now()
+}
+
+/// Give back memory that only starting up or the last run needed, once a menu has stood still for a while.
+fn Game.settle(mut g: Game) needs { Stage, std.sys.Clock, std.sys.Fs } {
+    if g.shown && !g.trimmed && std.sys.Clock.now() >= g.shown_at + STILL_MS * MS { g.trimmed = true; screen.trim() }
+}
+
+/// How long a menu stands still before we tidy up behind it.
+const STILL_MS: u64 = 500
+
+/// Sleep until something happens.
+fn Game.wait(mut g: Game) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    loop {
+        let e = g.next_event()?
+        if !g.unattended || e is .Close | .Redraw { return e }
+    }
+}
+
+fn Game.next_event(mut g: Game) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    if g.desk.is_empty() { return g.typed.remove(0) ?? .Close }
+    loop {
+        if g.desk[0].window.next() is .Some(e) { return e }
+        if !g.shown { g.show()? }
+        g.settle()
+        g.desk[0].pump(if !g.shown { 50 } else if g.trimmed { -1 } else { STILL_MS.to_i32() })?
+    }
+}
+
+fn Game.poll(mut g: Game) -> Option<screen.Event> {
+    if !g.desk.is_empty() { return g.desk[0].window.next() }
+    if g.live.is_empty() { .None } else { (try g.live.remove(0)).ok() }
+}
+
+fn Game.free_mouse(mut g: Game) needs { Stage } { if !g.desk.is_empty() { g.desk[0].window.release() } }
+
+/// Keep the time an event happened. One so late that its time has been scored counts from the next tick instead,
+/// and both times are saved.
+fn Game.record(mut g: Game, mut events: Vec<Input>, e: Input, elapsed: u64) {
+    let input = e
+    input.timestamp = e.timestamp.saturating_sub(g.origin)
+    input.apply = std.num.max(g.last_apply, std.num.max(input.timestamp, elapsed * MS))
+    g.last_apply = input.apply
+    if input.apply < g.duration * MS { events.push(input) }
+}
+
+fn button_input(at: u64, button: u32, down: bool) -> Input {
+    Input { timestamp: at, apply: 0, dx: 0.0, dy: 0.0, button: button, down: if down { 1 } else { 0 } }
+}
+
+/// Show the settings, which are also the pause menu. Aim changes made while paused join the run's inputs, after any
+/// that came before the pause. False when the player leaves instead.
+fn Game.edit_settings(mut g: Game, mut events: Vec<Input>, scene: Option<view Run>, elapsed: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let before: [f64; 4] = g.look.aim()
+    let left = g.settings_menu(scene)?
+    match left {
+        .Closed => { g.closed = true }
+        .Scenarios => { g.to_list = true }
+        .Restart => g.restart_with(.Random)
+        .SameSeed => { if scene is .Some(run) { g.restart_with(.Fixed { seed: run.seed }) } }
+        .Performance | .Done | .Firing => {}
+    }
+    if g.closed || g.to_list { return false }
+    if scene.is_none() { return true }
+    g.resume_play(mut events, elapsed, before, left is .Firing)?
+    true
+}
+
+fn Game.resume_play(mut g: Game, mut events: Vec<Input>, elapsed: u64, before: [f64; 4], firing: bool) needs { Stage, std.sys.Clock, std.sys.Env } fails { Problem } {
+    if g.mode != MODE_WATCH {
+        let after: [f64; 4] = g.look.aim()
+        for i in 0..4u64 {
+            if before[i] == after[i] { continue }
+            let bits = after[i].to_bits()
+            let change = button_input(g.origin + elapsed * MS, AIM_SENS + i.to_u32(), false)
+            change.dx = std.f32.from_bits((bits & 0xffffffff).to_u32())
+            change.dy = std.f32.from_bits((bits >> 32).to_u32())
+            g.record(mut events, change, elapsed)
+        }
+    }
+    g.set_off(mut events, elapsed, firing)?
+}
+
+/// Restarting drops the attempt and goes straight to the ready screen of the next.
+fn Game.restart_with(mut g: Game, choice: SeedChoice) {
+    g.restart = choice
+    g.to_list = true
+}
+
+fn Game.wants_restart(mut g: Game, e: screen.Event, seed: u64) -> bool {
+    if g.mode != MODE_SESSION { return false }
+    if g.look.pressed(e, RESTART) { g.restart_with(.Random); return true }
+    if g.look.pressed(e, SAME_SEED) { g.restart_with(.Fixed { seed: seed }); return true }
+    false
+}
+
+/// A key or button during a run.
+fn Game.press(mut g: Game, mut events: Vec<Input>, e: screen.Event, elapsed: u64, shown: Run) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(p) = press_of(e) else { return }
+    if p.down && p.code == ESCAPE && g.mode == MODE_SESSION {
+        g.now = g.pause_inputs(mut events, elapsed) * MS
+        g.to_list = true
+        return
+    }
+    if g.wants_restart(e, shown.seed) { return }
+    if p.down && (p.code == ESCAPE || p.code == g.look.keys[PAUSE]) { g.pause(mut events, elapsed, shown)?; return }
+    if g.mode == MODE_WATCH { return }
+    if g.movement {
+        for i in 0..4u64 {
+            if p.code != g.look.keys[FORWARD + i] { continue }
+            if g.walking[i] != p.down { g.record(mut events, button_input(p.at, WALK + i.to_u32(), p.down), elapsed) }
+            g.walking[i] = p.down
+            return
+        }
+    }
+    if p.code == g.look.keys[FIRE] {
+        // Recordings call the trigger button 1, whatever it is bound to.
+        g.record(mut events, button_input(p.at, 1, p.down), elapsed)
+    } else if p.code == g.look.keys[AIMBOT] {
+        if p.down != g.helping { g.record(mut events, button_input(p.at, AIM_BOT, p.down), elapsed) }
+        g.helping = p.down
+    } else if p.code == g.look.keys[RELOAD] {
+        if p.down { g.record(mut events, button_input(p.at, AIM_RELOAD, true), elapsed) }
+    } else if (p.code & MOUSE) != 0 && p.code != (MOUSE | 1) {
+        g.record(mut events, button_input(p.at, p.code & 0xff, p.down), elapsed)
+    }
+}
+
+/// Stop both clocks and show the pause menu until the player resumes or leaves. `scored` is how far the run has
+/// been scored, but it stops at the present.
+fn Game.pause(mut g: Game, mut events: Vec<Input>, scored: u64, shown: Run) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let elapsed = g.pause_inputs(mut events, scored)
+    g.now = elapsed * MS
+    let _ = g.edit_settings(mut events, .Some(shown), elapsed)?
+}
+
+/// Release held inputs at the pause boundary, regardless of which menu opens.
+fn Game.pause_inputs(mut g: Game, mut events: Vec<Input>, scored: u64) -> u64 needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let elapsed = std.num.max(scored, g.time() / MS)
+    g.end_watch()
+    g.stop()
+    if g.mode != MODE_WATCH { g.record(mut events, button_input(g.origin + elapsed * MS, 1, false), elapsed) }
+    if g.helping { g.record(mut events, button_input(g.origin + elapsed * MS, AIM_BOT, false), elapsed) }
+    g.helping = false
+    for i in 0..4u64 {
+        if g.walking[i] { g.record(mut events, button_input(g.origin + elapsed * MS, WALK + i.to_u32(), false), elapsed) }
+    }
+    g.walking = [false; 4]
+    elapsed
+}
+
+/// Start the clocks, or start them again.
+fn Game.set_off(mut g: Game, mut events: Vec<Input>, elapsed: u64, firing: bool) needs { Stage, std.sys.Clock, std.sys.Env } fails { Problem } {
+    let playing = g.mode != MODE_WATCH
+    g.sound.begin(g.look, elapsed > 0)
+    if playing && !g.desk.is_empty() { g.desk[0].grab()? }
+    g.pace = Pace {}
+    g.watch.restart()
+    g.origin = std.sys.Clock.now() - elapsed * MS
+    if playing && g.movement {
+        for i in 0..4u64 {
+            if g.walking[i] { g.record(mut events, button_input(g.origin + elapsed * MS, WALK + i.to_u32(), true), elapsed) }
+        }
+    }
+    if playing && firing { g.record(mut events, button_input(g.origin + elapsed * MS, 1, true), elapsed) }
+}
+
+/// The ready screen, which shows the run before it starts. The clocks wait until the player starts or leaves.
+fn Game.stand_by(mut g: Game, mut events: Vec<Input>, first: Run, title: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.stop()
+    let ed = Editor {}
+    g.draw_stand_by(first, title)?
+    g.sound.rest(g.look)
+    loop {
+        let e = g.wait()?
+        if e is .Close { g.closed = true; return }
+        let act = Act.None
+        let p = g.stand_by_place()
+        if e is .Button { button: 1, down: true, x, y, .. } {
+            act = g.ready_hit(x, y)
+        }
+        if ed.field.is_some() && (act == Act.None || act is .Edit) {
+            if e is .Point && !ed.dragging { continue }
+            let result = Edited.Still
+            if e is .Button { button: 1, down, x, .. } {
+                ed.dragging = down && act is .Edit
+                if ed.dragging {
+                    ed.cursor = ed.seed_at((x - p.x) / p.s)
+                    ed.anchor = ed.cursor
+                } else if down { result = .Cancelled }
+            } else if e is .Point { x, .. } {
+                ed.cursor = ed.seed_at((x - p.x) / p.s)
+            } else if e is .Key {
+                result = ed.handle(mut g, e, 0.0, 0.0)?
+            } else if e is .Blur { result = .Cancelled }
+            match result {
+                .Still => {}
+                .Cancelled => { ed = Editor {} }
+                .Done => {
+                    if (try std.num.parse_u64(ed.text.trim())).ok() is .Some(seed) {
+                        g.restart_with(.Fixed { seed: seed })
+                        return
+                    }
+                    ed.notice = "Enter 0 to 18446744073709551615"
+                }
+            }
+            g.draw_ready(first, title, ed)?
+            continue
+        }
+        let start = g.look.pressed(e, START)
+        let fired = g.look.pressed(e, FIRE)
+        let settings = e is .Key { sym: ESCAPE, repeat: false, .. }
+        if settings && g.mode == MODE_SESSION { g.to_list = true; return }
+        if act != Act.None {
+            ed = Editor {}
+            // The buttons come before whatever the click is bound to.
+            start = false
+            fired = false
+            if act is .Edit {
+                ed.start(.Seed, "${first.seed}")
+                g.walking = [false; 4]
+                g.draw_ready(first, title, ed)?
+                continue
+            }
+            if act is .Restart { g.restart_with(.Random); return }
+            settings = act is .Open
+            if act is .ToList { g.to_list = true; return }
+        }
+        if !settings && g.wants_restart(e, first.seed) { return }
+        if g.movement && g.mode != MODE_WATCH {
+            if press_of(e) is .Some(p) {
+                for i in 0..4u64 { if p.code == g.look.keys[FORWARD + i] { g.walking[i] = p.down } }
+            }
+            if settings || e is .Blur { g.walking = [false; 4] }
+        }
+        if settings && !g.edit_settings(mut events, .None, 0)? { return }
+        if settings || e is .Redraw { g.draw_stand_by(first, title)? }
+        if start || fired { g.set_off(mut events, 0, fired)?; return }
+    }
+}
+
+fn Game.prepare(mut g: Game, c: Config, mode: u32) {
+    g.movement = c.arms.walking()
+    g.walking = [false; 4]
+    g.mode = mode
+    g.duration = c.duration
+    g.shape = c.shape
+    g.last_apply = 0
+    g.now = 0
+    g.cursor = 0
+    g.pace = Pace {}
+    g.tally = WholePace {}
+    g.to_list = false
+    g.restart = .Default
+    g.helping = false
+    g.look.sensitivity = c.sensitivity
+    g.look.fov = c.fov
+}
+
+/// Show the ready screen. True once the run starts, with the first press already in `events`.
+fn Game.ready(mut g: Game, mut events: Vec<Input>, c: Config, mode: u32, title: str) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.prepare(c, mode)
+    g.title(title)
+    g.stand_by(mut events, Run.new(c), title)?
+    !g.closed && !g.to_list
+}
+
+/// Start at once and feed in recorded inputs. The player's own do nothing.
+fn Game.benchmark(mut g: Game, c: Config, inputs: [Input], begin: u64) needs { Stage, std.sys.Clock, std.sys.Env } {
+    g.prepare(c, MODE_BENCHMARK)
+    g.script = inputs.to_vec()
+    g.sound.begin(g.look, false)
+    g.pace = Pace {}
+    g.origin = std.sys.Clock.now() - begin * MS
+}
+
+/// Nanoseconds into the run, which ends on time.
+fn Game.time(g: Game) -> u64 needs { std.sys.Clock } { std.num.min(std.sys.Clock.now().saturating_sub(g.origin), g.duration * MS) }
+
+/// One frame: take in what has happened, score what has settled and draw the present. `shown` is the run as drawn.
+/// `None` once the player leaves, otherwise whether it reached the screen.
+fn Game.play(mut g: Game, mut run: Run, mut shown: Run, c: Config, mut events: Vec<Input>) -> Option<bool> needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(until) = g.frame(mut events, run.score.elapsed, shown)? else { return .None }
+    run.advance(c, events, until)
+    shown.look_ahead(run, c, events, g.now)
+    g.watch.look(g.looked)
+    let drew = g.draw(shown)?
+    if drew { g.drew() }
+    .Some(drew)
+}
+
+/// Take in what has happened, then say how far the run can be scored. `None` once the player leaves.
+fn Game.frame(mut g: Game, mut events: Vec<Input>, elapsed: u64, shown: Run) -> Option<u64> needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    if !g.desk.is_empty() {
+        // Wait for a free image first, so the input is as fresh as it can be.
+        g.desk[0].begin(true)?
+        g.desk[0].pump(0)?
+    }
+    let now = std.sys.Clock.now()
+    while g.cursor < g.script.len() && g.origin + g.script[g.cursor].timestamp <= now {
+        let input = g.script[g.cursor]
+        input.timestamp += g.origin
+        g.record(mut events, input, elapsed)
+        g.cursor += 1
+    }
+    while !g.closed && !g.to_list {
+        let .Some(e) = g.poll() else { break }
+        if e is .Close { g.closed = true; break }
+        if g.mode == MODE_BENCHMARK { continue }
+        match e {
+            .Blur => g.pause(mut events, elapsed, shown)?
+            .Motion { dx, dy, at } => {
+                let along = if g.look.choices[INVERT_Y] == 1 { -dy } else { dy }
+                if g.mode != MODE_WATCH { g.record(mut events, Input { timestamp: at, apply: 0, dx: dx, dy: along, button: 0, down: 0 }, elapsed) }
+            }
+            .Wheel { dx, dy, at } => {
+                if g.mode != MODE_WATCH { g.record(mut events, Input { timestamp: at, apply: 0, dx: dx, dy: dy, button: 256, down: 0 }, elapsed) }
+            }
+            _ => g.press(mut events, e, elapsed, shown)?
+        }
+    }
+    if g.closed || g.to_list { return .None }
+    let at = std.sys.Clock.now()
+    g.looked = at
+    g.now = std.num.min(at.saturating_sub(g.origin), g.duration * MS)
+    .Some(std.num.min(at.saturating_sub(g.origin + SETTLE * MS) / MS, g.duration))
+}
+
+/// The run is over. The next screen closes the sound once it is drawn.
+fn Game.stop(mut g: Game) needs { Stage } {
+    g.sound.stop()
+    g.free_mouse()
+    g.trimmed = false
+}
+
+/// Keep the pause menu open so that its idle use can be measured.
+fn Game.linger(mut g: Game, shown: Run) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let m = Menu { paused: true }
+    g.draw_menu(m, .Some(shown))?
+    g.sound.rest(g.look)
+    loop {
+        let e = g.wait()?
+        if e is .Close { return }
+        if e is .Redraw { g.draw_menu(m, .Some(shown))? }
+    }
+}
+
+/// How long each frame took to make, which leaves out any `waited` for its time. Its room is fixed, so measuring never allocates.
+const BINS: u64 = 2000
+const BIN_NS: u64 = 10000
+struct Pace { last: u64 = 0, since: u64 = 0, due: u64 = 0, frames: u64 = 0, waited: u64 = 0, waits: u64 = 0, bins: [u32; 2001] = [0; 2001], text: str = "" }
+
+/// A frame came at `now`, after `waited` in all. True when it is time to `write` about the last half second.
+fn Pace.count(mut p: Pace, now: u64, waited: u64) -> bool {
+    if p.last == 0 { p.since = now } else {
+        let waits = waited.saturating_sub(p.waited)
+        p.waits += waits
+        p.bins[std.num.min((now - p.last).saturating_sub(waits) / BIN_NS, BINS)] += 1
+        p.frames += 1
+    }
+    p.last = now
+    p.waited = waited
+    now - p.since >= 500 * MS
+}
+
+/// The bin that the slowest 1% of `frames` starts after.
+fn p99_bin(bins: [u32], frames: u64) -> u64 {
+    let bin = BINS
+    let slow = bins[bin].to_u64()
+    while bin > 0 && slow * 100 <= frames {
+        bin -= 1
+        slow += bins[bin].to_u64()
+    }
+    bin
+}
+
+/// The same as `Pace` over the whole run, a half second at a time, for the replay's notes.
+struct WholePace { frames: u64 = 0, time: u64 = 0, lag: u64 = 0, lags: u64 = 0, bins: [u32; 2001] = [0; 2001] }
+
+fn WholePace.add(mut t: WholePace, p: Pace, lag: Option<u64>) {
+    t.frames += p.frames
+    t.time += p.last - p.since
+    for i in 0..=BINS { t.bins[i] += p.bins[i] }
+    if lag is .Some(ns) { t.lag += ns; t.lags += 1 }
+}
+
+/// How the run that just ended was played. Pausing moves the start of the run along by `paused` in all. The mouse is for the caller to add.
+fn Game.played(g: Game, began: std.time.Timestamp, paused: u64) -> Telemetry needs { Stage, std.sys.Clock } {
+    let t: view WholePace = g.tally
+    let size = if g.desk.is_empty() { (1280u32, 720u32) } else { g.desk[0].window.size() }
+    let period = if g.desk.is_empty() { 0 } else { g.desk[0].window.interval() }
+    Telemetry {
+        started: std.time.format_civil(std.time.at_offset(began, 0), "%Y-%m-%dT%H:%M:%SZ"), utc_offset_min: (std.sys.Clock.zone_offset(began) ?? 0) / 60
+        paused_ms: paused / MS, system: if std.os.target() is .Wasm { "web" } else if std.os.target() is .MacOs { "macos" } else if std.os.target() is .Windows { "windows" } else { "linux" }
+        width: size.0, height: size.1, refresh_hz: if period == 0 { 0.0 } else { round_to(1000000000.0 / period.to_f64(), 2) }
+        fps: if t.time == 0 { 0.0 } else { round_to(t.frames.to_f64() * 1000000000.0 / t.time.to_f64(), 1) }
+        frame_p99_ms: if t.frames == 0 { 0.0 } else { round_to((p99_bin(t.bins, t.frames) + 1).to_f64() * 0.01, 2) }
+        input_lag_ms: if t.lags == 0 { .None } else { .Some(round_to((t.lag / t.lags).to_f64() / 1000000.0, 2)) }
+        mouse_hz: 0.0, mouse_adjusted: false
+    }
+}
+
+/// How often the mouse reports while it moves, from the middle one of the times between reports. 0 for hardly any.
+fn report_rate(events: [Input]) -> f64 {
+    let gaps: Vec<u64> = []
+    let last: u64 = 0
+    for e in events {
+        if e.button != 0 { continue }
+        if last != 0 && e.timestamp > last { gaps.push(e.timestamp - last) }
+        last = e.timestamp
+    }
+    if gaps.len() < 50 { return 0.0 }
+    gaps.sort()
+    round_to(1000000000.0 / gaps[gaps.len() / 2].to_f64(), 0)
+}
+
+/// FPS and input `lag`, and below that where the time of a frame goes.
+fn Pace.write(mut p: Pace, lag: Option<u64>) {
+    let bin = p99_bin(p.bins, p.frames)
+    p.text.clear()
+    std.text.push_u64(mut p.text, (p.frames * 1000 * MS + (p.last - p.since) / 2) / (p.last - p.since))
+    p.text.push(" FPS")
+    if lag is .Some(ns) {
+        p.text.push("  INPUT LAG ")
+        std.text.push_f64(mut p.text, ns.to_f64() / MS.to_f64(), 1)
+        p.text.push(" MS")
+    }
+    p.text.push(if bin == BINS { "\nFRAME TIME >" } else { "\nFRAME TIME " })
+    std.text.push_f64(mut p.text, std.num.min(bin + 1, BINS).to_f64() * 0.01, 2)
+    p.text.push(" MS (P99)")
+    let wait = p.waits / p.frames
+    if wait >= BIN_NS {
+        p.text.push("  WAIT ")
+        std.text.push_f64(mut p.text, wait.to_f64() / MS.to_f64(), 2)
+        p.text.push(" MS")
+    }
+    p.since = p.last
+    p.frames = 0
+    p.waits = 0
+    p.bins = [0; 2001]
+}
+
+/// When the next frame is due at `now` for this many a second. A late frame does not delay the ones after it.
+fn Pace.next(mut p: Pace, fps: u32, now: u64) -> u64 {
+    p.due = std.num.max(p.due + 1000 * MS / fps.to_u64(), now)
+    p.due
+}
+
+/// Draw the run as it stands. False when the screen has no image free, as when the window is hidden.
+fn Game.draw(mut g: Game, run: Run) -> bool needs { Stage, std.sys.Clock, std.sys.Env } fails { Problem } {
+    g.sound.score(g.look, run.score, g.looked)
+    // A pause just now may have used the image this frame began with.
+    if !g.desk.is_empty() && !g.desk[0].view.held() { return false }
+    g.picture(run)
+    let limit = if g.look.keeps_pace() { 0 } else { g.look.numbers[FPS_LIMIT] }
+    let more = !g.look.keeps_pace() && limit == 0 && run.score.elapsed < g.duration
+    if !g.desk.is_empty() { g.desk[0].present(g.canvas, screen.Frame { picture: g.drawn, playing: true, more: more })? }
+    let waited = if g.desk.is_empty() { 0 } else { g.desk[0].view.waited() }
+    if g.pace.count(std.sys.Clock.now(), waited) {
+        let lag: Option<u64> = if g.desk.is_empty() { .None } else { g.desk[0].window.take_lag() }
+        g.tally.add(g.pace, lag)
+        g.pace.write(lag)
+    }
+    if limit != 0 {
+        let due = g.pace.next(limit, std.sys.Clock.now())
+        if g.desk.is_empty() { screen.wait_until(due) } else { g.desk[0].rest(due)? }
+    }
+    true
+}
+
+/// Build the run's triangles, unless they would only be the same again. Most frames come between two 1 ms steps and
+/// two reports of the mouse, and then nothing has moved.
+fn Game.picture(mut g: Game, run: Run) {
+    let size = if g.desk.is_empty() { (1280u32, 720u32) } else { g.desk[0].window.size() }
+    let density = if g.desk.is_empty() { 1.0 } else { g.desk[0].window.density() }
+    let sight = Sight {
+        aim: run.aim, target: run.target, elapsed: run.score.elapsed, hit: run.score.hit, assisted: run.assisted, mode: g.mode, duration: g.duration, shape: g.shape, meter: g.pace.since
+        size: size, density: density, fov: g.look.fov, choices: g.look.choices, numbers: g.look.numbers, usable: g.usable
+    }
+    if g.sight is .Some(previous) && previous == sight { return }
+    g.start_canvas()
+    g.draw_run(run)
+    g.sight = .Some(sight)
+    g.drawn += 1
+}
+
+fn Game.draw_run(mut g: Game, run: Run) {
+    g.draw_review(run, [])
+}
+
+fn Game.draw_review(mut g: Game, run: Run, trail: [Aim]) {
+    g.draw_scene(run, trail, 0.0)
+}
+
+fn Game.draw_scene(mut g: Game, run: Run, trail: [Aim], meter_top: f64) {
+    g.draw_arena(run, true, trail)
+    if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
+    if run.magazine > 0.0 { g.canvas.magazine(run) }
+    g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top }, g.pace.text)
+}
+
+fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
+    let view = camera(run.aim.yaw, run.aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
+    view.x = run.player.x / run.room_unit
+    view.z = run.player.z / run.room_unit
+    if run.score.movement { view.boundary = run.limit / run.room_unit }
+    g.canvas.room(view, g.look, g.usable)
+    let on = run.on_target()
+    if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if bars { .Some(1.0) } else { .None }) } else { g.draw_foes(run, bars) }
+    if !trail.is_empty() { g.draw_trail(run.aim, trail) }
+    g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, on, g.canvas.d)
+}
+
+/// Every live target, the furthest first.
+fn Game.draw_foes(mut g: Game, run: Run, bars: bool) {
+    let hit = run.under()
+    let done: u64 = 0
+    for _ in 0..run.foes.len() {
+        let next: Option<u64> = .None
+        for i in 0..run.foes.len() {
+            if (done >> i) & 1 == 1 || run.foes[i].dead { continue }
+            if next is .Some(j) && run.foes[j].depth >= run.foes[i].depth { continue }
+            next = .Some(i)
+        }
+        let .Some(i) = next else { break }
+        done |= 1 << i
+        g.draw_target(run.aim, run.foes[i].target, hit == .Some(i), if !bars { .None } else if run.foes[i].full > 0.0 { .Some(run.foes[i].left / run.foes[i].full) } else { .Some(1.0) })
+    }
+}
+
+/// Camera coordinates shared by the targets and the recorded aim path.
+fn Camera.direction(view: Camera, aim: Aim, yaw: f64, pitch: f64) -> (f64, f64, f64) {
+    let a = yaw - aim.yaw
+    let flat = std.f64.cos(pitch)
+    let x = std.f64.sin(a) * flat
+    let y = view.sp * std.f64.cos(a) * flat - view.cp * std.f64.sin(pitch)
+    let z = view.cp * std.f64.cos(a) * flat + view.sp * std.f64.sin(pitch)
+    (x, y, z)
+}
+
+/// One target and its health bar, or a mark at the edge that points to it. `health` goes from 0 to 1, or leaves out the bar.
+priv fn Game.draw_target(mut g: Game, aim: Aim, t: Target, on: bool, health: Option<f64>) {
+    let w = g.canvas.w
+    let d = g.canvas.d
+    let cx = w / 2.0
+    let cy = g.canvas.h / 2.0
+    let view = camera(aim.yaw, aim.pitch, g.look.fov, w, g.canvas.h)
+    let f = cx * view.fx
+
+    let (x, y, z) = view.direction(aim, t.yaw, t.pitch)
+    let r = f * (if g.shape != 0 { std.f64.sin(t.radius) } else { std.f64.tan(t.radius) }) / std.f64.max(0.01, z)
+    let reach_x = cx + (if g.shape == 2 { 2.0 * r } else { r })
+    let reach_y = cy + (if g.shape == 1 { 2.0 * r } else { r })
+    if z > 0.01 && std.f64.abs(f * x / z) < reach_x && std.f64.abs(f * y / z) < reach_y {
+        g.canvas.target(cx + f * x / z, cy + f * y / z, r, g.shape, g.look, on)
+        let bars = g.look.choices[HEALTH_BARS]
+        if health is .Some(left) && (bars == 0 || (bars == 1 && left < 1.0)) {
+            g.canvas.health(cx + f * x / z, cy + f * y / z - (if g.shape == 1 { 2.0 * r } else { r }), if g.shape == 2 { 2.0 * r } else { r }, left)
+        }
+    } else if g.look.choices[SHOW_MARKER] == 0 {
+        // Out of view: point towards it from the edge.
+        let k = 0.9 / std.f64.max(0.00000001, std.f64.max(std.f64.abs(x) / cx, std.f64.abs(y) / cy))
+        g.canvas.fill(cx + x * k - 4.0 * d, cy + y * k - 4.0 * d, 8.0 * d, 8.0 * d, 0xff7969)
+    }
+}
+
+/// What the benchmark reports about the window.
+fn Game.describe(g: Game) -> (str, u32, u32) {
+    if g.desk.is_empty() { return ("none, headless", 1280, 720) }
+    let size = g.desk[0].window.size()
+    (screen.renderer(), size.0, size.1)
+}
+
+/// Wall time and memory use so far, page faults and preemptions.
+@derive(Copy) struct Usage { at: u64 = 0, rss: u64 = 0, faults: i64 = 0, preemptions: i64 = 0 }
+
+fn Usage.now() -> Usage needs { screen.System, std.sys.Clock } {
+    // getrusage's `struct rusage`: 4 words of time, then 14 counters.
+    let r: [i64; 18] = [0; 18]
+    // Windows keeps no such counts, so they stay 0 there.
+    if !(std.os.target() is .Windows) { let _ = screen.C.getrusage(0, mut r) }
+    Usage { rss: std.perf.rss_bytes() ?? 0, faults: r[8] + r[9], preemptions: r[17], at: std.sys.Clock.now() }
+}
+

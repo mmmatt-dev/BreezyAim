@@ -1,0 +1,289 @@
+/// Guns, health, several targets and points.
+namespace aim
+
+/// Still targets straight ahead, 10 m away.
+fn stand(health: Option<Num>, weapon: Weapon, score: Scoring) -> Scenario {
+    Scenario { id: .Some("still"), name: "Still", radius: whole(30), near: whole(1000), far: whole(1000), seconds: whole(10), speed: whole(0), chance: whole(0)
+        health: health, targets: .Some(Group {}), weapon: .Some(weapon.clone()), score: .Some(score.clone()) }
+}
+
+fn play_through(s: Scenario, events: [Input]) -> Run fails { Problem } { simulate(make_rules(s, Setup {}, 5, Look.defaults())?, events) }
+
+/// Press or let go of the trigger, or press another key, at so many milliseconds.
+fn trigger(ms: u64, down: bool) -> Input { press_at(ms * MS, if down { 1 } else { 0 }) }
+fn close_to(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.0001 }
+
+test "a beam does damage over time, runs out and reloads" {
+    // 100 a second for 2 seconds, then 1 to reload, for 10 seconds.
+    let r = play_through(stand(.None, Weapon { ammo: 2.0, reload: 1.0 }, Scoring {}), [trigger(0, true)])?
+    assert close_to(r.score.points, 700.0) && r.score.kills == 0 && r.score.shots == 0
+    // It gives nothing while it reloads, and letting go keeps what is left.
+    let half = play_through(stand(.None, Weapon { ammo: 2.0, reload: 1.0 }, Scoring {}), [trigger(0, true), trigger(1500, false), trigger(5000, true), trigger(6000, false)])?
+    assert close_to(half.score.points, 200.0)
+}
+
+test "a kill gives points for the health that was there, and the next target comes after a wait" {
+    let s = stand(.Some(whole(100)), Weapon { damage: 400.0 }, Scoring {})
+    s.targets = .Some(Group { respawn: 0.75 })
+    // A quarter of a second to kill, then the wait, ten times.
+    let r = play_through(s, [trigger(0, true)])?
+    assert r.score.kills == 10 && close_to(r.score.points, 1000.0)
+    let run = Run.new(make_rules(s, Setup {}, 5, Look.defaults())?.engine())
+    let c = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    run.advance(c, [trigger(0, true)], 300)
+    assert run.empty && !run.on_target() && run.foes[0].dead
+    run.advance(c, [trigger(0, true)], 1010)
+    assert !run.empty && run.on_target() && run.foes[0].left < 100.0
+}
+
+test "a click gun fires once for each press, as fast as it can and no faster" {
+    let presses: Vec<Input> = []
+    // Ten presses, 100 ms apart, but it only shoots 5 times a second.
+    for i in 0..10u64 { presses.push(trigger(i * 100, true)); presses.push(trigger(i * 100 + 50, false)) }
+    let slow = play_through(stand(.None, Weapon { fires: "click", damage: 10.0, rate: 5.0 }, Scoring {}), presses)?
+    assert slow.score.shots == 5 && slow.score.landed == 5 && slow.score.points == 50.0
+    // Held down, it fires once, and an automatic gun goes on.
+    let held = [trigger(0, true)]
+    assert play_through(stand(.None, Weapon { fires: "click" }, Scoring {}), held)?.score.shots == 1
+    assert play_through(stand(.None, Weapon { fires: "auto", rate: 5.0 }, Scoring {}), held)?.score.shots == 50
+}
+
+test "shots run out, and reloading early takes as long" {
+    let gun = Weapon { fires: "auto", rate: 10.0, ammo: 5.0, reload: 1.5 }
+    // Five shots take 0.4 s, then a reload: one magazine every 1.9 s, so six of them.
+    let r = play_through(stand(.None, gun, Scoring { by: "hits" }), [trigger(0, true)])?
+    assert r.score.shots == 30 && r.score.points == 30.0
+    let reload = trigger(150, true)
+    reload.button = AIM_RELOAD
+    let early = play_through(stand(.None, gun, Scoring { by: "hits" }), [trigger(0, true), reload, trigger(1700, false)])?
+    assert early.score.shots == 3
+}
+
+test "missing costs points, jams the gun and counts against accuracy" {
+    // Look away, then shoot five times.
+    let events: Vec<Input> = [move_at(0, 900.0, 0.0)]
+    for i in 0..5u64 { events.push(trigger(100 + i * 100, true)); events.push(trigger(150 + i * 100, false)) }
+    let gun = Weapon { fires: "click", rate: 10.0 }
+    let r = play_through(stand(.None, gun, Scoring { by: "hits", miss: 20.0 }), events)?
+    assert r.score.shots == 5 && r.score.landed == 0 && r.score.value() == -100.0 && points(r.score.value()) == "-100"
+    gun.jam = 0.25
+    assert play_through(stand(.None, gun, Scoring { by: "hits" }), events)?.score.shots == 2
+    // Half of the shots hit, so the points are halved too.
+    let both = [trigger(0, true), trigger(50, false), move_at(60 * MS, 900.0, 0.0), trigger(200, true), trigger(250, false)]
+    gun.jam = 0.0
+    let strict = play_through(stand(.None, gun, Scoring { by: "hits", each: 100.0, accuracy: true }), both)?
+    assert strict.score.points == 100.0 && strict.score.value() == 50.0
+    // A beam loses points by the second.
+    let beam = play_through(stand(.None, Weapon {}, Scoring { by: "time", each: 100.0, miss: 50.0 }), [trigger(0, true), move_at(4000 * MS, 900.0, 0.0), trigger(6000, false)])?
+    assert close_to(beam.score.points, 400.0 - 100.0)
+}
+
+test "targets appear in their area, apart from each other, and the same seed gives the same run" {
+    for s in range_drafts() {
+        for seed in 0..8u64 {
+            let rules = make_rules(s, Setup {}, seed, Look.defaults())?
+            let c = rules.engine()
+            let run = Run.new(c)
+            assert run.foes.len() == c.arms.count
+            for i in 0..run.foes.len() { for j in 0..i { assert clear(run.foes[i].target, run.foes[j].target, 0.0) } }
+            // Hold the aimbot and the trigger, clicking all the time.
+            let events: Vec<Input> = [setting_at(0, AIM_BOT, 0.0)]
+            events[0].down = 1
+            for k in 0..300u64 { events.push(trigger(k * 200 + 10, true)); events.push(trigger(k * 200 + 90, false)) }
+            run.advance(c, events, c.duration)
+            assert run.score.value() > 0.0 && (run.score.accuracy() ?? 0.0) > 90.0
+            let group = s.targets ?? Group {}
+            for f in run.foes { assert std.f64.abs(f.home * 1000.0) <= group.wide + 0.001 && std.f64.abs(f.bot.offset) <= group.high }
+            // In uneven steps, with a picture ahead of each, as in play.
+            let bitty = Run.new(c)
+            let shown = Run.new(c)
+            let at: u64 = 0
+            while at < 8000 { at += 7; bitty.advance(c, events, at); shown.look_ahead(bitty, c, events, (at + 5) * MS) }
+            let straight = Run.new(c)
+            straight.advance(c, events, at + 5)
+            assert shown.score.digest == straight.score.digest && shown.score.points == straight.score.points
+        }
+    }
+}
+
+test "a run scored in points is saved, replayed and ranked by them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("points")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let rules = make_rules(stand(.Some(whole(100)), Weapon { fires: "click", rate: 10.0 }, Scoring { by: "kills", each: 100.0 }), Setup {}, 5, Look.defaults())?
+        let events: Vec<Input> = []
+        for i in 0..12u64 {
+            events.push(trigger(i * 200, true))
+            events.push(trigger(i * 200 + 50, false))
+            let row = keep(home, rules, events, "player")?
+            assert row.points == .Some(100.0 * (i + 1).to_f64()) && row.kills == .Some(i + 1) && row.shots == .Some(i + 1) && row.accuracy_pct == .Some(100.0)
+        }
+        let runs = Runs.open(home)?
+        let last = runs.load("latest")?
+        let card = scorecard(runs, last)?
+        assert card.best == .Some(1200.0) && card.recent[0] == 1100.0 && card.timeline[9].points == .Some(1200.0)
+        let run = last.replay(0, 0)?
+        // Twice as good over the whole run as in the part that was played.
+        let chart = Chart {}
+        chart.fit(run, 1000)
+        assert chart.top >= 4000.0 && chart.top <= 8000.0
+        assert chart.results_top(.Some(9100.0)) == 10000.0
+        assert chart.results_top(.Some(1200.0)) == chart.top && chart.results_top(.None) == chart.top
+    }
+}
+
+test "a scenario with guns can be shared as a file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("shared")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        for name in ["Switch Draft", "Click Draft", "Two Tap Draft", "Trigger Draft", "Reflex Draft", "Footwork Draft"] {
+            let base = fixture(name)?
+            let file = "$home/mine.json"
+            std.sys.Fs.write_atomic(file, definition(base).replace(name, "$name Copy"))?
+            let mine = import_scenario(home, file)?
+            // The same challenge, whoever's it is.
+            assert make_rules(mine, Setup {}, 3, Look.defaults())?.engine().arms.count == make_rules(base, Setup {}, 3, Look.defaults())?.engine().arms.count
+            let events = [trigger(100, true)]
+            assert simulate(make_rules(mine, Setup {}, 3, Look.defaults())?, events).score.digest == simulate(make_rules(base, Setup {}, 3, Look.defaults())?, events).score.digest
+        }
+        // Export it, and let someone else import that.
+        let sent = export_scenario(home, "click draft copy", .Some("$home/sent.json"))?
+        let friend = "$home/friend"
+        let got = import_scenario(friend, sent)?
+        let kept = lookup(home, "Click Draft Copy")?
+        assert got.id == kept.id && got.text() == kept.text()
+        // Two scenarios that happen to share a name are still two.
+        std.sys.Fs.write_atomic("$home/other.json", definition(fixture("Click Draft")?).replace("Click Draft", "Click Draft Copy"))?
+        let other = "$home/other"
+        assert import_scenario(other, "$home/other.json")?.id != kept.id
+        assert (try import_scenario(other, sent)).ok().is_none()
+        assert (try export_scenario(home, "Missing", .Some("$home/no.json"))).ok().is_none()
+        assert file_name("  Ex/am..ple \"1\" ") == "ex-am-ple-1" && file_name("///") == "scenario"
+        let good = definition(lookup(home, "Switch Draft Copy")?)
+        for wrong in [("\"count\":4", "\"count\":0"), ("\"count\":4", "\"count\":13"), ("\"beam\"", "\"laser\""), ("\"by\":\"damage\"", "\"by\":\"hits\""), ("\"damage\":250", "\"damage\":-1"), ("\"jam\":0", "\"jam\":1")] {
+            assert good.contains(wrong.0)
+            std.sys.Fs.write_atomic("$home/bad.json", good.replace(wrong.0, wrong.1))?
+            assert (try import_scenario(home, "$home/bad.json")).ok().is_none()
+        }
+    }
+}
+
+test "reflex targets wait, expire without a kill and ignore inputs in the gap" {
+    let s = stand(.Some(whole(100)), Weapon { fires: "click", rate: 20.0 }, Scoring { by: "kills" })
+    s.targets = .Some(Group { delay: .Some(just(0.1)), lifetime: .Some(just(0.2)) })
+    let c = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let run = Run.new(c)
+    let events = [trigger(300, true), trigger(301, false), move_at(350 * MS, 1.0, 0.0),
+        move_at(425 * MS + 500000, -1.0, 0.0), trigger(460, true)]
+    assert run.empty
+    run.advance(c, events, 100)
+    assert run.empty
+    run.advance(c, events, 300)
+    assert !run.empty
+    run.advance(c, events, 400)
+    assert run.empty && run.score.kills == 0 && run.score.reaction.expired == 1
+    run.advance(c, events, 560)
+    let r = run.score.reaction
+    assert run.empty && run.score.kills == 1 && r.appearances == 2
+    assert r.movement.mean() == .Some(25.5) && r.shot.mean() == .Some(60.0) && r.hit.mean() == .Some(60.0)
+    run.advance(c, events, 561)
+    assert !run.empty && run.score.reaction.appearances == 3
+}
+
+test "an untimed flick can miss then land, with only the first movement and shot counted" {
+    let s = stand(.Some(whole(100)), Weapon { fires: "click", rate: 10.0 }, Scoring {})
+    s.targets = .Some(Group { delay: .Some(just(0.2)) })
+    let c = make_rules(s, Setup { speed: 200.0 }, 5, Look.defaults())?.engine()
+    let run = Run.new(c)
+    run.advance(c, [move_at(150 * MS, 500.0, 0.0), trigger(200, true), trigger(220, false),
+        move_at(400 * MS, -500.0, 0.0), trigger(500, true)], 501)
+    let r = run.score.reaction
+    assert r.movement.count == 1 && r.movement.mean() == .Some(50.0)
+    assert r.shot.count == 1 && r.shot.mean() == .Some(100.0)
+    assert r.hit.mean() == .Some(400.0) && run.score.kills == 1
+}
+
+test "reflex timing is seeded and validates scenario ranges" {
+    let s = stand(.Some(whole(100)), Weapon { fires: "click" }, Scoring {})
+    s.targets = .Some(Group { delay: .Some(span(0.1, 0.5)), lifetime: .Some(span(0.2, 0.6)) })
+    let c = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let a = Run.new(c)
+    let b = Run.new(c)
+    assert a.foes[0].back >= 100 && a.foes[0].back <= 500
+    assert a.foes[0].back != Run.new(make_rules(s, Setup {}, 6, Look.defaults())?.engine()).foes[0].back
+    a.advance(c, [], 10000)
+    for i in 1..=100u64 { b.advance(c, [], i * 100) }
+    assert a.score.reaction.expired > 5 && summarise(a.score) == summarise(b.score)
+    assert a.score.reaction.hit.mean().is_none()
+    for bad in [Group { delay: .Some(span(0.2, 0.1)) }, Group { lifetime: .Some(just(0.0)) }, Group { delay: .Some(just(0.2)), respawn: 0.2 }] {
+        s.targets = .Some(bad.clone())
+        assert (try check_range(s)).is_err()
+    }
+}
+
+test "only targets visible on the input timeline count towards reaction stats" {
+    let s = stand(.Some(whole(100)), Weapon { fires: "click" }, Scoring {})
+    s.targets = .Some(Group { lifetime: .Some(just(0.001)) })
+    let c = make_rules(s, Setup { speed: 300.0 }, 5, Look.defaults())?.engine()
+    let run = Run.new(c)
+    run.advance(c, [], 10)
+    assert run.score.reaction.appearances == 10 && run.score.reaction.expired == 9
+}
+
+fn range_drafts() -> Vec<Scenario> {
+    [Scenario { id: .Some("switch"), name: "Switch Draft", radius: whole(28), near: whole(1000), far: whole(1000)
+            health: .Some(whole(100)), targets: .Some(Group { count: 4, wide: 550.0, high: 120.0, gap: 40.0, respawn: 0.3 })
+            weapon: .Some(Weapon { damage: 250.0 }), score: .Some(Scoring { miss: 50.0 })
+            about: .Some(About { moves: "wrist", technique: "target switching" }), pattern: [
+                Track { way: "sideways", limit: 250.0, moves: [Move { name: "strafe", speed: span(150.0, 300.0), seconds: span(0.5, 1.2), accel: 1800.0, turn: 0.8 }] }] }
+        Scenario { id: .Some("click"), name: "Click Draft", radius: whole(20), near: whole(1000), far: whole(1000), speed: whole(0), chance: whole(0)
+            health: .Some(whole(100)), targets: .Some(Group { count: 3, wide: 350.0, high: 180.0, gap: 40.0 })
+            weapon: .Some(Weapon { fires: "click", rate: 12.0 }), score: .Some(Scoring { by: "kills", each: 100.0, miss: 50.0 })
+            about: .Some(About { moves: "wrist", technique: "flicks" }) }
+        Scenario { id: .Some("two-tap"), name: "Two Tap Draft", radius: whole(28), near: whole(1000), far: whole(1000)
+            health: .Some(whole(100)), targets: .Some(Group { wide: 400.0, high: 80.0, respawn: 0.25 })
+            weapon: .Some(Weapon { fires: "click", damage: 50.0, rate: 4.0, ammo: 8.0, reload: 1.2, jam: 0.3 }), score: .Some(Scoring { by: "hits", each: 100.0, accuracy: true })
+            about: .Some(About { moves: "wrist", technique: "click timing" }), pattern: [
+                Track { way: "sideways", limit: 250.0, moves: [Move { name: "strafe", speed: span(250.0, 450.0), seconds: span(0.4, 1.0), accel: 2400.0, turn: 0.8 }] }] }
+        Scenario { id: .Some("trigger"), name: "Trigger Draft", radius: whole(24), near: whole(1000), far: whole(1000)
+            score: .Some(Scoring { by: "time", each: 100.0, miss: 200.0 })
+            about: .Some(About { moves: "wrist", technique: "trigger discipline" }), pattern: [
+                Track { way: "sideways", limit: 500.0, moves: [
+                    Move { name: "strafe", chance: 75.0, speed: span(300.0, 480.0), seconds: span(0.5, 1.2), accel: 2200.0, turn: 0.8 }
+                    Move { name: "dash", chance: 25.0, speed: just(1600.0), seconds: just(0.14), accel: 40000.0, turn: 0.6, next: ["strafe"], most: 1 }] }] }]
+}
+
+test "centred starts score from the first instant without locking aim or changing old replays" {
+    for height in [-364.0f64, 364.0] {
+        let s = still(1.0)
+        s.height = real(height)
+        for counted in [false, true] {
+            if counted { s.score = .Some(Scoring { by: "time", each: 31.5 }) }
+            let rules = make_rules(s, Setup {}, 2, Look.defaults())?
+            let c = rules.engine()
+            let run = Run.new(c)
+            let shown = Run.new(c)
+            shown.look_ahead(run, c, [], 0)
+            assert run.on_target() && shown.aim == run.aim && !run.aim.locked && !run.assisted
+            assert run.aim.pitch == run.target.pitch && run.aim.pitch * height > 0.0
+            let events = [trigger(0, true), move_at(MS, 900.0, 0.0)]
+            run.advance(c, events, 2)
+            assert run.score.hit == MS && !run.on_target()
+            let old = Rules { version: 1, ..rules }
+            assert !Run.new(old.engine()).on_target()
+        }
+    }
+}
+
+test "offset targets centre once and delayed targets do not pull the view" {
+    let s = still(1.0)
+    s.targets = .Some(Group { count: 3, wide: 500.0, high: 300.0 })
+    let r = Run.new(make_rules(s, Setup {}, 9, Look.defaults())?.engine())
+    assert r.aim.yaw == r.target.yaw && r.aim.pitch == r.target.pitch && r.on_target()
+    s.targets = .Some(Group { delay: .Some(just(0.1)), wide: 500.0 })
+    let c = make_rules(s, Setup {}, 9, Look.defaults())?.engine()
+    let run = Run.new(c)
+    assert run.empty
+    run.advance(c, [], 200)
+    assert !run.empty && run.aim.yaw == 0.0 && run.target.yaw != 0.0
+}

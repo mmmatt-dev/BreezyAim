@@ -1,0 +1,164 @@
+/// The quick ways to simulate a run must give exactly what the game does.
+namespace aim
+
+/// Every kind of scenario: tracking, patterns, health, guns, several targets, walking and ones that react.
+priv fn every_kind() -> Vec<Scenario> fails { Problem } {
+    let out: Vec<Scenario> = [Scenario { name: "Orbit" }, fixture("Long Sweep")?, fixture("Pinpoint Switch")?, fixture("Reflex Draft")?, wall_fixture(), test_range()]
+    for list in [drafts(), range_drafts(), movement_drills(), breezy_bench()] { for s in list { out.push(s.clone()) } }
+    let dodge = drafts()[0].clone()
+    dodge.pattern[0].moves.push(Move { name: "dodge", speed: just(700.0), seconds: span(0.2, 0.5), accel: 6000.0, turn: 1.0, dodge: 0.12 })
+    out.push(dodge.clone())
+    dodge.score = .Some(Scoring { each: 2.0, miss: 1.0 })
+    out.push(move dodge)
+    out.push(Scenario { name: "Offset", score: .Some(Scoring { by: "time", each: 7.0, miss: 1.5, accuracy: true }), targets: .Some(Group { wide: 300.0, high: 200.0 }) })
+    out.push(Scenario { name: "Beams", health: .Some(whole(300)), weapon: .Some(Weapon { ammo: 2.0, reload: 0.7 }), targets: .Some(Group { count: 2, wide: 300.0, high: 100.0, respawn: 0.4 }) })
+    let wall = wall_fixture()
+    Wall { targets: 6, hits: 5, switching: true }.apply(mut wall)
+    out.push(move wall)
+    out
+}
+
+/// A player of sorts, who follows the target a little late, shakes, clicks, walks and sometimes looks elsewhere.
+/// `extras` 1 changes the sensitivity and reloads, 2 holds the aimbot key.
+priv fn some_player(mut t: std.Tape, rules: Rules, extras: u64) -> Vec<Input> {
+    let c = rules.engine()
+    let run = Run.new(c)
+    let events: Vec<Input> = []
+    let gap = [125000u64, 1000000, 1000000, 8000000][t.pick(4)]
+    let at = t.uint_span(0, gap)
+    let down = false
+    let keys = [false; 4]
+    let bot = false
+    while at < c.duration * MS {
+        run.advance(c, events, at / MS)
+        let share = std.f64.min(1.0, 0.1 * gap.to_f64() / 1000000.0) / RAD / rules.sensitivity
+        let dx = std.f64.round(wrap(run.target.yaw - run.aim.yaw) * share + t.int_span(-3, 3).to_f64())
+        let dy = std.f64.round((run.aim.pitch - run.target.pitch) * share + t.int_span(-2, 2).to_f64())
+        if t.pick(400) == 0 { dx = t.int_span(-3000, 3000).to_f64() }
+        let late = if t.pick(4) == 0 { t.uint_span(0, 300000) } else { 0 }
+        events.push(Input { timestamp: at, apply: at + late, dx: dx.to_f32(), dy: dy.to_f32(), button: 0, down: 0 })
+        at += late
+        let button: u32 = 0
+        let press = false
+        if t.pick(if down { 200 } else { 30 }) == 0 { down = !down; button = 1; press = down }
+        else if c.arms.walking() && t.pick(100) == 0 { let k = t.pick(4); keys[k] = !keys[k]; button = WALK + k.to_u32(); press = keys[k] }
+        else if extras == 1 && t.pick(200) == 0 { button = AIM_RELOAD; press = true }
+        else if extras == 2 && t.pick(200) == 0 { bot = !bot; button = AIM_BOT; press = bot }
+        if button != 0 { events.push(Input { timestamp: at, apply: at, dx: 0.0, dy: 0.0, button: button, down: if press { 1 } else { 0 } }) }
+        if extras == 1 && t.pick(200) == 0 { events.push(setting_at(at, AIM_SENS, t.uint_span(1, 90).to_f64() * 0.01)) }
+        at += if t.pick(300) == 0 { t.uint_span(0, 120000000) } else { t.uint_span(gap / 2, gap + gap / 2) }
+    }
+    while !events.is_empty() && events[events.len() - 1].apply >= c.duration * MS { events.truncate(events.len() - 1) }
+    events
+}
+
+/// Everything in a score but `error_sum`, which only has to be as near as it says.
+priv fn agrees(s: Swept, run: Run) -> bool {
+    std.f64.abs(s.score.error_sum - run.score.error_sum) <= s.slack && s.slack < 0.000001 * (run.score.elapsed * MS).to_f64()
+        && s.score.elapsed == run.score.elapsed && s.score.kills == run.score.kills
+        && s.score.points.to_bits() == run.score.points.to_bits() && s.score.digest == run.score.digest
+        && summarise(Score { error_sum: 0.0, ..s.score.clone() }) == summarise(Score { error_sum: 0.0, ..run.score.clone() })
+}
+
+/// Checks a third of the scenarios, so that three tests can share the work.
+priv fn compare_kinds(seed: u64, part: u64) fails { Problem } {
+    let kinds = every_kind()?
+    let swept: u64 = 0
+    let taped: u64 = 0
+    for k in 0..kinds.len() {
+        if k % 3 != part { continue }
+        for n in 0..4u64 {
+            let t = std.tape.fresh(std.rand.splitmix_word(seed, 100 * k + n))
+            let s = Setup {}
+            if n > 0 {
+                s.speed = [100.0f64, 60.0, 37.5, 250.0, 1000.0][t.pick(5)]
+                s.size = [100.0f64, 60.0, 300.0][t.pick(3)]
+                s.shape = ["sphere", "pill", "horizontal", "box"][t.pick(4)].clone()
+                s.acceleration = [100.0f64, 50.0, 10000.0][t.pick(3)]
+                s.distance = [100.0f64, 60.0, 180.0][t.pick(3)]
+                if t.pick(2) == 0 { s.elevation = .Some([-30.0f64, 20.0, 30.0][t.pick(3)]) }
+            }
+            let rules = (try make_rules(kinds[k], s, t.uint_span(1, 1000000000), Look.defaults())).ok() ?? { continue }
+            rules.duration = t.uint_span(700, 2500)
+            let events = some_player(mut t, rules, if n == 3 { 1 + t.pick(2) } else { 0 })
+            let run = simulate(rules, events)
+            let c = rules.engine()
+            if sweep(c, events) is .Some(quick) { assert agrees(quick, run); swept += 1 }
+            assert agrees(play_taped(c, events), run)
+            assert replayed(c, events)? == summarise(run.score)
+            taped += 1
+        }
+    }
+    // Neither way may quietly stop being used.
+    assert swept > 5 && taped > swept + 5
+}
+
+test "a check scores every kind of run as the game does, first third" (seed: u64) { compare_kinds(seed, 0)? }
+test "a check scores every kind of run as the game does, second third" (seed: u64) { compare_kinds(seed, 1)? }
+test "a check scores every kind of run as the game does, last third" (seed: u64) { compare_kinds(seed, 2)? }
+
+test "the bounds of an error hold, and lengths match the library to the bit" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for i in 0..20000u64 {
+        // From nearly touching to the other side of the room, across the seam, and straight up and down.
+        let near = std.f64.pow(10.0, rng.range_f64(-9.0, 0.5))
+        let t = Target { yaw: rng.range_f64(-3.1415, 3.1415), pitch: rng.range_f64(-1.57, 1.57), radius: rng.range_f64(0.001, 0.6), shape: i % 4 }
+        let a = Aim { yaw: wrap(t.yaw + near * rng.range_f64(-1.0, 1.0)), pitch: std.num.clamp(t.pitch + near * rng.range_f64(-1.0, 1.0), -1.569, 1.569), firing: false, locked: false }
+        let error = angular_error(a, t)
+        let (least, most) = error_bounds(a, t)
+        assert least <= error && error <= most
+        // Close enough to be of use, but for straight up and down.
+        if near < 0.1 && std.f64.abs(t.pitch) < 0.5 { assert most - least < 0.02 * error + 0.00000001 }
+        let edge = edge(a, t)
+        assert edge >= 0.999999 * t.radius && edge <= 1.000001 * t.reach()
+        assert touches(a, t) == (error <= edge)
+        let x = rng.range_f64(-3000.0, 3000.0)
+        let y = if i % 100 == 0 { 0.0 } else { rng.range_f64(-1.0, 1.0) * std.f64.pow(10.0, rng.range_f64(-20.0, 20.0)) }
+        assert length(x, y).to_bits() == std.f64.hypot(x, y).to_bits()
+        assert length(y, x).to_bits() == std.f64.hypot(y, x).to_bits()
+    }
+}
+
+/// Whether a check refuses this file instead of giving a score.
+priv fn turned_away(raw: [u8], scene: [u8]) -> bool { (try check_replay(raw, scene)).is_err() }
+
+test "a check accepts real replays, and refuses damaged and edited ones" {
+    provide { std.sys.Host } {
+        // Two from before replays had a scenario of their own, and one from after.
+        for id in ["20261227T173837594795Z-e1b4cd", "20261227T170157814254Z-d446aa", "20261227T170028146720Z-8596c2"] {
+            let raw = std.sys.Fs.read("tests/runs/$id.aat")?
+            let saved = Runs { folder: "tests/runs" }.load(id)?
+            let old = is_old(raw)
+            let scene = std.bytes.Bytes.new()
+            if !old { scene.push_bytes(std.sys.Fs.read(scene_path("tests/runs", read_head(raw)?.scene))?) }
+            assert check_replay(raw, scene)? == std.json.encode(saved.meta.summary)
+            let start = if old { std.bytes.find_byte(raw, 0, raw.len(), '\n') + 1 } else { HEAD_BYTES + read_head(raw)?.notes }
+            assert turned_away(raw[0..start], scene) && turned_away(raw[0..raw.len() - 1], scene) && turned_away([], scene)
+            // One wrong bit in the inputs. Some older replays end with when pictures were shown, which nothing reads.
+            let notes = if old { json(std.text.from_utf8_lossy(raw[..start])) } else { std.json.Value.Null }
+            let unread = if notes.get_view("pictures") is .Some(x) { (number_arg(x, "bytes") ?? 0.0).to_u64() } else { 0 }
+            for i in 0..12u64 {
+                let bad = raw.clone()
+                let at = start + i * (raw.len() - unread - start) / 12
+                bad[at] = bad[at] ^ 4
+                assert turned_away(bad, scene)
+            }
+            if !old {
+                // Another scenario than the one that was played, or none.
+                let text = std.text.from_utf8(scene.view_of().to_vec()) ?? { fail Problem { message: "Not text" } }
+                let easier = text.replace("\"size\":100.0", "\"size\":300.0")
+                assert easier != text && turned_away(raw, std.bytes.of_str(easier)) && turned_away(raw, [])
+            }
+            // A better score than the run had, with everything else in order.
+            let better = Meta { summary: Summary { score_pct: 99.5, ..saved.meta.summary.clone() }, ..saved.meta.clone() }
+            let whole = saved.meta.rules.scene()
+            let named = std.json.encode(whole)
+            assert check_replay(write_replay(saved.meta, saved.events), std.bytes.of_str(named))? == std.json.encode(saved.meta.summary)
+            assert turned_away(write_replay(better, saved.events), std.bytes.of_str(named))
+            // The same inputs in another order.
+            let mixed = saved.events.clone()
+            mixed[1000].apply += 50 * MS
+            assert (try replayed(saved.rules.engine(), mixed)).is_err()
+        }
+    }
+}

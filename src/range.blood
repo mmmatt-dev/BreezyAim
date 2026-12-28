@@ -1,0 +1,450 @@
+/// Guns, and targets that can be hurt. A scenario with a gun, health or more than one target is scored in points instead
+/// of the share of time on target.
+namespace aim
+
+const MOST_TARGETS: u64 = 12
+/// The reload key, in the inputs of a run.
+const AIM_RELOAD: u32 = 262
+
+const FIRES: str = "beam auto click"
+/// Damage all the time the trigger is held.
+const BEAM: u64 = 0
+/// Shots one after another while it is held.
+const AUTO: u64 = 1
+
+/// How many targets there are at once and where they appear, in cm.
+@derive(std.Json, Eq)
+struct Group {
+    count: u64 = 1
+    /// How far apart they start at least, on top of their size.
+    gap: f64 = 0.0
+    /// How far from the middle they can appear, up or down and to either side.
+    high: f64 = 0.0
+    /// Seconds from a kill until the next one appears.
+    respawn: f64 = 0.0
+    /// Wait before every appearance, including the first. Seconds in scenario time.
+    @std.Json(omit_empty) delay: Option<Span> = .None
+    @std.Json(omit_empty) lifetime: Option<Span> = .None
+    wide: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+struct Weapon {
+    /// Shots before it has to reload, or seconds of fire for a beam. 0 never runs out.
+    ammo: f64 = 0.0
+    /// For each shot, or each second of a beam.
+    damage: f64 = 100.0
+    fires: str = "beam"
+    /// Seconds that it won't fire after a shot that missed.
+    jam: f64 = 0.0
+    /// The most shots in a second.
+    rate: f64 = 10.0
+    /// Seconds.
+    reload: f64 = 1.5
+}
+
+const EARNS: str = "damage hits kills time moving"
+const BY_DAMAGE: u64 = 0
+const BY_HITS: u64 = 1
+const BY_KILLS: u64 = 2
+const BY_TIME: u64 = 3
+const BY_MOVING: u64 = 4
+
+/// What earns points. Without it, damage does.
+@derive(std.Json, Eq)
+struct Scoring {
+    /// Multiply the points by the accuracy.
+    accuracy: bool = false
+    by: str = "damage"
+    /// Points for each point of damage, hit, kill or second of hitting.
+    each: f64 = 1.0
+    /// Points lost for each shot that missed, or each second of a beam.
+    miss: f64 = 0.0
+    @std.Json(omit_empty: true) movement: Option<Movement> = .None
+}
+
+/// Refuse a gun or targets that could not work, and say what to change.
+fn check_range(s: Scenario) fails { Problem } {
+    if s.health is .Some(h) { check_span("health", just(h.value), 0.001, 1000000.0)? }
+    if s.targets is .Some(t) {
+        if t.count < 1 || t.count > MOST_TARGETS { refuse("targets: count must be from 1 to $MOST_TARGETS")? }
+        check_span("targets: gap", just(t.gap), 0.0, HUGE)?
+        check_span("targets: high", just(t.high), 0.0, HUGE)?
+        check_span("targets: wide", just(t.wide), 0.0, HUGE)?
+        if t.delay is .Some(d) {
+            check_span("targets: delay", d, 0.0, 60.0)?
+            if t.respawn != 0.0 { refuse("targets: choose delay or respawn")? }
+        }
+        if t.lifetime is .Some(l) { check_span("targets: lifetime", l, 0.001, 600.0)? }
+        check_span("targets: respawn", just(t.respawn), 0.0, 60.0)?
+    }
+    if s.weapon is .Some(w) {
+        let fires = option_index(FIRES, w.fires) ?? { fail Problem { message: "Unknown gun '${w.fires}'. Use beam, auto or click" } }
+        check_span("weapon: ammo", just(w.ammo), 0.0, 100000.0)?
+        check_span("weapon: damage", just(w.damage), 0.001, 1000000.0)?
+        check_span("weapon: jam", just(w.jam), 0.0, 60.0)?
+        check_span("weapon: rate", just(w.rate), 0.1, 100.0)?
+        check_span("weapon: reload", just(w.reload), 0.00001, 60.0)?
+        if fires == BEAM && w.jam > 0.0 { refuse("weapon: a beam cannot jam. Use miss in score to take points away")? }
+        if fires != BEAM && w.ammo != std.f64.floor(w.ammo) { refuse("weapon: ammo must be a whole number of shots")? }
+    }
+    if s.score is .Some(w) {
+        let by = option_index(EARNS, w.by) ?? { fail Problem { message: "Unknown score '${w.by}'. Use damage, hits, kills, time or moving" } }
+        check_span("score: each", just(w.each), 0.001, 1000000.0)?
+        check_span("score: miss", just(w.miss), 0.0, 1000000.0)?
+        if w.movement is .Some(m) {
+            if by == BY_MOVING { refuse("Choose time, damage, kills or hits with movement")? }
+            m.check()?
+        }
+        if by == BY_MOVING && (s.weapon ?? Weapon {}).fires != "beam" { refuse("score: moving needs a beam")? }
+        if by == BY_KILLS && s.health.is_none() { refuse("score: only targets with health can be killed")? }
+        if by == BY_HITS && (s.weapon ?? Weapon {}).fires == "beam" { refuse("score: a beam has no single hits. Use damage or time")? }
+    }
+}
+
+/// The gun and the targets as the simulation reads them. Times are in nanoseconds of play, whatever the scenario's speed,
+/// except for target timings, which follow scenario speed.
+struct Arms {
+    /// 0 when the scenario has none of this and is scored by time on target.
+    count: u64 = 0, gap: f64 = 0.0, wide: f64 = 0.0, high: f64 = 0.0, respawn: u64 = 0
+    timed: bool = false, delay: Span = just(0.0), lifetime: Span = just(0.0)
+    /// 0 never dies from damage.
+    health: f64 = 0.0
+    fires: u64 = 0, damage: f64 = 100.0, every: u64 = 0, ammo: f64 = 0.0, reload: u64 = 0, jam: u64 = 0
+    walk: WalkRule = WalkRule {}
+    by: u64 = 0, each: f64 = 1.0, miss: f64 = 0.0, strict: bool = false
+}
+
+fn nanos(seconds: f64) -> u64 { std.f64.round(seconds * 1000000000.0).to_u64() }
+
+priv fn Scoring.walk_rule(p: Scoring) -> WalkRule {
+    if p.movement is .Some(m) { m.rule() } else { WalkRule {} }
+}
+
+fn Scenario.arms(s: Scenario) -> Arms {
+    if s.health.is_none() && s.targets.is_none() && s.weapon.is_none() && s.score.is_none() { return Arms {} }
+    let t = s.targets ?? Group {}
+    let w = s.weapon ?? Weapon {}
+    let p = s.score ?? Scoring {}
+    Arms { count: std.num.min(t.count, MOST_TARGETS), gap: t.gap, wide: t.wide, high: t.high, respawn: (t.respawn * 1000.0).to_u64()
+        timed: t.delay.is_some() || t.lifetime.is_some(), delay: t.delay ?? just(0.0), lifetime: t.lifetime ?? just(0.0)
+        health: if s.health is .Some(h) { h.value } else { 0.0 }
+        fires: option_index(FIRES, w.fires) ?? BEAM, damage: w.damage, every: nanos(1.0 / w.rate), ammo: w.ammo, reload: nanos(w.reload), jam: nanos(w.jam)
+        walk: p.walk_rule()
+        by: option_index(EARNS, p.by) ?? BY_DAMAGE, each: p.each, miss: p.miss, strict: p.accuracy }
+}
+
+/// One of several targets. Its bot moves around `home`.
+struct Foe { bot: Bot, depth: f64 = 0.0, home: f64 = 0.0, target: Target, left: f64 = 0.0
+    /// The health it starts with. 0 never dies from damage.
+    full: f64 = 0.0
+    dead: bool = false, back: u64 = 0, expires: u64 = 0, lives: u64 = 0
+    seen: Seen = Seen {}, facing: Facing = Facing {}
+}
+
+/// What is in the gun. It can't fire before `ready`.
+@derive(Copy) struct Clip { rounds: f64 = 0.0, ready: u64 = 0, reloading: bool = false }
+
+fn Foe.look_up(mut f: Foe, c: Config) {
+    f.depth = f.bot.distance
+    if c.orbits() { f.target = target(f.bot, c) } else { f.target = f.seen.look(f.bot, c) }
+    f.target.yaw = wrap(f.bot.yaw + f.home)
+}
+
+/// Whether it stands clear of where another target is.
+fn clear(a: Target, b: Target, gap: f64) -> bool {
+    let apart = error_between(Aim { yaw: a.yaw, pitch: a.pitch, firing: false, locked: false }, b, std.f64.cos(a.pitch), std.f64.cos(b.pitch))
+    apart > (a.radius + b.radius) * 1.1 + gap
+}
+
+/// Separate draws keep timing independent of placement retries and movement.
+fn timing(c: Config, i: u64, life: u64, kind: u64, seconds: Span) -> u64 {
+    let rng = std.rand.seeded(std.rand.splitmix_word(c.seed, 10000000 + 32 * life + 2 * i + kind))
+    std.f64.round(drawn(mut rng, seconds) * 1000.0).to_u64()
+}
+
+fn Foe.hide(mut f: Foe, c: Config, i: u64) {
+    f.dead = true
+    let wait = if c.arms.timed { timing(c, i, f.lives, 0, c.arms.delay) } else { 0 }
+    f.back = f.bot.tick + c.arms.respawn + wait
+}
+
+/// Put target `i` somewhere new, clear of the others and of where it was.
+fn place(mut foes: Vec<Foe>, i: u64, c: Config) {
+    let a = c.arms
+    let tick = foes[i].bot.tick
+    let old = foes[i].target
+    let lives = foes[i].lives
+    // The first target moves as it would by itself.
+    let bot = spawn_from(c, if i == 0 && lives == 0 { c.seed } else { std.rand.splitmix_word(c.seed, 1000 * (i + 1) + lives) })
+    let rng = std.rand.seeded(std.rand.splitmix_word(c.seed, 500000 + 1000 * i + lives))
+    let deep = false
+    for k in 0..c.tracks { if c.lanes[k].way == DEPTH || c.lanes[k].way == GROUND { deep = true } }
+    let middle = (c.near + c.far) * 0.5
+    let walks = c.tracks == 0 && c.speed > 0.0
+    bot.turn += tick
+    bot.reverse += tick
+    bot.jump_at += tick
+    bot.tick = tick
+    foes[i].bot = bot.clone()
+    for _ in 0..30u64 {
+        foes[i].home = drawn(mut rng, span(-a.wide, a.wide)) / middle
+        foes[i].bot.offset = drawn(mut rng, span(-a.high, a.high))
+        if !deep && !walks { foes[i].bot.distance = drawn(mut rng, span(c.near, c.far)) }
+        foes[i].look_up(c)
+        let free = lives == 0 || a.wide + a.high == 0.0 || clear(foes[i].target, old, 0.0)
+        for j in 0..foes.len() { if j != i && !foes[j].dead && !clear(foes[i].target, foes[j].target, a.gap / middle) { free = false } }
+        if free { break }
+    }
+    if a.lifetime.lo > 0.0 { foes[i].expires = tick + timing(c, i, lives, 1, a.lifetime) }
+    foes[i].left = a.health
+    foes[i].full = a.health
+    foes[i].dead = false
+    foes[i].lives = lives + 1
+}
+
+fn raise(c: Config) -> Vec<Foe> {
+    let out = Vec.with_capacity<Foe>(c.arms.count)
+    let bot = spawn(c)
+    // Dead until they have a place, so that none keeps clear of one that isn't there yet.
+    for _ in 0..c.arms.count { out.push(Foe { bot: bot.clone(), target: target(bot, c), dead: true }) }
+    for i in 0..out.len() {
+        if c.arms.timed { out[i].back = timing(c, i, 0, 0, c.arms.delay) }
+        if out[i].back == 0 { place(mut out, i, c) }
+    }
+    out
+}
+
+/// Whether the crosshair is on this target. Most are too high or too low, which is quick to tell.
+fn covers(a: Aim, t: Target) -> bool { std.f64.abs(a.pitch - t.pitch) <= 2.5 * t.radius + 0.001 && angular_error(a, t) <= edge(a, t) }
+
+/// The nearest target behind the crosshair.
+fn Run.under(r: Run) -> Option<u64> {
+    let found: Option<u64> = .None
+    let near: f64 = 0.0
+    for i in 0..r.foes.len() {
+        if r.foes[i].dead { continue }
+        let t = r.foes[i].target
+        let reach = t.reach()
+        // Most are too high or too low, which is quick to tell.
+        if std.f64.abs(r.aim.pitch - t.pitch) > 1.000001 * reach + 0.000001 { continue }
+        let (least, most) = error_bounds(r.aim, t)
+        if least > reach || (most >= 0.999999 * t.radius && !covers(r.aim, t)) { continue }
+        let far = r.foes[i].depth
+        if found.is_none() || far < near { found = .Some(i); near = far }
+    }
+    found
+}
+
+/// `target` is the one closest to the crosshair, which everything that only knows one target goes by.
+fn Run.refocus(mut r: Run) {
+    // The one that can't be further than any other can be close is the closest. Only near ties need the exact sum.
+    if r.foes.len() == 1 {
+        r.empty = r.foes[0].dead
+        if !r.empty { r.target = r.foes[0].target }
+        return
+    }
+    let closest: [f64; 12] = [0.0; 12]
+    let bound: f64 = 1000.0
+    let count = std.num.min(r.foes.len(), MOST_TARGETS)
+    r.empty = true
+    for i in 0..count {
+        if r.foes[i].dead { continue }
+        let t = r.foes[i].target
+        let (least, most) = error_bounds(r.aim, t)
+        closest[i] = least - t.reach()
+        if most - t.radius < bound { bound = most - t.radius }
+        r.empty = false
+    }
+    let chosen: Option<u64> = .None
+    let least: f64 = 1000.0
+    let known = false
+    for i in 0..count {
+        if r.foes[i].dead || closest[i] > bound { continue }
+        if chosen is .Some(j) {
+            if !known { least = r.gap(j); known = true }
+            let gap = r.gap(i)
+            if gap < least { least = gap; chosen = .Some(i) }
+        } else { chosen = .Some(i) }
+    }
+    if chosen is .Some(i) { r.target = r.foes[i].target }
+}
+
+/// How far the crosshair is from the edge of a target. Less than 0 inside.
+fn Run.gap(r: Run, i: u64) -> f64 { angular_error(r.aim, r.foes[i].target) - edge(r.aim, r.foes[i].target) }
+
+/// Move every target on to `tick`, and bring back the ones whose time has come.
+fn Run.move_foes(mut r: Run, c: Config, tick: u64, reacts: bool) {
+    for i in 0..r.foes.len() {
+        let still = !r.foes[i].dead
+        let aimed = reacts && !r.foes[i].dead && covers(r.aim, r.foes[i].target)
+        while r.foes[i].bot.tick < tick {
+            if r.foes[i].dead && c.arms.timed {
+                r.foes[i].bot.tick += 1
+                if r.foes[i].bot.tick >= r.foes[i].back { place(mut r.foes, i, c) }
+                continue
+            }
+            // Preserve the original respawn tick for existing replays.
+            if r.foes[i].dead {
+                if r.foes[i].bot.tick < r.foes[i].back { r.foes[i].bot.tick += 1; continue }
+                place(mut r.foes, i, c)
+            }
+            // Only a target that rests all the way looks the same as before.
+            still = still && c.tracks == 0 && r.foes[i].expires == 0 && r.foes[i].bot.rests(c)
+            if still { r.foes[i].bot.tick += 1; continue }
+            if reacts { r.foes[i].bot.held = if aimed { r.foes[i].bot.held + 1 } else { 0 } }
+            step(mut r.foes[i].bot, c)
+            if r.foes[i].expires != 0 && r.foes[i].bot.tick >= r.foes[i].expires {
+                r.foes[i].hide(c, i)
+                // At high speed an entire short life can pass between input steps.
+                if c.arms.count == 1 && r.score.reaction.life == r.foes[i].lives { r.score.reaction.expired += 1 }
+                if r.foes[i].back == r.foes[i].bot.tick { place(mut r.foes, i, c) }
+            }
+        }
+        if !r.foes[i].dead && !(still && !c.arms.walking()) {
+            if c.arms.walking() { r.foes[i].project(c, r.player) } else { r.foes[i].look_up(c) }
+        }
+    }
+    r.refocus()
+}
+
+/// Do damage. Points are only given for health that was there to lose.
+fn Run.hurt(mut r: Run, c: Config, i: u64, damage: f64, factor: f64) {
+    let done = if r.foes[i].full == 0.0 { damage } else { std.f64.min(damage, r.foes[i].left) }
+    if c.arms.by == BY_DAMAGE { r.score.points += done * c.arms.each * factor }
+    if r.foes[i].full > 0.0 { r.foes[i].left -= damage }
+    if r.foes[i].full == 0.0 || r.foes[i].left > 0.000001 { return }
+    r.foes[i].left = 0.0
+    r.foes[i].hide(c, i)
+    r.score.kills += 1
+    if c.arms.by == BY_KILLS { r.score.points += c.arms.each * factor }
+    r.refocus()
+}
+
+fn Run.reload(mut r: Run, c: Config, at: u64) {
+    if c.arms.ammo == 0.0 || r.gun.reloading || r.gun.rounds >= c.arms.ammo { return }
+    r.gun.reloading = true
+    r.gun.ready = at + c.arms.reload
+}
+
+/// One bullet at `at`, if the gun can.
+fn Run.shoot(mut r: Run, c: Config, at: u64) {
+    let a = c.arms
+    r.load(c, at)
+    if at < r.gun.ready { return }
+    r.score.shots += 1
+    if !r.empty { r.score.reaction.fire(at) }
+    r.gun.ready = at + a.every
+    if r.under() is .Some(i) {
+        r.score.landed += 1
+        r.score.reaction.land(at)
+        let factor = if a.walk.enabled { r.shot_factor(a.walk, c.near, at) } else { 1.0 }
+        if a.by == BY_HITS { r.score.points += a.each * factor }
+        r.hurt(c, i, a.damage, factor)
+    } else {
+        r.score.points -= a.miss
+        r.gun.ready = std.num.max(r.gun.ready, at + a.jam)
+    }
+    if a.ammo > 0.0 {
+        r.gun.rounds -= 1.0
+        if r.gun.rounds <= 0.0 { r.reload(c, at) }
+    }
+}
+
+/// Finish a reload whose time is up.
+fn Run.load(mut r: Run, c: Config, at: u64) {
+    if r.gun.reloading && at >= r.gun.ready { r.gun.reloading = false; r.gun.rounds = c.arms.ammo }
+}
+
+/// Play from `at` to `end`, in nanoseconds, with the aim and the targets where they are.
+fn Run.spend(mut r: Run, c: Config, from: u64, end: u64) {
+    let a = c.arms
+    let at = from
+    while at < end {
+        r.load(c, at)
+        if a.fires == AUTO && r.aim.firing && at >= r.gun.ready { r.shoot(c, at) }
+        // Up to the next thing that changes anything.
+        let to = if r.gun.ready > at { std.num.min(end, r.gun.ready) } else { end }
+        let on = r.under()
+        let live = a.fires == BEAM && r.aim.firing && at >= r.gun.ready
+        if live {
+            if a.ammo > 0.0 { to = std.num.min(to, at + std.num.max(1u64, std.f64.ceil(r.gun.rounds * 1000000000.0).to_u64())) }
+            if on is .Some(i) && a.health > 0.0 { to = std.num.min(to, at + std.num.max(1u64, std.f64.ceil(r.foes[i].left / a.damage * 1000000000.0).to_u64())) }
+        }
+        let ns = to - at
+        let before = if a.walk.enabled { r.player } else { Player {} }
+        let travel = if a.walking() { r.player.walk(r.aim.yaw, c.near, ns) } else { 0.0 }
+        if travel > 0.0 {
+            r.score.travel += travel
+            if live && on.is_some() {
+                r.score.hit_travel += travel
+                if a.by == BY_MOVING { r.score.points += a.each * travel / PACE_CM }
+            }
+        }
+        let factor = if a.walk.enabled { r.reward_walk(a.walk, before, travel, at, to) } else { 1.0 }
+        if !r.empty { r.stray(ns) }
+        if r.aim.firing { r.score.fired += ns }
+        if on.is_some() {
+            r.score.tracked += ns
+            if r.aim.firing && (live || a.fires != BEAM) {
+                r.score.hit += ns
+                if a.by == BY_TIME { r.score.points += a.each * ns.to_f64() / 1000000000.0 * factor }
+            }
+        }
+        if live {
+            if !r.empty { r.score.reaction.fire(at) }
+            if on.is_some() { r.score.reaction.land(at) }
+            let part = ns.to_f64() / 1000000000.0
+            if on is .Some(i) { r.hurt(c, i, a.damage * part, factor) } else { r.score.points -= a.miss * part }
+            if a.ammo > 0.0 {
+                r.gun.rounds -= part
+                if r.gun.rounds <= 0.000000001 { r.reload(c, to) }
+            }
+        }
+        // The next input and the frame at this boundary see the same translated targets as the room.
+        if travel > 0.0 {
+            for f in mut r.foes { if !f.dead { f.project(c, r.player) } }
+            r.refocus()
+            if !r.empty { follow(mut r.aim, r.target) }
+        }
+        at = to
+    }
+}
+
+/// Everything about the targets and the gun that a replay has to match.
+fn Run.mark(r: Run, digest: u64) -> u64 {
+    let out = fingerprint(digest, r.score.points.to_bits() ^ r.score.shots ^ (r.score.kills << 32) ^ r.gun.rounds.to_bits())
+    if r.score.custom_walk { out = fingerprint(out, r.score.bonus.to_bits() ^ r.score.turns) }
+    if r.score.movement {
+        out = fingerprint(out, r.player.x.to_bits())
+        out = fingerprint(out, r.player.z.to_bits() ^ r.score.travel.to_bits())
+    }
+    for f in r.foes { if !f.dead { out = fingerprint(out, f.target.yaw.to_bits() ^ f.target.pitch.to_bits() ^ f.left.to_bits()) } }
+    out
+}
+
+/// The share of shots that hit, or of the time spent firing.
+fn Score.accuracy(s: Score) -> Option<f64> {
+    if s.shots > 0 { .Some(100.0 * s.landed.to_f64() / s.shots.to_f64()) }
+    else if s.fired > 0 { .Some(100.0 * s.hit.to_f64() / s.fired.to_f64()) } else { .None }
+}
+
+/// Points, or the share of the run spent firing on target.
+fn Score.value(s: Score) -> f64 {
+    if s.counted { s.bonus + if s.strict { s.points * (s.accuracy() ?? 0.0) / 100.0 } else { s.points } } else if s.elapsed == 0 { 0.0 } else { s.hit.to_f64() / (s.elapsed.to_f64() * 10000.0) }
+}
+
+/// A score as the player reads it.
+fn Score.shown(s: Score, x: f64) -> str { if s.counted { points(x) } else { percent(x) } }
+
+/// A whole number with spaces between the thousands.
+fn points(x: f64) -> str {
+    let n = std.f64.round(std.f64.abs(x)).to_u64()
+    let out = "${n % 1000}"
+    while n >= 1000 {
+        while out.len() % 4 != 3 { out = "0$out" }
+        n /= 1000
+        out = "${n % 1000},$out"
+    }
+    if x <= -0.5 { "-$out" } else { out }
+}

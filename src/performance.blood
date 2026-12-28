@@ -1,0 +1,349 @@
+/// Player-facing view of the modes benchmark.
+namespace aim
+
+const PROFILES: [str; 3] = ["Balanced", "Uncapped", "Low lag"]
+
+fn Look.profile(l: Look) -> Act {
+    if l.keeps_pace() { return .Preset { n: 0 } }
+    if l.numbers[FPS_LIMIT] != 0 { return .None }
+    if l.tears() { return .Preset { n: 2 } }
+    .Preset { n: 1 }
+}
+
+fn Look.set_profile(mut l: Look, n: u64) {
+    if n == 2 && std.os.target() is .MacOs { return }
+    l.choices[ENHANCED_VSYNC] = if n == 0 { 1 } else { 0 }
+    l.choices[TEARING] = if n == 2 { 1 } else { 0 }
+    if n == 2 || (n == 0 && std.os.target() is .MacOs) { l.choices[DISPLAY_MODE] = 1 }
+    if n != 0 { l.numbers[FPS_LIMIT] = 0 }
+}
+
+fn video_help(row: u64, l: Look, hot: Act) -> (str, str) {
+    if hot is .Preset { n } {
+        if n == 0 { return ("Balanced uses Enhanced VSync.", "Smooth motion with less GPU work.") }
+        if n == 1 { return ("Draw as fast as the GPU allows.", "More FPS may not reduce input lag.") }
+        return ("Allow tearing in fullscreen.", "Fast turns can split target edges.")
+    }
+    if std.os.target() is .Wasm && row != ROW_VSYNC {
+        if row == ROW_DISPLAY || row == ROW_TEARING { return ("This needs the desktop game.", "A browser decides it here.") }
+        if row == ROW_LIMIT || row == ROW_LIMIT_LIST { return ("The browser sets the frame rate.", "Energy Saver can hold it at 30 FPS.") }
+        return ("Fullscreen starts at your next click.", "A bolt marks input lag settings.")
+    }
+    if hot is .Performance { return ("Save changes and compare modes.", "You choose when the test starts.") }
+    if row == ROW_DISPLAY { return ("Choose the monitor for fullscreen.", "Windowed mode follows the window.") }
+    if row == ROW_VSYNC && std.os.target() is .Wasm { return ("Draw just before each refresh.", "Turn it off if the picture stutters.") }
+    if row == ROW_VSYNC { return ("Draw just before each refresh.", "Avoids tears and saves GPU power.") }
+    if row == ROW_TEARING {
+        if std.os.target() is .MacOs { return ("Tearing is experimental.", "Unavailable on macOS.") }
+        if !l.live(row, false) { return ("Tearing needs fullscreen.", "Low lag switches it on for you.") }
+        return ("Experimental. Can lower input lag.", "Fast turns can split target edges.")
+    }
+    if row == ROW_LIMIT || row == ROW_LIMIT_LIST {
+        if l.keeps_pace() { return ("Enhanced VSync sets the pace.", "Turn it off to set a frame cap.") }
+        if row == ROW_LIMIT_LIST { return ("Edit the FPS limits the arrows use.", "This leaves the current cap alone.") }
+        return ("30 to 10000 FPS. 0 means uncapped.", "Lower caps save power but add lag.")
+    }
+    ("Fullscreen uses the chosen monitor.", "A bolt marks input lag settings.")
+}
+
+@derive(std.Json)
+struct VideoComparison {
+    when: str = "", width: u32 = 0, height: u32 = 0, refresh_ms: f64 = 0.0, rows: Vec<Reading> = []
+}
+
+@derive(std.Json)
+struct Reading {
+    name: str, limit: u32 = 0, fps: u64, lag: Option<f64>, slow: Option<f64>, watts: Option<f64>
+    peaks: Vec<f64>, bucket_ms: u64 = 100, cpu: Option<f64>, gpu: Option<f64>, repeats: u64, refreshes: u64
+}
+
+const METRICS: [str; 4] = ["Typical lag", "Lag p99", "GPU power", "Drawing"]
+/// The tab about this PC's uncapped frames. The others compare the modes.
+const DRAWING: u64 = 3
+fn Reading.value(r: Reading, metric: u64) -> Option<f64> {
+    match metric { 0 => r.lag, 1 => r.slow, _ => r.watts }
+}
+
+/// 42459 as "42,459".
+fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = "${n % 1000}"
+    "${grouped(n / 1000)},${"000"[rest.len()..]}$rest"
+}
+
+/// Two leading digits, because the rest changes from test to test.
+fn roughly(n: u64) -> u64 {
+    let unit: u64 = 1
+    while n / unit >= 100 { unit *= 10 }
+    (n + unit / 2) / unit * unit
+}
+
+fn VideoComparison.uncapped(b: VideoComparison) -> Option<Reading> {
+    let i = b.rows.find_index({ r => r.name == "Uncapped" && r.fps > 0 }) ?? { return .None }
+    .Some(b.rows[i].clone())
+}
+
+/// How long a frame takes to draw next to the waits around it, in ms.
+fn VideoComparison.waits(b: VideoComparison) -> Vec<(str, f64)> {
+    let list: Vec<(str, f64)> = []
+    let .Some(r) = b.uncapped() else { return list }
+    list.push(("Draw a frame", 1000.0 / r.fps.to_f64()))
+    if b.refresh_ms > 0.0 { list.push(("Monitor refresh", b.refresh_ms)) }
+    if r.lag is .Some(lag) { list.push(("Uncapped lag", lag)) }
+    list
+}
+
+/// What drawing speed means for lag: the finding, then why.
+fn VideoComparison.bottleneck(b: VideoComparison) -> (str, str, str) {
+    let .Some(r) = b.uncapped() else { return ("No uncapped result to work from.", "Run the benchmark again.", "") }
+    let draw = 1000.0 / r.fps.to_f64()
+    let pace = "Each frame takes about ${digits(draw, 2)} ms to draw, so uncapped play runs at about ${grouped(roughly(r.fps))} FPS."
+    let .Some(lag) = r.lag else { return ("Lag could not be measured on this setup.", pace, "") }
+    if draw * 5.0 > lag { return ("Drawing is still a large part of your lag.", pace, "Drawing frames faster could still make the game respond sooner.") }
+    ("Drawing is no longer the bottleneck.", pace, "Most lag is now the wait for the desktop and the monitor's next refresh.")
+}
+
+fn Reading.apply_video(r: Reading, mut l: Look) {
+    l.set_profile(if r.name == "Enhanced VSync" { 0 } else if r.name == "Tearing" { 2 } else { 1 })
+    l.choices[DISPLAY_MODE] = 1
+    if r.limit > 0 { l.numbers[FPS_LIMIT] = r.limit }
+}
+
+fn VideoComparison.advice(b: VideoComparison, v: u64) -> str {
+    let best = ""
+    let low = 1e9
+    for r in b.rows {
+        if r.value(v) is .Some(value) && value < low { low = value; best = r.name.clone() }
+    }
+    if v == 2 { return if best.is_empty() { "GPU power measurement unavailable on this setup." } else { "$best used the least GPU power among measured modes." } }
+    if best.is_empty() { return "No presentation timing available. Compare frame times." }
+    if v == 1 { return "$best had the lowest delay at the 99th percentile." }
+    if best == "Tearing" { return "Tearing had the lowest reported lag. Fast turns may split edges." }
+    "$best had the lowest reported lag in this test."
+}
+
+struct CompareView { metric: u64 = 0, selected: u64 = 0, hot: Act = .None, notice: str = "" }
+
+fn VideoComparison.initial_view(b: VideoComparison, l: Look) -> CompareView {
+    let selected = b.rows.find_index({ r =>
+        if l.keeps_pace() { r.name == "Enhanced VSync" }
+        else if l.tears() { r.name == "Tearing" }
+        else if l.numbers[FPS_LIMIT] > 0 { r.limit == l.numbers[FPS_LIMIT] }
+        else { r.name == "Uncapped" }
+    }) ?? 0
+    CompareView { selected: selected, metric: if b.rows.find_index({ r => r.lag.is_some() }).is_none() { DRAWING } else { 0 } }
+}
+
+fn comparison_buttons(b: VideoComparison, metric: u64) -> Vec<Button> {
+    let list: Vec<Button> = [
+        Button { act: .Back, x: 16.0, y: 281.0, w: 72.0, label: "Back" }
+        Button { act: .Performance, x: 96.0, y: 281.0, w: 140.0, label: "Run benchmark" }
+    ]
+    if b.rows.is_empty() { return list }
+    list.push(Button { act: .CopyResults, x: 460.0, y: 11.0, w: 100.0, label: "Copy results" })
+    for i in 0..4u64 {
+        list.push(Button { act: .Tab { n: i }, x: 16.0 + 89.0 * i.to_f64(), y: 49.0, w: 85.0, label: METRICS[i].clone() })
+    }
+    if metric != DRAWING { for i in 0..b.rows.len() {
+        list.push(Button { act: .Pick { n: i }, x: 16.0, y: 96.0 + 24.0 * i.to_f64(), w: 352.0, label: "" })
+    } }
+    list.push(Button { act: .Fire, x: 244.0, y: 281.0, w: 136.0, label: "Try one run" })
+    list.push(Button { act: .Apply, x: 388.0, y: 281.0, w: 172.0, label: "Apply selected mode" })
+    list
+}
+
+fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
+    let t = c.t
+    c.heading(16.0, 14.0, "Performance Lab", 1.55, WHITE)
+    c.text_to(if b.rows.is_empty() { 560.0 } else { 450.0 }, 18.0, "Fullscreen  /  Same replay in each mode", t.muted)
+    c.buttons(comparison_buttons(b, v.metric), v.hot, .Tab { n: v.metric })
+    if b.rows.is_empty() {
+        c.heading(16.0, 73.0, "Compare video settings", 1.25, t.main)
+        c.text(16.0, 104.0, "We play the same recorded run in fullscreen for each mode.", WHITE)
+        c.text(16.0, 123.0, "Compare input lag, frame times and GPU power on this computer.", WHITE)
+        c.text(16.0, 160.0, "Balanced uses Enhanced VSync to avoid tears and save power.", t.muted)
+        c.text(16.0, 178.0, "Uncapped draws as fast as possible.", t.muted)
+        if !(std.os.target() is .MacOs) { c.text(16.0, 196.0, "Low lag allows tearing. Fast turns can split target edges.", t.muted) }
+    } else {
+        c.text(16.0, 33.0, "${b.when}   /   ${b.width} x ${b.height}", t.muted)
+        let hint = match v.metric {
+            0 => "Median delay to reported presentation. Lower is better."
+            1 => "Only 1% of movements took longer. Lower is better."
+            2 => "Average GPU watts across the PC. Lower uses less energy."
+            _ => "How long this PC takes to draw, next to what you wait for."
+        }
+        c.text(16.0, 79.0, hint, t.muted)
+        if v.metric == DRAWING {
+            let waits = b.waits()
+            let high = 0.001
+            for w in waits { high = std.f64.max(high, w.1) }
+            for i in 0..waits.len() {
+                let y = 96.0 + 24.0 * i.to_f64()
+                c.box(16.0, y, 352.0, 22.0, 5.0, t.tile)
+                c.text(23.0, y + 7.0, waits[i].0, WHITE)
+                c.box(128.0, y + 8.0, std.f64.max(1.0, 158.0 * waits[i].1 / high), 6.0, 0.5, if i == 0 { t.main } else { t.muted })
+                c.text_to(361.0, y + 7.0, "${digits(waits[i].1, if i == 0 { 2 } else { 3 })} ms", WHITE)
+            }
+            // Targets move 1,000 times a second and few mice report more than 8,000.
+            if b.uncapped() is .Some(r) && r.fps >= 10000 { c.text(16.0, 176.0, "Many of those frames look the same as the one before.", t.muted) }
+        } else {
+            let high = 0.001
+            for r in b.rows { high = std.f64.max(high, r.value(v.metric) ?? 0.0) }
+            for i in 0..b.rows.len() {
+                let r = b.rows[i]
+                let y = 96.0 + 24.0 * i.to_f64()
+                let active = i == v.selected
+                c.box(16.0, y, 352.0, 22.0, 5.0, if active { c.chosen() } else if v.hot == (Act.Pick { n: i }) { t.button } else { t.tile })
+                c.text(23.0, y + 7.0, r.name, if active { t.main } else { WHITE })
+                if r.value(v.metric) is .Some(val) {
+                    let unit = if v.metric < 2 { " ms" } else if v.metric == 2 { " W" } else { "" }
+                    c.box(128.0, y + 8.0, std.f64.max(1.0, 158.0 * val / high), 6.0, 0.5, if active { t.main } else { t.muted })
+                    c.text_to(361.0, y + 7.0, "${plain(round_to(val, 2))}$unit", WHITE)
+                } else { c.text_to(361.0, y + 7.0, "N/A", t.muted) }
+            }
+        }
+        let r = b.rows[v.selected]
+        c.box(380.0, 49.0, 180.0, 143.0, 7.0, t.side)
+        c.loud(390.0, 60.0, r.name, t.main)
+        c.text_to(550.0, 60.0, "${grouped(r.fps)} FPS", t.muted)
+        c.text(390.0, 78.0, "Peak frame time / ${r.bucket_ms} ms", WHITE)
+        let peak = 0.001
+        for x in r.peaks { peak = std.f64.max(peak, x) }
+        c.text(390.0, 94.0, "${digits(peak, 3)} ms max", t.muted)
+        if !r.peaks.is_empty() {
+            let dx = 158.0 / r.peaks.len().to_f64()
+            for i in 0..r.peaks.len() {
+                let h = 37.0 * r.peaks[i] / peak
+                c.fill(390.0 + dx * i.to_f64(), 145.0 - h, dx, h, t.second)
+            }
+        }
+        let cpu = if r.cpu is .Some(x) { "${plain(round_to(x, 0))}%" } else { "N/A" }
+        let gpu = if r.gpu is .Some(x) { "${plain(round_to(x, 0))}%" } else { "N/A" }
+        c.text(390.0, 155.0, "CPU $cpu   GPU $gpu", WHITE)
+        if r.refreshes > 0 { c.text(390.0, 172.0, "${r.repeats} repeats / ${r.refreshes}", t.muted) }
+        let notes = if v.metric == DRAWING { b.bottleneck() } else {
+            (b.advice(v.metric), "Lag ends at desktop feedback. It excludes the mouse and monitor.", "With tearing, feedback can arrive before the centre updates.")
+        }
+        c.loud(16.0, 203.0, notes.0, t.main)
+        c.text(16.0, 221.0, notes.1, if v.metric == DRAWING { WHITE } else { t.muted })
+        c.text(16.0, 236.0, notes.2, if v.metric == DRAWING { WHITE } else { t.muted })
+    }
+    let tip = match v.hot {
+        .Fire => "Play the selected scenario once, then restore video settings."
+        .Apply => "Save this mode and switch to fullscreen."
+        .Performance => "Allow 2-3 minutes. Leave the desktop clear during the test."
+        .CopyResults => "Copy every number, with this PC's parts and settings, to send to someone."
+        _ => if b.rows.is_empty() { "B to run the test. Allow 2-3 minutes. Esc to go back." } else { "Arrows to compare   B test   C copy   T try once   Enter apply   Esc back" }
+    }
+    c.text(16.0, 258.0, if v.notice.is_empty() { tip } else { v.notice }, t.second)
+}
+
+fn last_comparison(home: str) -> VideoComparison needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$home/bench/video.json") ?? { return VideoComparison {} }
+    let b = std.json.decode<VideoComparison>(text) ?? { return VideoComparison {} }
+    if b.rows.len() > 4 { return VideoComparison {} }
+    for r in b.rows {
+        if r.limit > 0 {
+            if r.limit < 30 || r.limit > 10000 || r.name != "${r.limit} FPS limit" { return VideoComparison {} }
+        } else if r.name != "Uncapped" && r.name != "Enhanced VSync" && r.name != "Tearing" { return VideoComparison {} }
+        if r.name == "Tearing" && std.os.target() is .MacOs { return VideoComparison {} }
+    }
+    b
+}
+
+/// Test every mode, answering the desktop meanwhile. Closing the window or Escape stops it. "" when it worked.
+fn Game.run_benchmark(mut g: Game, home: str, b: VideoComparison, mut v: CompareView) -> str
+        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, meter.System } fails { Problem } {
+    // The same run on every PC, so that results can be compared.
+    let args = std.json.Value.parse(r#"{"suite":"modes","start":0,"run":"sample"}"#) ?? std.json.Value.Null
+    let total = mode_windows(g.look)
+    let opened: u64 = 0
+    let broken = ""
+    let said = try {
+        let _ = measure_windows(home, plan_bench(home, args)?, false, [], { step =>
+            if step == "window" { opened += 1 }
+            let stop = false
+            try { stop = g.during_benchmark(b, mut v, opened, total, step == "window")? } catch { Problem { message } => { broken = message.clone(); stop = true } }
+            stop
+        })?
+        ""
+    } catch {
+        Problem { message } => message.clone()
+        std.sys.IoError { kind, .. } => "Benchmark unavailable: ${kind.message()}"
+    }
+    if !broken.is_empty() { fail Problem { message: broken } }
+    said
+}
+
+/// True to stop. It only draws when there is something new, because that takes from the test.
+fn Game.during_benchmark(mut g: Game, b: VideoComparison, mut v: CompareView, opened: u64, total: u64, fresh: bool) -> bool needs { Stage, std.sys.Clock } fails { Problem } {
+    let draw = fresh
+    if !g.desk.is_empty() { g.desk[0].pump(0)? }
+    while g.poll() is .Some(e) {
+        if e is .Close { g.closed = true; return true }
+        if e is .Key { sym: ESCAPE, .. } { return true }
+        if e is .Redraw { draw = true }
+    }
+    if draw {
+        v.notice = "Test $opened of $total. Leave the mouse alone. Close a test window to stop."
+        g.start_page()
+        g.canvas.comparison(b, v)
+        g.show()?
+    }
+    false
+}
+
+fn Game.performance(mut g: Game, home: str) -> Option<Reading>
+        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, meter.System } fails { Problem } {
+    let b = last_comparison(home)
+    let v = b.initial_view(g.look)
+    loop {
+        g.start_page()
+        g.canvas.comparison(b, v)
+        g.show()?
+        let e = g.wait()?
+        let p = page_place(g.canvas)
+        let act = Act.None
+        match e {
+            .Close => { g.closed = true; return .None }
+            .Point { x, y } => { v.hot = hit(comparison_buttons(b, v.metric), p, x, y) }
+            .Button { button: 1, down: true, x, y, .. } => { act = hit(comparison_buttons(b, v.metric), p, x, y) }
+            .Key { sym, repeat: false, .. } => {
+                match sym {
+                    0xff1b => { return .None }
+                    't' if !b.rows.is_empty() => { act = .Fire }
+                    'b' => { act = .Performance }
+                    'c' if !b.rows.is_empty() => { act = .CopyResults }
+                    0xff51 => { v.metric = (v.metric + 3) % 4 }
+                    0xff53 => { v.metric = (v.metric + 1) % 4 }
+                    0xff52 if !b.rows.is_empty() => { v.selected = (v.selected + b.rows.len() - 1) % b.rows.len() }
+                    0xff54 if !b.rows.is_empty() => { v.selected = (v.selected + 1) % b.rows.len() }
+                    0xff0d | 0xff8d if !b.rows.is_empty() => { act = .Apply }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        match act {
+            .Back => { return .None }
+            .Fire => { return .Some(b.rows[v.selected].clone()) }
+            .Tab { n } => { v.metric = n }
+            .Pick { n } => { v.selected = n }
+            .Apply => { b.rows[v.selected].apply_video(mut g.look); g.arrange(); return .None }
+            .Performance => {
+                let problem = g.run_benchmark(home, b, mut v)?
+                if g.closed { return .None }
+                if problem.is_empty() {
+                    b = last_comparison(home)
+                    v = b.initial_view(g.look)
+                } else { v.notice = problem[0..problem.floor_char_boundary(std.num.min(problem.len(), 74))].clone() }
+            }
+            .CopyResults => {
+                let copy: Option<str> = try std.sys.Fs.read_text("$home/bench/modes.json")
+                if copy is .Some(text) { g.share(text)?; v.notice = "Copied. Paste it in a message." }
+                else { v.notice = "Run the benchmark again to copy its results." }
+            }
+            _ => {}
+        }
+    }
+}

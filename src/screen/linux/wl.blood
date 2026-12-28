@@ -1,0 +1,140 @@
+/// The parts of libwayland-client this window uses. libwayland already holds the core protocol's tables;
+/// the extension protocols' tables, which wayland-scanner would generate as C, are built in `Protocols`.
+namespace screen.linux
+
+/// Any protocol object, the display included.
+@derive(Copy) @repr(transparent) pub struct Proxy { priv raw: u64 = 0 }
+pub fn Proxy.is_null(p: Proxy) -> bool { p.raw == 0 }
+
+@derive(Copy) @repr(C) pub struct Message { name: std.ffi.Ptr<u8>, signature: std.ffi.Ptr<u8>, types: std.ffi.Ptr<u64> }
+@derive(Copy) @repr(C) pub struct Interface { name: std.ffi.Ptr<u8>, version: i32, method_count: i32, methods: std.ffi.Ptr<Message>, event_count: i32, events: std.ffi.Ptr<Message> }
+
+pub extern service Wl {
+    fn connect(name: Option<std.ffi.Ptr<u8>>) -> Option<Proxy> = "wl_display_connect"
+    fn disconnect(d: Proxy) = "wl_display_disconnect"
+    fn fd(d: Proxy) -> i32 = "wl_display_get_fd"
+    fn error(d: Proxy) -> i32 = "wl_display_get_error"
+    fn roundtrip(d: Proxy) -> i32 = "wl_display_roundtrip"
+    fn flush(d: Proxy) -> i32 = "wl_display_flush"
+    fn dispatch_pending(d: Proxy) -> i32 = "wl_display_dispatch_pending"
+    fn prepare_read(d: Proxy) -> i32 = "wl_display_prepare_read"
+    fn read_events(d: Proxy) -> i32 = "wl_display_read_events"
+    fn cancel_read(d: Proxy) = "wl_display_cancel_read"
+    fn version(p: Proxy) -> u32 = "wl_proxy_get_version"
+    fn destroy(p: Proxy) = "wl_proxy_destroy"
+    /// Send request `op`. `args` holds one 8-byte `union wl_argument` per argument; a new object's slot stays 0.
+    fn send(p: Proxy, op: u32, makes: Option<std.ffi.Ptr<Interface>>, version: u32, flags: u32, @ptr args: [u64]) -> Option<Proxy> = "wl_proxy_marshal_array_flags"
+    /// Route every event of `p` to one callback instead of a table of them.
+    fn dispatch_to(p: Proxy, f: std.ffi.CFn<fn(std.ffi.Ptr<Tag>, Proxy, u32, u64, std.ffi.Ptr<u64>) -> i32>, tag: std.ffi.Ptr<Tag>, user: u64) -> i32 = "wl_proxy_add_dispatcher"
+
+    @c_symbol("aim_event") fn on_event() -> std.ffi.CFn<fn(std.ffi.Ptr<Tag>, Proxy, u32, u64, std.ffi.Ptr<u64>) -> i32>
+    @c_symbol("wl_registry_interface") fn registry() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_compositor_interface") fn compositor() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_surface_interface") fn surface() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_seat_interface") fn seat() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_output_interface") fn output() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_pointer_interface") fn pointer() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_keyboard_interface") fn keyboard() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_data_device_manager_interface") fn data_manager() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_data_device_interface") fn data_device() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_callback_interface") fn callback() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_buffer_interface") fn buffer() -> std.ffi.Ptr<Interface>
+    @c_symbol("wl_data_source_interface") fn data_source() -> std.ffi.Ptr<Interface>
+}
+
+/// A keyboard layout and its state. Null until the compositor sends one.
+@derive(Copy) @repr(transparent) pub struct Keys { priv raw: u64 = 0 }
+
+/// libxkbcommon turns key positions into letters for the player's own layout.
+pub extern service Xkb {
+    fn context(flags: u32) -> Option<Keys> = "xkb_context_new"
+    fn keymap(context: Keys, at: i64, n: u64, format: u32, flags: u32) -> Option<Keys> = "xkb_keymap_new_from_buffer"
+    fn state(keymap: Keys) -> Option<Keys> = "xkb_state_new"
+    fn drop_state(state: Keys) = "xkb_state_unref"
+    fn drop_keymap(keymap: Keys) = "xkb_keymap_unref"
+    fn modifiers(state: Keys, held: u32, latched: u32, locked: u32, a: u32, b: u32, group: u32) -> u32 = "xkb_state_update_mask"
+    fn sym(state: Keys, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn letter(state: Keys, key: u32) -> u32 = "xkb_state_key_get_utf32"
+    fn repeats(keymap: Keys, key: u32) -> i32 = "xkb_keymap_key_repeats"
+}
+
+/// The extension interfaces: xdg-shell, pointer constraints, relative pointer, xdg-decoration, cursor
+/// shape, viewporter, fractional scale, presentation time, content type, shared buffers, explicit sync and tearing.
+pub struct Protocols {
+    wm_base: std.ffi.Ptr<Interface>, xdg_surface: std.ffi.Ptr<Interface>, toplevel: std.ffi.Ptr<Interface>
+    constraints: std.ffi.Ptr<Interface>, locked: std.ffi.Ptr<Interface>
+    relative_manager: std.ffi.Ptr<Interface>, relative: std.ffi.Ptr<Interface>
+    decorations: std.ffi.Ptr<Interface>, decoration: std.ffi.Ptr<Interface>
+    cursors: std.ffi.Ptr<Interface>, cursor: std.ffi.Ptr<Interface>
+    viewports: std.ffi.Ptr<Interface>, viewport: std.ffi.Ptr<Interface>
+    fractions: std.ffi.Ptr<Interface>, fraction: std.ffi.Ptr<Interface>
+    presentation: std.ffi.Ptr<Interface>, feedback: std.ffi.Ptr<Interface>
+    contents: std.ffi.Ptr<Interface>, content: std.ffi.Ptr<Interface>
+    dmabufs: std.ffi.Ptr<Interface>, dmabuf: std.ffi.Ptr<Interface>
+    syncs: std.ffi.Ptr<Interface>, timeline: std.ffi.Ptr<Interface>, sync: std.ffi.Ptr<Interface>
+    tearings: std.ffi.Ptr<Interface>, tearing: std.ffi.Ptr<Interface>
+}
+
+fn text(mut b: screen.Block, s: str) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
+    let p = b.room<u8>(s.len() + 1)
+    for i in 0..s.len() { p.write_at(i, s.byte(i)) }
+    p.write_at(s.len(), 0)
+    std.ffi.Ptr.as_const(p)
+}
+
+/// `rows` is "name:signature" per message, in opcode order. `types` may be all null: libwayland then
+/// skips its interface checks. An event that creates an object needs its type there.
+fn messages(mut b: screen.Block, rows: [str], types: std.ffi.Ptr<u64>) -> std.ffi.Ptr<Message> needs { std.Unsafe } {
+    let list = b.room<Message>(rows.len())
+    for i in 0..rows.len() {
+        let parts = rows[i].split(":")
+        list.write_at(i, Message { name: text(mut b, parts[0]), signature: text(mut b, parts[1]), types: types })
+    }
+    std.ffi.Ptr.as_const(list)
+}
+
+fn interface(mut b: screen.Block, types: std.ffi.Ptr<u64>, name: str, requests: [str], events: [str]) -> std.ffi.Ptr<Interface> needs { std.Unsafe } {
+    let i = Interface {
+        name: text(mut b, name), version: 1
+        method_count: requests.len().to_i32(), methods: messages(mut b, requests, types)
+        event_count: events.len().to_i32(), events: messages(mut b, events, types)
+    }
+    b.put(i)
+}
+
+/// Every interface as of version 1, which is all this window needs, but for the shared buffers' at version 3.
+pub fn Protocols.build(mut b: screen.Block) -> Protocols needs { Wl, std.Unsafe } {
+    let t = std.ffi.Ptr.as_const(b.room<u64>(8))
+    let makes_buffer = b.list<u64>([Wl.buffer().raw(), 0, 0, 0, 0, 0, 0, 0])
+    Protocols {
+        wm_base: interface(mut b, t, "xdg_wm_base", ["destroy:", "create_positioner:n", "get_xdg_surface:no", "pong:u"], ["ping:u"])
+        xdg_surface: interface(mut b, t, "xdg_surface", ["destroy:", "get_toplevel:n", "get_popup:n?oo", "set_window_geometry:iiii", "ack_configure:u"], ["configure:u"])
+        toplevel: interface(mut b, t, "xdg_toplevel", ["destroy:", "set_parent:?o", "set_title:s", "set_app_id:s", "show_window_menu:ouii", "move:ou", "resize:ouu", "set_max_size:ii", "set_min_size:ii", "set_maximized:", "unset_maximized:", "set_fullscreen:?o", "unset_fullscreen:"], ["configure:iia", "close:"])
+        constraints: interface(mut b, t, "zwp_pointer_constraints_v1", ["destroy:", "lock_pointer:noo?ou", "confine_pointer:noo?ou"], [])
+        locked: interface(mut b, t, "zwp_locked_pointer_v1", ["destroy:", "set_cursor_position_hint:ff", "set_region:?o"], ["locked:", "unlocked:"])
+        relative_manager: interface(mut b, t, "zwp_relative_pointer_manager_v1", ["destroy:", "get_relative_pointer:no"], [])
+        relative: interface(mut b, t, "zwp_relative_pointer_v1", ["destroy:"], ["relative_motion:uuffff"])
+        decorations: interface(mut b, t, "zxdg_decoration_manager_v1", ["destroy:", "get_toplevel_decoration:no"], [])
+        decoration: interface(mut b, t, "zxdg_toplevel_decoration_v1", ["destroy:", "set_mode:u", "unset_mode:"], ["configure:u"])
+        cursors: interface(mut b, t, "wp_cursor_shape_manager_v1", ["destroy:", "get_pointer:no"], [])
+        cursor: interface(mut b, t, "wp_cursor_shape_device_v1", ["destroy:", "set_shape:uu"], [])
+        viewports: interface(mut b, t, "wp_viewporter", ["destroy:", "get_viewport:no"], [])
+        viewport: interface(mut b, t, "wp_viewport", ["destroy:", "set_source:ffff", "set_destination:ii"], [])
+        fractions: interface(mut b, t, "wp_fractional_scale_manager_v1", ["destroy:", "get_fractional_scale:no"], [])
+        fraction: interface(mut b, t, "wp_fractional_scale_v1", ["destroy:"], ["preferred_scale:u"])
+        presentation: interface(mut b, t, "wp_presentation", ["destroy:", "feedback:on"], ["clock_id:u"])
+        feedback: interface(mut b, t, "wp_presentation_feedback", [], ["sync_output:o", "presented:uuuuuuu", "discarded:"])
+        contents: interface(mut b, t, "wp_content_type_manager_v1", ["destroy:", "get_surface_content_type:no"], [])
+        content: interface(mut b, t, "wp_content_type_v1", ["destroy:", "set_content_type:u"], [])
+        dmabufs: interface(mut b, t, "zwp_linux_dmabuf_v1", ["destroy:", "create_params:n"], ["format:u", "modifier:uuu"])
+        dmabuf: interface(mut b, makes_buffer, "zwp_linux_buffer_params_v1", ["destroy:", "add:huuuuu", "create:iiuu", "create_immed:niiuu"], ["created:n", "failed:"])
+        syncs: interface(mut b, t, "wp_linux_drm_syncobj_manager_v1", ["destroy:", "get_surface:no", "import_timeline:nh"], [])
+        timeline: interface(mut b, t, "wp_linux_drm_syncobj_timeline_v1", ["destroy:"], [])
+        sync: interface(mut b, t, "wp_linux_drm_syncobj_surface_v1", ["destroy:", "set_acquire_point:ouu", "set_release_point:ouu"], [])
+        tearings: interface(mut b, t, "wp_tearing_control_manager_v1", ["destroy:", "get_tearing_control:no"], [])
+        tearing: interface(mut b, t, "wp_tearing_control_v1", ["set_presentation_hint:u", "destroy:"], [])
+    }
+}
+
+/// Everything a window needs from the system.
+pub bundle Desktop = { Vk, Wl, Xkb, screen.C }

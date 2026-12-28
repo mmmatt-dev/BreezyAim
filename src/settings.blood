@@ -1,0 +1,434 @@
+/// Saved preferences. Turn rate is stored in degrees per count and presets in each game's own units.
+namespace aim
+
+/// `choices`, `numbers` and `keys` follow the order of CHOICES, NUMBERS and KEYS. A choice is its place among the options,
+/// or for a colour maybe CUSTOM and the colour itself.
+struct Look {
+    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], keys: [u32; 11],
+    presets: [Vec<f64>; 4], fov_presets: Vec<f64>, fps_presets: Vec<f64>, images: [str; 3]
+}
+
+const SURFACES: str = "grid tiles plain brick stripes diamonds custom"
+const SOUNDS: str = "tick glass wood bubble off"
+/// The names of COLOURS, and the same after "off". Any colour setting also takes `#rrggbb`.
+const INKS: str = "white ice mint green lime gold coral red pink lilac blue black"
+const OFF_OR_INKS: str = "off white ice mint green lime gold coral red pink lilac blue black"
+const CHOICES: [(str, str); 29] = [
+    ("theme", "midnight graphite sand pine"),
+    ("walls", SURFACES), ("floor", SURFACES), ("ceiling", SURFACES),
+    ("scale", "medium coarse fine"),
+    ("target", INKS),
+    ("finish", "shaded flat rings"),
+    ("unit", "degrees overwatch valorant cm360"),
+    ("feedback", OFF_OR_INKS),
+    ("sound", SOUNDS), ("single_sound", SOUNDS), ("kill_sound", SOUNDS),
+    ("fps_meter", "on off"),
+    ("crosshair", "dot cross cross-dot circle circle-dot small-plus plus tee"),
+    ("crosshair_colour", INKS), ("crosshair_feedback", OFF_OR_INKS), ("crosshair_outline", OFF_OR_INKS),
+    ("accent", "splat mint coral gold lilac ice pink lime blue"), ("menu_size", "large medium small"),
+    ("show_time", "on off"), ("show_score", "on off"), ("show_progress", "on off"), ("show_marker", "on off"),
+    ("display_mode", "windowed fullscreen"), ("enhanced_vsync", "off on"), ("invert_y", "off on"),
+    ("allow_tearing", "off on"), ("health_bars", "always hurt off"), ("list_by", "type difficulty")
+]
+const THEME: u64 = 0
+const WALLS: u64 = 1
+const FLOOR: u64 = 2
+const CEILING: u64 = 3
+const SCALE: u64 = 4
+const TARGET: u64 = 5
+const FINISH: u64 = 6
+const UNIT: u64 = 7
+const FEEDBACK: u64 = 8
+const TRACKING_SOUND: u64 = 9
+const SINGLE_SOUND: u64 = 10
+const KILL_SOUND: u64 = 11
+const FPS_METER: u64 = 12
+const CROSSHAIR: u64 = 13
+const CROSSHAIR_COLOUR: u64 = 14
+const CROSSHAIR_FEEDBACK: u64 = 15
+const CROSSHAIR_OUTLINE: u64 = 16
+const ACCENT: u64 = 17
+const MENU_SIZE: u64 = 18
+const SHOW_TIME: u64 = 19
+const SHOW_SCORE: u64 = 20
+const SHOW_PROGRESS: u64 = 21
+const SHOW_MARKER: u64 = 22
+const DISPLAY_MODE: u64 = 23
+const ENHANCED_VSYNC: u64 = 24
+const INVERT_Y: u64 = 25
+const TEARING: u64 = 26
+const HEALTH_BARS: u64 = 27
+/// How the scenario list is split up. Its own buttons change this.
+const LIST_BY: u64 = 28
+
+/// Whole numbers, with their lowest, highest and usual value.
+const NUMBERS: [(str, u32, u32, u32); 11] = [
+    ("dpi", 50, 100000, 600), ("volume", 0, 100, 40), ("tracking_hz", 1, 40, 15), ("fps_limit", 0, 10000, 0),
+    ("crosshair_size", 1, 60, 8), ("crosshair_thickness", 1, 20, 3), ("crosshair_gap", 0, 40, 4),
+    ("hud_size", 1, 8, 2), ("hud_opacity", 10, 100, 100), ("display", 0, 16, 0),
+    ("graph_sd_ms", 500, 5000, 1000)
+]
+const DPI: u64 = 0
+const VOLUME: u64 = 1
+const TRACKING_HZ: u64 = 2
+const FPS_LIMIT: u64 = 3
+const CROSSHAIR_SIZE: u64 = 4
+const CROSSHAIR_THICKNESS: u64 = 5
+const CROSSHAIR_GAP: u64 = 6
+const HUD_SIZE: u64 = 7
+const HUD_OPACITY: u64 = 8
+/// Which monitor fullscreen uses. 0 leaves it to the desktop.
+const DISPLAY: u64 = 9
+/// The standard deviation of the bell curve that smooths the scorecard's graph.
+const GRAPH_SD: u64 = 10
+
+const CM360: u64 = 3
+const PRESETS: [str; 4] = ["sens_presets", "overwatch_presets", "valorant_presets", "cm360_presets"]
+const IMAGES: [str; 3] = ["wall_image", "floor_image", "ceiling_image"]
+
+fn Look.defaults() -> Look {
+    let numbers: [u32; 11] = [0; 11]
+    for i in 0..NUMBERS.len() { numbers[i] = NUMBERS[i].3 }
+    let keys: [u32; 11] = [0; 11]
+    for i in 0..KEYS.len() { keys[i] = KEYS[i].1 }
+    // Full screen on a Mac goes straight to the display, and tears without this. A window is the same either way.
+    let vsync: u32 = if std.os.target() is .MacOs { 1 } else { 0 }
+    Look { sensitivity: 0.0508, fov: 103.0, numbers: numbers, keys: keys
+        choices: [0, 1, 1, 1, 0, 1, 0, 3, 11, 2, 1, 3, 0, 0, 3, 0, 12, 0, 0, 0, 0, 0, 0, 0, vsync, 0, 0, 0, 0]
+        presets: [[0.02, 0.03, 0.04, 0.05, 0.06, 0.08], [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0],
+            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], [15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 60.0]],
+        fov_presets: [80.0, 90.0, 100.0, 103.0, 110.0, 120.0]
+        fps_presets: [60.0, 120.0, 144.0, 165.0, 240.0, 360.0, 480.0, 1000.0], images: ["", "", ""] }
+}
+
+/// Take what describes the player's machine and hands from their own settings, for watching a recorded run.
+fn Look.localise(mut l: Look, mine: Look) {
+    for at in [MENU_SIZE, LIST_BY, DISPLAY_MODE, ENHANCED_VSYNC, TEARING] { l.choices[at] = mine.choices[at] }
+    for at in [FPS_LIMIT, DISPLAY, GRAPH_SD] { l.numbers[at] = mine.numbers[at] }
+    l.fps_presets = mine.fps_presets.clone()
+    l.keys = mine.keys
+}
+
+/// Frames follow the screen, so an FPS limit has nothing to do. On a Mac that is only so in full screen, and in a
+/// browser it always is.
+fn Look.keeps_pace(l: Look) -> bool { std.os.target() is .Wasm || l.choices[ENHANCED_VSYNC] == 1 && (!(std.os.target() is .MacOs) || l.choices[DISPLAY_MODE] == 1) }
+
+/// Whether tearing is a choice here. A Mac tears by itself in full screen without Enhanced VSync, and a browser decides alone.
+fn can_tear() -> bool { std.os.target() is .Linux || std.os.target() is .Windows }
+
+/// Tearing needs full screen too.
+fn Look.tears(l: Look) -> bool { l.choices[TEARING] == 1 && l.choices[ENHANCED_VSYNC] == 0 && l.choices[DISPLAY_MODE] == 1 && can_tear() }
+
+/// Whether an FPS limit other than none can be `x`.
+fn fits_limit(x: f64) -> bool { x == std.f64.floor(x) && x >= 30.0 && x <= NUMBERS[FPS_LIMIT].2.to_f64() }
+
+/// The settings that change how the mouse aims, in the order of AIM_SENS and those after it.
+fn Look.aim(l: Look) -> [f64; 4] { [l.sensitivity, l.fov, l.numbers[DPI].to_f64(), l.choices[UNIT].to_f64()] }
+
+fn option_at(options: str, i: u64) -> str { options.split(" ")[i].clone() }
+
+fn option_index(options: str, want: str) -> Option<u64> {
+    options.split(" ").find_index { name => name == want }
+}
+
+fn choice_index(key: str) -> Option<u64> { std.slice.find_index(CHOICES) { c => c.0 == key } }
+
+fn convert(value: f64, unit: u64, dpi: u32, to_raw: bool) -> f64 {
+    if unit == CM360 { return 914.4 / (dpi.to_f64() * value) }
+    let yaw = if unit == 1 { 0.0066 } else if unit == 2 { 0.07 } else { 1.0 }
+    if to_raw { value * yaw } else { value / yaw }
+}
+
+fn numbers_json(values: [f64]) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(", ") }
+        std.text.push_f64_shortest(mut out, values[i])
+    }
+    out.push("]")
+    out
+}
+
+/// Every setting as its key and JSON value. Files, comparisons and tool results all use this list.
+fn Look.fields(l: Look) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    out.push(("sensitivity", std.json.encode(l.sensitivity)))
+    out.push(("fov", std.json.encode(l.fov)))
+    for i in 0..NUMBERS.len() { out.push((NUMBERS[i].0.clone(), std.json.encode(l.numbers[i]))) }
+    for i in 0u64..4 { out.push((PRESETS[i].clone(), numbers_json(l.presets[i]))) }
+    out.push(("fov_presets", numbers_json(l.fov_presets)))
+    out.push(("fps_presets", numbers_json(l.fps_presets)))
+    for i in 0u64..3 { out.push((IMAGES[i].clone(), std.json.encode(l.images[i]))) }
+    for i in 0..CHOICES.len() {
+        out.push((CHOICES[i].0.clone(), std.json.encode(l.choice_name(i))))
+    }
+    for i in 0..KEYS.len() { out.push((KEYS[i].0.clone(), std.json.encode(key_name(l.keys[i], false)))) }
+    out
+}
+
+fn object_json(fields: Vec<(str, str)>) -> str {
+    let out = "{"
+    for i in 0..fields.len() {
+        if i > 0 { out.push(", ") }
+        out.push(std.json.encode(fields[i].0))
+        out.push(": ")
+        out.push(fields[i].1)
+    }
+    out.push("}")
+    out
+}
+
+fn Look.json(l: Look) -> str { object_json(l.fields()) }
+
+fn need_number(key: str, v: std.json.Value) -> f64 fails { Problem } {
+    v.as_f64() ?? { fail Problem { message: "Expected a number for $key" } }
+}
+
+fn need_text(key: str, v: std.json.Value) -> str fails { Problem } {
+    v.as_str() ?? { fail Problem { message: "Expected text for $key" } }
+}
+
+fn need_whole(key: str, v: std.json.Value, lo: u64, hi: u64) -> u32 fails { Problem } {
+    let n = v.as_u64() ?? { fail Problem { message: "$key must be a whole number from $lo to $hi" } }
+    if n < lo || n > hi { fail Problem { message: "$key must be a whole number from $lo to $hi" } }
+    n.to_u32()
+}
+
+/// One to eight numbers, sorted, without repeats.
+fn need_list(key: str, v: std.json.Value) -> Vec<f64> fails { Problem } {
+    if !v.is_array() || v.len() < 1 || v.len() > 8 {
+        fail Problem { message: "Expected 1 to 8 values for $key" }
+    }
+    let out: Vec<f64> = []
+    for i in 0..v.len() {
+        let .Some(item) = v.at_view(i) else { break }
+        let n = bounded(need_number(key, item)?, 0.000001, 100000000.0)?
+        if !out.contains(n) { out.push(n) }
+    }
+    std.slice.sort_f64(mut out)
+    out
+}
+
+/// Whether `key` is a setting. Changes nothing unless the value is valid.
+fn Look.set(mut l: Look, key: str, v: std.json.Value) -> bool fails { Problem } {
+    if choice_index(key) is .Some(i) {
+        let options = CHOICES[i].1
+        let name = need_text(key, v)?
+        if is_colour(i) {
+            l.choices[i] = read_colour(i, name) ?? {
+                fail Problem { message: "$key must be #rrggbb or one of ${options.replace(" ", ", ")}" }
+            }
+            return true
+        }
+        let index = option_index(options, name) ?? {
+            fail Problem { message: "$key must be one of ${options.replace(" ", ", ")}" }
+        }
+        l.choices[i] = index.to_u32()
+        // They cannot both be on, wherever the change came from.
+        if i == ENHANCED_VSYNC && index == 1 { l.choices[TEARING] = 0 }
+        if i == TEARING && index == 1 { l.choices[ENHANCED_VSYNC] = 0 }
+        return true
+    }
+    for i in 0u64..4 {
+        if PRESETS[i] != key { continue }
+        let values = need_list(key, v)?
+        if i != CM360 { for x in values { bounded(convert(x, i, 800, true), 0.00001, 10.0)? } }
+        l.presets[i] = values
+        return true
+    }
+    for i in 0u64..3 {
+        if IMAGES[i] != key { continue }
+        let path = need_text(key, v)?
+        if path.len() >= 1024 || path.contains("\0") { fail Problem { message: "Invalid image path" } }
+        l.images[i] = path
+        return true
+    }
+    for i in 0..NUMBERS.len() {
+        let n = NUMBERS[i]
+        if n.0 != key { continue }
+        let value = need_whole(key, v, n.1.to_u64(), n.2.to_u64())?
+        if i == FPS_LIMIT && value > 0 && value < 30 {
+            fail Problem { message: "fps_limit must be 0 for uncapped, or at least 30" }
+        }
+        l.numbers[i] = value
+        return true
+    }
+    for i in 0..KEYS.len() {
+        if KEYS[i].0 != key { continue }
+        let name = need_text(key, v)?
+        l.keys[i] = key_code(name) ?? {
+            fail Problem { message: "Unknown key $name. Use a character, space, tab, f1, lshift, mouse1 and so on" }
+        }
+        return true
+    }
+    match key {
+        "sensitivity" => { l.sensitivity = bounded(need_number(key, v)?, 0.00001, 10.0)? }
+        "fov" => { l.fov = bounded(need_number(key, v)?, 45.0, 150.0)? }
+        "fov_presets" => {
+            let values = need_list(key, v)?
+            for x in values { bounded(x, 45.0, 150.0)? }
+            l.fov_presets = values
+        }
+        "fps_presets" => {
+            let values = need_list(key, v)?
+            for x in values { if !fits_limit(x) { fail Problem { message: "fps_presets must be whole numbers from 30 to 10000" } } }
+            l.fps_presets = values
+        }
+        // Its name before it drew frames just in time.
+        "vsync" => { return l.set("enhanced_vsync", v)? }
+        _ => { return false }
+    }
+    true
+}
+
+/// Take every setting found in `v`. Other keys are only allowed in run files.
+fn Look.read(mut l: Look, v: std.json.Value, strict: bool) fails { Problem } {
+    let .Object { keys, values } = v else { fail Problem { message: "Expected a JSON object" } }
+    for i in 0..keys.len() {
+        if !l.set(keys[i], values[i])? && strict { fail Problem { message: "Unknown setting ${keys[i]}" } }
+    }
+}
+
+fn settings_path(home: str) -> str { "$home/settings.json" }
+
+fn read_settings(home: str) -> Look needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let look = Look.defaults()
+    let path = settings_path(home)
+    if !std.sys.Fs.exists(path)? { return look }
+    try {
+        let saved = std.json.Value.parse_bytes(std.sys.Fs.read(path)?)?
+        look.read(saved, true)?
+        // An older profile may already use a new default key for another action.
+        for i in FORWARD..KEYS.len() {
+            if saved.get_view(KEYS[i].0).is_some() { continue }
+            for j in 0..KEYS.len() {
+                if i == j { continue }
+                if look.keys[j] != look.keys[i] { continue }
+                for code in [0xff52u32, 0xff51, 0xff54, 0xff53, 0xffbe, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3] {
+                    let taken = false
+                    for key in look.keys { if key == code { taken = true } }
+                    if !taken { look.keys[i] = code; break }
+                }
+            }
+        }
+        // Older files used one raw list for every game. Preserve custom values.
+        let unit = look.choices[UNIT].to_u64()
+        let plain_list = Look.defaults()
+        if !saved.get_view("overwatch_presets").is_some() && look.presets[0] != plain_list.presets[0] {
+            let values: Vec<f64> = []
+            for x in look.presets[0] { values.push(convert(x, unit, look.numbers[DPI], false)) }
+            std.slice.sort_f64(mut values)
+            look.presets[unit] = values
+        }
+    } catch {
+        std.sys.IoError { kind, path } => { fail std.sys.IoError { kind: kind, path: path.clone() } }
+        _ => { fail Problem { message: "Invalid settings file. Use aim settings --reset to restore defaults" } }
+    }
+    look
+}
+
+fn write_settings(home: str, look: Look) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.format_pretty(look.json()) ?? ""
+    text.push("\n")
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(settings_path(home), text)?
+}
+
+/// Save only what the player changed in the window. Launch overrides stay temporary.
+fn save_changes(home: str, mut before: Look, after: Look) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let old = before.fields()
+    let new = after.fields()
+    let changed = "{"
+    for i in 0..new.len() {
+        if old[i].1 == new[i].1 { continue }
+        if changed.len() > 1 { changed.push(",") }
+        changed.push("${std.json.encode(new[i].0)}:${new[i].1}")
+    }
+    before = after.clone()
+    if changed.len() == 1 { return }
+    changed.push("}")
+    let saved = read_settings(home)?
+    let values = std.json.Value.parse(changed) ?? std.json.Value.Null
+    saved.read(values, true)?
+    write_settings(home, saved)?
+}
+
+fn flag(args: std.json.Value, key: str) -> bool {
+    let .Some(v) = args.get_view(key) else { return false }
+    v.as_bool() ?? false
+}
+
+fn text_arg(args: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = args.get_view(key) else { return .None }
+    v.as_str()
+}
+
+fn number_arg(args: std.json.Value, key: str) -> Option<f64> {
+    let .Some(v) = args.get_view(key) else { return .None }
+    v.as_f64()
+}
+
+fn whole_arg(args: std.json.Value, key: str) -> Option<u64> {
+    let .Some(v) = args.get_view(key) else { return .None }
+    v.as_u64()
+}
+
+/// The settings command. `value` and `sens_presets` use the selected unit.
+fn settings_command(home: str, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let reset = flag(args, "reset")
+    let look = if reset { Look.defaults() } else { read_settings(home)? }
+    let .Object { keys, values } = args else { fail Problem { message: "Expected settings" } }
+    // The unit and DPI decide how the other values are read.
+    for key in ["unit", "dpi"] {
+        if args.get_view(key) is .Some(v) { look.set(key, v)? }
+    }
+    let unit = look.choices[UNIT].to_u64()
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let v = values[i].clone()
+        if key == "reset" || key == "unit" || key == "dpi" { continue }
+        if key == "value" {
+            if args.get_view("sensitivity").is_some() {
+                fail Problem { message: "Use either value or sensitivity" }
+            }
+            let raw = convert(bounded(need_number(key, v)?, 0.000001, 100000000.0)?, unit, look.numbers[DPI], true)
+            look.sensitivity = bounded(raw, 0.00001, 10.0)?
+            continue
+        }
+        if key == "sens_presets" {
+            for x in need_list(key, v)? { bounded(convert(x, unit, look.numbers[DPI], true), 0.00001, 10.0)? }
+            key = PRESETS[unit].clone()
+        }
+        for image in 0u64..3 {
+            if key != IMAGES[image] { continue }
+            let path = resolve_image(need_text(key, v)?)?
+            v = std.json.Value.Str(path)
+            if !args.get_view(CHOICES[1 + image].0).is_some() { look.choices[1 + image] = 6 }
+        }
+        if !look.set(key, v)? { fail Problem { message: "Unknown setting $key" } }
+    }
+    for i in 1..KEYS.len() {
+        for j in 0..i { if look.keys[i] == look.keys[j] { fail Problem { message: "${KEYS[j].0} and ${KEYS[i].0} need different keys" } } }
+    }
+    if text_arg(args, "enhanced_vsync") == .Some("on") && text_arg(args, "allow_tearing") == .Some("on") {
+        fail Problem { message: "Use either enhanced_vsync or allow_tearing" }
+    }
+    if keys.len() > 0 { write_settings(home, look)? }
+    let fields = look.fields()
+    for i in 0..fields.len() {
+        if fields[i].0 == "sens_presets" { fields[i].1 = numbers_json(look.presets[unit]) }
+    }
+    fields.push(("value", std.json.encode(convert(look.sensitivity, unit, look.numbers[DPI], false))))
+    object_json(fields)
+}
+
+fn resolve_image(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let full = path.clone()
+    if path.starts_with("~/") { full = "${std.sys.Env.var("HOME") ?? ""}/${path[2..]}" }
+    let image = std.path.resolve(full)?
+    let name = std.text.lower(image)
+    if !(name.ends_with(".png") || name.ends_with(".bmp")) || !(std.sys.Fs.stat(image)?.kind is .File) {
+        fail Problem { message: "Choose a PNG or BMP file" }
+    }
+    image
+}

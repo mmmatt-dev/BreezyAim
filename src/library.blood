@@ -1,0 +1,263 @@
+/// Player collections are independent of the automatic families.
+namespace aim
+
+@derive(std.Json)
+struct Collection { name: str, members: Vec<str> = [] }
+
+fn Scenario.member_key(s: Scenario) -> str {
+    if s.id is .Some(id) { "id $id" } else { "name ${std.text.lower(s.name)}" }
+}
+
+fn breezy_groups() -> Vec<Collection> {
+    [
+        Collection { name: "Breezy Novice", members: ["id snapglide-novice", "id swiftglide-novice", "id slowglide-novice"] },
+        Collection { name: "Breezy Easy", members: ["id snapglide-easy", "id swiftglide-easy", "id slowglide-easy"] },
+        Collection { name: "Breezy", members: ["id snapglide", "id swiftglide", "id slowglide"] },
+        Collection { name: "Breezy Hard", members: ["id snapglide-hard", "id swiftglide-hard", "id slowglide-hard"] }
+    ]
+}
+
+fn collections(home: str) -> Vec<Collection> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let path = "$home/groups.json"
+    if !std.sys.Fs.exists(path)? { return breezy_groups() }
+    let saved = std.json.decode_bytes<Vec<Collection>>(std.sys.Fs.read(path)?) ?? { fail Problem { message: "Invalid group file $path" } }
+
+    // Split only the untouched former default. Respect edits, deletions and custom names.
+    if saved.is_empty() || saved[0].name != "Breezy Bench" { return saved }
+    let groups = breezy_groups()
+    if saved[0].members.len() != groups.len() { return saved }
+    for g in groups {
+        if !saved[0].members.contains(g.members[0]) { return saved }
+        if saved.find_index({ old => std.text.lower(old.name) == std.text.lower(g.name) }).is_some() { return saved }
+    }
+    for i in 1..saved.len() { groups.push(saved[i].clone()) }
+    groups
+}
+
+fn store_groups(home: str, groups: Vec<Collection>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic("$home/groups.json", std.json.encode(groups))?
+}
+
+fn Collection.toggle(mut group: Collection, key: str) {
+    if group.members.find_index({ k => k == key }) is .Some(i) { let _ = group.members.remove(i) ?? "" }
+    else { group.members.push(key.clone()) }
+}
+
+fn add_group(mut groups: Vec<Collection>, name: str, key: str) fails { Problem } {
+    let title = name.trim()
+    if title.is_empty() || title.len() > 32 { refuse("Use 1 to 32 characters")? }
+    if groups.find_index({ g => std.text.lower(g.name) == std.text.lower(title) }).is_some() { refuse("That group already exists")? }
+    groups.push(Collection { name: title, members: [key.clone()] })
+}
+
+const LEVELS: [str; 4] = ["Novice", "Easy", "Normal", "Hard"]
+/// The level of the player's own scenarios, after all of ours.
+const OWN_LEVEL: u64 = 4
+const OWN_SECTION: str = "Your scenarios"
+
+/// A built-in scenario's type and level, from its name. The original is the Normal one.
+fn Scenario.rung(s: Scenario) -> (str, u64) {
+    if !(s.verified ?? false) { return ("", OWN_LEVEL) }
+    for i in 0..LEVELS.len() {
+        if s.name.ends_with(" ${LEVELS[i]}") { return (s.name[..s.name.len() - LEVELS[i].len() - 1].clone(), i) }
+    }
+    (s.name.clone(), 2)
+}
+
+/// The type of the built-in that a copy started from, through any copies in between. Empty if there is none.
+fn parent_kind(entries: Vec<Entry>, i: u64) -> str {
+    let at = i
+    // A copy's parent can be renamed or deleted, or a file can name itself.
+    for _ in 0..8u64 {
+        if entries[at].base.verified ?? false { return entries[at].base.rung().0 }
+        let .Some(parent) = entries[at].base.based_on else { return "" }
+        at = entries.find_index({ e => e.base.name == parent }) ?? { return "" }
+    }
+    ""
+}
+
+/// The part of the list that a scenario is under.
+fn Entry.section(e: Entry, by_level: bool) -> str {
+    if by_level && e.level < OWN_LEVEL { return LEVELS[e.level].clone() }
+    if by_level || e.kind.is_empty() { OWN_SECTION.clone() } else { e.kind.clone() }
+}
+
+/// What the section doesn't already say.
+fn Entry.label(e: Entry, by_level: bool) -> str {
+    if e.level >= OWN_LEVEL { e.name.clone() } else if by_level { e.kind.clone() } else { LEVELS[e.level].clone() }
+}
+
+/// A line of the list: a section's title, or a scenario when that is empty. `n` is the scenario, or the section's first.
+struct Line { title: str = "", count: u64 = 0, open: bool = false, n: u64 }
+
+struct Record {
+    best: f64, counted: bool, runs: Vec<Past> = [], total: u64 = 0
+    on_target: f64, kills: u64, travel: Option<f64> = .None
+}
+
+fn Record.show(r: Record, value: f64) -> str { if r.counted { points(value) } else { percent(value) } }
+
+@derive(Copy, Eq)
+enum Overlay { List, Groups, Create, Save, Delete { n: u64 } }
+
+struct Shelf {
+    paused: str = "", paused_key: str = ""
+    board: Rankings = Rankings {}
+    /// The game can become this version, and whether a worker is still finding out.
+    update: Option<Update> = .None, looking: bool = false
+    home: str = "", groups: Vec<Collection> = [], group: u64 = 0, page: u64 = 0
+    query: str = "", searching: bool = false, overlay: Overlay = .List, typed: str = ""
+    index: Map<str, u64> = Map.new(), records: Vec<Record> = []
+    /// Only one section is open at a time, unless a search or group has already narrowed the list. `top` is the first line in view.
+    by_level: bool = false, open: str = "", top: u64 = 0
+    /// How far the recent runs of this setup have scrolled.
+    recent: f64 = 0.0, recent_of: str = ""
+}
+
+/// Only the run index is needed. Never load or simulate a replay on pointer motion.
+fn Shelf.scores(mut s: Shelf, runs: Runs) {
+    s.index = Map.new()
+    s.records.clear()
+    s.recent = 0.0
+    let i = runs.rows.len()
+    while i > 0 {
+        i -= 1
+        let row = runs.rows[i]
+        if row.kind != "player" || !row.complete { continue }
+        let at = s.index.lookup(row.variant) ?? {
+            let next = s.records.len()
+            s.index.insert(row.variant.clone(), next)
+            s.records.push(Record { travel: row.distance_cm, best: row.score(), counted: row.points.is_some(), kills: row.kills ?? 0,
+                on_target: row.on_target_pct * row.elapsed_ms.to_f64() / 100000.0 })
+            next
+        }
+        s.records[at].total += 1
+        s.records[at].best = std.f64.max(s.records[at].best, row.score())
+        s.records[at].runs.push(Past { id: row.run.clone(), score: row.score() })
+    }
+}
+
+/// Everything that matches, in the order of the list, including what is in closed sections.
+fn Shelf.visible(s: Shelf, entries: Vec<Entry>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let find = std.text.lower(s.query)
+    for i in 0..entries.len() {
+        if s.group != 0 && !s.groups[s.group - 1].members.contains(entries[i].key) { continue }
+        if find.is_empty() || std.text.lower(entries[i].name).contains(find) { out.push(i); continue }
+        if entries[i].base.about is .Some(a) && std.text.lower(a.technique).contains(find) { out.push(i) }
+    }
+    let kinds: Vec<str> = []
+    for e in entries { if !e.kind.is_empty() && !kinds.contains(e.kind) { kinds.push(e.kind.clone()) } }
+    let place: Vec<u64> = []
+    for e in entries {
+        let kind = kinds.find_index({ k => k == e.kind }) ?? kinds.len()
+        place.push(if s.by_level { e.level * 1000 + kind } else { kind * 1000 + e.level })
+    }
+    out.sort_by { a, b => place[a].cmp(place[b]).then(a.cmp(b)) }
+    out
+}
+
+/// A search or group shows all that it found.
+fn Shelf.narrowed(s: Shelf) -> bool { s.group != 0 || !s.query.is_empty() }
+
+fn Shelf.lines(s: Shelf, entries: Vec<Entry>, visible: Vec<u64>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let head: u64 = 0
+    let title = ""
+    for n in visible {
+        let section = entries[n].section(s.by_level)
+        if section != title {
+            title = section.clone()
+            head = out.len()
+            out.push(Line { title: section, open: s.narrowed() || s.open == title, n: n })
+        }
+        out[head].count += 1
+        if out[head].open { out.push(Line { n: n }) }
+    }
+    out
+}
+
+/// Scroll no further than it takes to show the selected scenario, and the title above it.
+fn Shelf.reveal(mut s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) {
+    let lines = s.lines(entries, visible)
+    if lines.find_index({ l => l.title.is_empty() && l.n == at }) is .Some(i) {
+        if i <= s.top { s.top = i - 1 }
+        if i >= s.top + LIST_LINES { s.top = i + 1 - LIST_LINES }
+    }
+    s.top = std.num.min(s.top, lines.len().saturating_sub(LIST_LINES))
+}
+
+/// Open a section at the scenario most like the selected one, or close it.
+fn Shelf.turn_to(mut s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>, n: u64) -> u64 {
+    let title = entries[n].section(s.by_level)
+    if s.open == title { s.open = ""; return at }
+    s.open = title.clone()
+    if entries[at].section(s.by_level) == title { return at }
+    for i in visible {
+        if entries[i].section(s.by_level) != title { continue }
+        if if s.by_level { entries[i].kind == entries[at].kind } else { entries[i].level == entries[at].level } { return i }
+    }
+    n
+}
+
+/// The same scenario at its next level, or the next version of the player's own.
+fn next_version(entries: Vec<Entry>, visible: Vec<u64>, at: u64, up: bool) -> u64 {
+    let e = entries[at]
+    let list = visible.filter { i => if e.level < OWN_LEVEL { entries[i].level < OWN_LEVEL && entries[i].kind == e.kind } else { entries[i].first == e.first } }
+    list.sort_by { a, b => entries[a].level.cmp(entries[b].level).then(a.cmp(b)) }
+    let i = list.find_index({ n => n == at }) ?? { return at }
+    list[(i + (if up { 1 } else { list.len() - 1 })) % list.len()]
+}
+
+/// Move a list by the wheel, a few rows a click. True if other rows are in view.
+fn scroll(mut at: f64, dy: f64, count: u64, shown: u64) -> bool {
+    let old = std.f64.floor(at)
+    at = std.f64.clamp(at + 3.0 * dy, 0.0, count.saturating_sub(shown).to_f64())
+    std.f64.floor(at) != old
+}
+
+/// The first row in view, even if the list has become shorter.
+fn first_row(at: f64, count: u64, shown: u64) -> u64 { std.num.min(at.to_u64(), count.saturating_sub(shown)) }
+
+fn Shelf.select(mut s: Shelf, group: u64) {
+    s.group = group
+    s.query = ""
+    s.searching = false
+    s.overlay = .List
+}
+
+fn Entry.setup(e: Entry) -> Setup {
+    Setup { elevation: if e.elevation == 0.0 { .None } else { .Some(e.elevation) }, wall: e.wall, speed: e.speed, size: e.size, shape: option_at(SHAPES, e.shape), acceleration: e.acceleration, distance: e.distance
+        duration: if e.duration == e.base.seconds.value { .None } else { .Some(e.duration) } }
+}
+
+fn Entry.reset(mut e: Entry) {
+    let setup = e.base.defaults()
+    e.wall = setup.wall
+    e.speed = setup.speed
+    e.size = setup.size
+    e.shape = option_index(SHAPES, setup.shape) ?? 0
+    e.acceleration = setup.acceleration
+    e.distance = setup.distance
+    e.elevation = setup.elevation ?? 0.0
+    e.duration = setup.duration ?? e.base.seconds.value
+}
+
+/// Invalidate the preview and score key together, including after a decimal edit.
+fn Entry.refresh(mut e: Entry, look: Look) {
+    let setup = e.setup()
+    if e.cached is .Some(old) { if old == setup { return } }
+    e.cached = .Some(setup.clone())
+    e.variant = ""
+    e.problem = ""
+    e.still = .None
+    let rules = try { make_rules(e.base, setup, 1, look)? } catch {
+        Problem { message } => { e.problem = message.clone(); return }
+    }
+    e.variant = rules.variant.clone()
+    let config = rules.engine()
+    let run = Run.new(config)
+    run.advance(config, [], std.num.min(config.duration, 350))
+    e.still = .Some(run)
+}

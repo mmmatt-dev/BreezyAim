@@ -1,0 +1,98 @@
+/// Copying, pasting and dropped files, all through `wl_data_device`.
+namespace screen.linux
+
+fn Offer.drop(mut o: Offer) needs { Wl } { retire(mut o.proxy, 2); o = Offer {} }
+
+/// Messages about data shared between windows.
+fn Window.share(mut w: Window, e: Letter, index: u64) needs { Wl, screen.C, std.Unsafe } {
+    let a = e.args
+    if e.kind == OFFER {
+        if e.op != 0 { return }
+        let name = w.event_name(index)
+        if name == "text/uri-list" { w.fresh.files = true }
+        if name == "text/plain;charset=utf-8" { w.fresh.text = true }
+    } else if e.kind == SOURCE {
+        if e.op == 1 {
+            let bytes = std.bytes.of_str(w.copied)
+            let fd = low(a[1]).to_i32()
+            let _ = screen.C.write(fd, bytes, bytes.len())
+            let _ = screen.C.close(fd)
+        }
+        if e.op == 2 { retire(mut w.source, 1) }
+    } else if e.kind == DATA_DEVICE {
+        match e.op {
+            0 => { w.fresh = Offer { proxy: Proxy { raw: a[0] } } }
+            1 => {
+                w.drag.drop()
+                w.drag = w.fresh
+                w.fresh = Offer {}
+                w.place(a[2], a[3])
+                if w.drag.proxy.is_null() || !w.drag.files { return }
+                w.scratch.clear()
+                call(w.drag.proxy, 0, [low(a[0]).to_u64(), text(mut w.scratch, "text/uri-list").raw()])
+                // Say that we copy. Before version 3 there was nothing to say.
+                if Wl.version(w.drag.proxy) >= 3 { call(w.drag.proxy, 4, [1, 1]) }
+            }
+            2 => w.drag.drop()
+            3 => w.place(a[1], a[2])
+            4 => {
+                if w.drag.files {
+                    w.dropped = first_path(w.fetch(w.drag.proxy, "text/uri-list"))
+                    if Wl.version(w.drag.proxy) >= 3 { call(w.drag.proxy, 3, []) }
+                    w.events.push(.Drop { x: w.x, y: w.y })
+                }
+                w.drag.drop()
+            }
+            5 => {
+                w.clip.drop()
+                if a[0] != 0 { w.clip = w.fresh; w.fresh = Offer {} }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The first file in a list of `file://` addresses, or "".
+fn first_path(list: str) -> str {
+    for line in list.lines() {
+        if line.starts_with("file://") { return screen.path_at(line.trim()) ?? "" }
+    }
+    ""
+}
+
+/// Ask an offer for its data. Gives up when the other window says nothing for a second.
+fn Window.fetch(mut w: Window, from: Proxy, kind: str) -> str needs { Wl, screen.C, std.Unsafe } {
+    let ends: [i32; 2] = [0, 0]
+    if screen.C.pipe(mut ends) != 0 { return "" }
+    w.scratch.clear()
+    call(from, 1, [text(mut w.scratch, kind).raw(), ends[1].to_u64()])
+    let _ = Wl.flush(w.display)
+    let _ = screen.C.close(ends[1])
+    let out: Vec<u8> = []
+    let part: [u8; 4096] = [0; 4096]
+    let ready = screen.PollFd { fd: ends[0] }
+    while out.len() < 65536 && screen.C.poll(mut ready, 1, 1000) > 0 {
+        let n = screen.C.read(ends[0], mut part, 4096)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { out.push(part[i]) }
+    }
+    let _ = screen.C.close(ends[0])
+    std.text.from_utf8_lossy(out)
+}
+
+/// The text on the clipboard, or "".
+pub fn Window.paste(mut w: Window) -> str needs { Wl, screen.C, std.Unsafe } {
+    // Our own copy cannot answer while we wait for it.
+    if !w.source.is_null() { return w.copied.clone() }
+    if w.clip.text { w.fetch(w.clip.proxy, "text/plain;charset=utf-8") } else { "" }
+}
+
+pub fn Window.offer(mut w: Window, words: str) needs { Wl, std.Unsafe } fails { screen.Broken } {
+    if w.data_device.is_null() { return }
+    retire(mut w.source, 1)
+    w.copied = words.clone()
+    w.source = w.make(w.data, 0, Wl.data_source(), Wl.version(w.data), .Some(SOURCE), [0])?
+    w.scratch.clear()
+    for kind in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"] { call(w.source, 0, [text(mut w.scratch, kind).raw()]) }
+    call(w.data_device, 1, [w.source.raw, w.key_serial.to_u64()])
+}

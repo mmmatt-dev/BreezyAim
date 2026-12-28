@@ -1,0 +1,79 @@
+/// The parts of Metal the renderer uses, copied from Apple's headers by hand.
+namespace screen.mac
+
+// Pixel formats. Plain ones, because the scene's colours are already display values.
+const RGBA8: u64 = 70
+const BGRA8: u64 = 80
+
+@derive(Copy) @repr(C) pub struct Clear { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 1.0 }
+@derive(Copy) @repr(C) pub struct Region { x: u64 = 0, y: u64 = 0, z: u64 = 0, w: u64, h: u64, d: u64 = 1 }
+
+pub extern service Metal {
+    fn device() -> Option<Id> = "MTLCreateSystemDefaultDevice"
+    @objc("newCommandQueue") fn new_queue(d: Id) -> Id
+    @objc("newBufferWithLength:options:") fn new_buffer(d: Id, bytes: u64, options: u64) -> Option<Id>
+    @objc("contents") fn contents(buffer: Id) -> std.ffi.MutPtr<u8>
+    @objc("newLibraryWithSource:options:error:") fn new_library(d: Id, source: Id, options: Option<Id>, mut e: Option<Id>) -> Option<Id>
+    @objc("localizedDescription") fn describe(e: Id) -> Option<Id>
+    @objc("newFunctionWithName:") fn new_function(library: Id, name: Id) -> Id
+
+    @objc_class("MTLRenderPipelineDescriptor") fn pipelines() -> Id
+    @objc("setVertexFunction:") fn set_vertex(p: Id, f: Id)
+    @objc("setFragmentFunction:") fn set_fragment(p: Id, f: Id)
+    @objc("colorAttachments") fn colours(of: Id) -> Id
+    @objc("objectAtIndexedSubscript:") fn at(list: Id, i: u64) -> Id
+    @objc("setPixelFormat:") fn set_format(of: Id, format: u64)
+    @objc("setBlendingEnabled:") fn set_blending(a: Id, on: bool)
+    @objc("setSourceRGBBlendFactor:") fn set_src(a: Id, factor: u64)
+    @objc("setDestinationRGBBlendFactor:") fn set_dst(a: Id, factor: u64)
+    @objc("setSourceAlphaBlendFactor:") fn set_src_alpha(a: Id, factor: u64)
+    @objc("setDestinationAlphaBlendFactor:") fn set_dst_alpha(a: Id, factor: u64)
+    @objc("newRenderPipelineStateWithDescriptor:error:") fn new_pipeline(d: Id, p: Id, mut e: Option<Id>) -> Option<Id>
+
+    @objc_class("MTLTextureDescriptor") fn textures() -> Id
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:") fn texture(class: Id, format: u64, w: u64, h: u64, mipmapped: bool) -> Id
+    @objc("setUsage:") fn set_usage(t: Id, usage: u64)
+    @objc("setStorageMode:") fn set_storage(t: Id, mode: u64)
+    @objc("newTextureWithDescriptor:") fn new_texture(d: Id, t: Id) -> Option<Id>
+    @objc("replaceRegion:mipmapLevel:withBytes:bytesPerRow:") fn upload(t: Id, move r: Region, level: u64, @ptr from: [u8], row: u64)
+    @objc("getBytes:bytesPerRow:fromRegion:mipmapLevel:") fn download(t: Id, @ptr mut to: [u8], row: u64, move r: Region, level: u64)
+    @objc("width") fn width(t: Id) -> u64
+    @objc("height") fn height(t: Id) -> u64
+
+    @objc_class("MTLRenderPassDescriptor") fn passes() -> Id
+    @objc("setTexture:") fn set_target(a: Id, t: Id)
+    @objc("setLoadAction:") fn set_load(a: Id, action: u64)
+    @objc("setStoreAction:") fn set_store(a: Id, action: u64)
+    @objc("setClearColor:") fn set_clear(a: Id, move c: Clear)
+
+    @objc("commandBuffer") fn commands(queue: Id) -> Id
+    @objc("renderCommandEncoderWithDescriptor:") fn encoder(commands: Id, pass: Id) -> Option<Id>
+    @objc("setRenderPipelineState:") fn use_pipeline(e: Id, p: Id)
+    @objc("setVertexBuffer:offset:atIndex:") fn use_vertices(e: Id, b: Id, offset: u64, i: u64)
+    @objc("setVertexBytes:length:atIndex:") fn use_numbers(e: Id, @ptr v: [f32], bytes: u64, i: u64)
+    @objc("setFragmentTexture:atIndex:") fn use_texture(e: Id, t: Id, i: u64)
+    @objc("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:") fn draw_indexed(e: Id, kind: u64, count: u64, size: u64, b: Id, offset: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:") fn draw(e: Id, kind: u64, start: u64, count: u64)
+    @objc("endEncoding") fn end(e: Id)
+    @objc("presentDrawable:") fn present(commands: Id, drawable: Id)
+    @objc("commit") fn commit(commands: Id)
+    @objc("waitUntilCompleted") fn wait(commands: Id)
+    @objc("status") fn status(commands: Id) -> u64
+    @objc("error") fn failure(commands: Id) -> Option<Id>
+
+    @objc("setDevice:") fn set_device(layer: Id, d: Id)
+    @objc("setDrawableSize:") fn set_size(layer: Id, move s: Size)
+    @objc("nextDrawable") fn next_drawable(layer: Id) -> Option<Id>
+    @objc("texture") fn target(drawable: Id) -> Id
+    /// When it reached the screen, in seconds on our clock, or 0 before that.
+    @objc("presentedTime") fn shown_at(drawable: Id) -> f64
+
+    // One background queue waits for drawables.
+    fn new_line(name: std.ffi.CStr, attributes: Option<Id>) -> Id = "dispatch_queue_create"
+    fn run_on(line: Id, with: std.ffi.MutPtr<Errand>, f: std.ffi.CFn<fn(std.ffi.MutPtr<Errand>) -> ()>) = "dispatch_async_f"
+    fn new_signal(n: i64) -> Id = "dispatch_semaphore_create"
+    fn raise(s: Id) -> i64 = "dispatch_semaphore_signal"
+    fn wait_for(s: Id, until: u64) -> i64 = "dispatch_semaphore_wait"
+    fn from_now(base: u64, ns: i64) -> u64 = "dispatch_time"
+    @c_symbol("aim_fetch") fn on_errand() -> std.ffi.CFn<fn(std.ffi.MutPtr<Errand>) -> ()>
+}

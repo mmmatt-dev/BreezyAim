@@ -1,0 +1,147 @@
+/// A lesson follows simulation time. Every cue waits for the player.
+namespace aim
+
+@derive(std.Json)
+struct Cue {
+    seed: u64, at_ms: u64, until_ms: u64, slow_by: u64 = 4, mistake: bool = false
+    title: str, action: str, reason: str
+}
+
+@derive(std.Json)
+struct Guide { scenario: str, cues: Vec<Cue> }
+
+fn Scenario.has_guide(s: Scenario) -> bool {
+    (s.verified ?? false) && s.lesson().is_some()
+}
+
+/// The Normal version that every level of a drill learns from.
+fn Scenario.lesson(s: Scenario) -> Option<str> {
+    let drill = (s.id ?? "").split("-")[0]
+    for name in ["Snapglide", "Swiftglide", "Slowglide"] { if std.text.lower(name) == drill { return .Some(name.clone()) } }
+    .None
+}
+
+fn Scenario.guide(s: Scenario) -> Guide fails { Problem } {
+    if !s.has_guide() { fail Problem { message: "No guide for ${s.name}" } }
+    let name = s.lesson() ?? ""
+    if name == "Swiftglide" { return glide_guide(name, 1709061820390297, [42800, 44000], [45900, 46900]) }
+    if name == "Slowglide" { return glide_guide(name, 8721046130506346, [19840, 20980], [33500, 34250]) }
+    // Each is a moment from a real run. The good turn and the overflick are from the same one.
+    let turn: u64 = 9003783688196574
+    Guide { scenario: "Snapglide", cues: [
+        Cue { seed: turn, at_ms: 56380, until_ms: 56820, title: "Read the turn",
+            action: "Snapglide uses acceleration. This means you can see the ball slow down before it turns.",
+            reason: "During each glide, watch for the moment the slowdown begins." },
+        Cue { seed: turn, at_ms: 56820, until_ms: 56920, title: "Snap  /  Micro-adjust",
+            action: "After a turn, tense slightly to flick back on target. Aim to underflick just short of centre.",
+            reason: "A slight underflick still preserves momentum. Overshoot and you lose it waiting or flicking back." },
+        Cue { seed: turn, at_ms: 56920, until_ms: 57480, title: "Transition into a smooth glide",
+            action: "During the snap, gradually release tension until you match the ball's speed.",
+            reason: "Carry the flick's momentum into the glide as you ease towards the centre." },
+        Cue { seed: turn, at_ms: 56380, until_ms: 57480, title: "Repeat",
+            action: "Read the turn, snap, transition into a smooth glide, then read the next turn.",
+            reason: "" },
+        Cue { seed: turn, at_ms: 50250, until_ms: 50700, mistake: true, title: "Overflicking",
+            action: "Overshooting breaks your momentum. You have to wait for the ball to catch up, then speed up again.",
+            reason: "Aim slightly short, flick smoothly and ease off the tension towards the end of the flick." },
+        Cue { seed: 3498775074329538, at_ms: 42550, until_ms: 42960, mistake: true, title: "Shaky tracking",
+            action: "Shakiness makes it harder to read the slowdown before a turn.",
+            reason: "Check that you're releasing tension as you move from the snap into the glide." },
+        Cue { seed: 4387602116074220, at_ms: 3300, until_ms: 3760, mistake: true, title: "Stopping after the snap",
+            action: "Keep your mouse moving and glide with the ball.",
+            reason: "Keeping your momentum means you don't have to tense up again for a second flick." }
+    ] }
+}
+
+/// A clean glide and an overaim from the same run, both without a turn. The other mistakes vary the clean one.
+fn glide_guide(name: str, seed: u64, glide: [u64; 2], over: [u64; 2]) -> Guide {
+    let grip = if name == "Swiftglide" {
+        Cue { seed: seed, at_ms: glide[0], until_ms: glide[1], title: "Aim with your arm",
+            action: "The ball is fast and travels a long way. Let your arm do most of the work.",
+            reason: "Blend in your wrist for small adjustments. Just don't rely on your wrist alone." }
+    } else {
+        Cue { seed: seed, at_ms: glide[0], until_ms: glide[1], title: "Aim with your wrist and fingertips",
+            action: "The ball is small and slow. Guide it with small wrist and fingertip movements.",
+            reason: "" }
+    }
+    Guide { scenario: name.clone(), cues: [
+        grip
+        Cue { seed: seed, at_ms: glide[0], until_ms: glide[1], title: "Match the speed",
+            action: "Move your mouse at the ball's speed and let it glide.",
+            reason: "If you drift off centre, go slightly faster or slower. Don't flick back." },
+        Cue { seed: seed, at_ms: over[0], until_ms: over[1], mistake: true, title: "Overaiming",
+            action: "Go past the ball and you lose your momentum waiting for it to catch up.",
+            reason: "That's wasted tension. Stay with the ball, or just behind its centre, and keep gliding." },
+        Cue { seed: seed, at_ms: glide[0], until_ms: glide[1], mistake: true, title: "Catching up in steps",
+            action: "Stopping and starting means you're chasing the ball instead of moving with it.",
+            reason: "Keep your mouse moving. One steady speed beats lots of small corrections." },
+        Cue { seed: seed, at_ms: glide[0], until_ms: glide[1], mistake: true, title: "Shaky tracking",
+            action: "Shakiness hides changes in the ball's speed and pulls you off target.",
+            reason: "Loosen your grip a little. Use only as much tension as the ball's speed needs." }
+    ] }
+}
+
+test "glide guides replay a clean glide without a turn, and each mistake shows" {
+    for name in ["Swiftglide", "Slowglide"] {
+        let levels: u64 = 0
+        for s in breezy_bench() {
+            if s.lesson() != .Some(name.clone()) { continue }
+            levels += 1
+            assert s.has_guide() && s.guide()?.scenario == name
+        }
+        assert levels == 4
+        let guide = Scenario { name: name.clone(), id: .Some(std.text.lower(name)), verified: .Some(true) }.guide()?
+        let takes = guide.takes(Look.defaults())?
+        assert takes.len() == 1
+        let frames = takes[0].frames.clone()
+        let from = guide.cues[1].at_ms
+        let end = guide.cues[1].until_ms
+        let way = if frames[end].target.yaw > frames[from].target.yaw { 1.0 } else { -1.0 }
+        // The excerpt is a real run, so allow it to slip off the edge for a moment.
+        let on: u64 = 0
+        for ms in from..end {
+            assert way * (frames[ms + 1].target.yaw - frames[ms].target.yaw) > 0.0
+            if touches(frames[ms].aim, frames[ms].target) { on += 1 }
+        }
+        assert on * 100 >= 85 * (end - from)
+        // Each mistake leaves the ball at some point.
+        for cue in [2u64, 3, 4] {
+            let c = guide.cues[cue]
+            let missed: u64 = 0
+            for ms in c.at_ms..=c.until_ms { if !touches(Lesson { cue: cue }.aim(guide, frames, ms), frames[ms].target) { missed += 1 } }
+            assert missed >= 50
+        }
+        // Overaiming gets ahead, slows right down while the ball catches up, and ends back on it.
+        let c = guide.cues[2]
+        let side = if frames[c.until_ms].target.yaw > frames[c.at_ms].target.yaw { 1.0 } else { -1.0 }
+        let ahead = 0.0
+        let slowest = 1.0
+        for ms in c.at_ms..c.until_ms - 60 {
+            let (now, later) = (frames[ms], frames[ms + 60])
+            assert side * (later.target.yaw - now.target.yaw) > 0.0
+            ahead = std.f64.max(ahead, side * (now.aim.yaw - now.target.yaw))
+            slowest = std.f64.min(slowest, (later.aim.yaw - now.aim.yaw) / (later.target.yaw - now.target.yaw))
+        }
+        assert ahead > 1.8 * frames[from].target.radius && slowest < 0.4
+        assert touches(frames[c.until_ms].aim, frames[c.until_ms].target)
+    }
+}
+
+test "Snapglide shows the same real moments on every difficulty" {
+    let levels: u64 = 0
+    for s in breezy_bench() {
+        if s.lesson() != .Some("Snapglide") { continue }
+        levels += 1
+        let guide = s.guide()?
+        assert guide.scenario == "Snapglide" && guide.takes(Look.defaults())?.len() == 3
+    }
+    assert levels == 4
+    assert !Scenario { name: "Snapglide" }.has_guide()
+}
+
+fn Guide.config(guide: Guide, look: Look, seed: u64) -> Config fails { Problem } {
+    for s in breezy_bench() {
+        if s.name == guide.scenario { return make_rules(s, Setup {}, seed, look)?.engine() }
+    }
+    fail Problem { message: "Missing guide scenario" }
+}

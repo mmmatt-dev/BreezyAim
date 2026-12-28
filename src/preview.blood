@@ -1,0 +1,121 @@
+/// Movement statistics for agents and a playable demonstration of the full scenario.
+namespace aim
+
+@derive(std.Json)
+struct Used { way: str, name: str, times: u64, share_pct: f64 }
+/// One time a move happened. `used` is its place in the list of moves.
+@derive(Copy) struct Stretch { used: u64, from_ms: u64, to_ms: u64 }
+
+/// Angles are in degrees on screen. The mouse figures use the player's sensitivity and DPI.
+@derive(std.Json)
+struct Preview {
+    scenario: str, seed: u64, seconds: f64, width_deg: f64, speed_deg_s: f64, turns_per_s: f64
+    /// Half of the sideways strafes are shorter than this.
+    strafe_deg: f64, strafe_mouse_cm: f64
+    widest_deg: f64, lowest_deg: f64, highest_deg: f64
+    /// Some move answers the player's aim, which a preview has none of.
+    reacts_to_aim: bool, moves: Vec<Used>
+}
+
+struct Sheet { preview: Preview, stretches: Vec<Stretch> }
+
+/// One target that can't be hurt, which is all that the moves need.
+fn Rules.moving(r: Rules) -> Config { Config { arms: Arms {}, ..r.engine() } }
+
+fn measure_moves(rules: Rules, look: Look) -> Sheet {
+    let c = rules.moving()
+    let run = Run.new(c)
+    let stretches: Vec<Stretch> = []
+    let used: Vec<Used> = []
+    for t in rules.base.pattern { for m in t.moves { used.push(Used { way: t.way.clone(), name: m.name.clone(), times: 0, share_pct: 0.0 }) } }
+    let open: [u64; 3] = [0; 3]
+    let ends: [u64; 3] = [0; 3]
+    // Unwrapped, so that a target circling the player is one long line.
+    let turned: f64 = 0.0
+    let old = run.target.yaw
+    let extreme: f64 = 0.0
+    let way: f64 = 0.0
+    let strafes: Vec<f64> = []
+    let travelled: f64 = 0.0
+    let width: f64 = 0.0
+    let widest: f64 = 0.0
+    let low: f64 = 90.0
+    let high: f64 = -90.0
+    let before = run.target
+    for ms in 0..c.duration {
+        run.advance(c, [], ms + 1)
+        let t = run.target
+        turned += wrap(t.yaw - old) / RAD
+        old = t.yaw
+        travelled += error_between(Aim { yaw: t.yaw, pitch: t.pitch, firing: false, locked: false }, before, std.f64.cos(t.pitch), std.f64.cos(before.pitch)) / RAD
+        before = t
+        width += 2.0 * t.radius / RAD
+        widest = std.f64.max(widest, std.f64.abs(turned))
+        low = std.f64.min(low, t.pitch / RAD)
+        high = std.f64.max(high, t.pitch / RAD)
+        // A strafe ends when the target has come back by half a degree.
+        if way == 0.0 && std.f64.abs(turned) > 0.5 { way = if turned > 0.0 { 1.0 } else { -1.0 }; extreme = turned }
+        if (turned - extreme) * way > 0.0 { extreme = turned }
+        if way != 0.0 && (extreme - turned) * way > 0.5 { strafes.push(extreme); way = -way; extreme = turned }
+        let from: u64 = 0
+        for i in 0..c.tracks {
+            let d = run.bot.drifts[i]
+            // A move that follows itself still counts as another.
+            if d.until != ends[i] {
+                ends[i] = d.until
+                used[from + d.at].times += 1
+                open[i] = stretches.len()
+                stretches.push(Stretch { used: from + d.at, from_ms: ms, to_ms: ms })
+            }
+            if !stretches.is_empty() { stretches[open[i]].to_ms = ms + 1 }
+            used[from + d.at].share_pct += 100.0 / c.duration.to_f64()
+            from += rules.base.pattern[i].moves.len()
+        }
+    }
+    let lengths: Vec<f64> = []
+    for i in 1..strafes.len() { lengths.push(std.f64.abs(strafes[i] - strafes[i - 1])) }
+    std.slice.sort_f64(mut lengths)
+    let middle = if lengths.is_empty() { 0.0 } else { lengths[lengths.len() / 2] }
+    for u in mut used { u.share_pct = round_to(u.share_pct, 1) }
+    let seconds = c.duration.to_f64() / 1000.0
+    let cm = middle / look.sensitivity / look.numbers[DPI].to_f64() * 2.54
+    let p = Preview { scenario: rules.base.name.clone(), seed: rules.seed, seconds: seconds, width_deg: round_to(width / c.duration.to_f64(), 2),
+        speed_deg_s: round_to(travelled / seconds, 1), turns_per_s: round_to(strafes.len().to_f64() / seconds, 2),
+        strafe_deg: round_to(middle, 1), strafe_mouse_cm: round_to(cm, 2), widest_deg: round_to(widest, 1), lowest_deg: round_to(low, 1),
+        highest_deg: round_to(high, 1), reacts_to_aim: c.reacts(), moves: used }
+    Sheet { preview: p, stretches: stretches }
+}
+
+fn preview_rules(home: str, args: std.json.Value) -> Rules
+        needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let base = lookup(home, need_arg(args, "scenario")?)?
+    make_rules(base, setup_args(args, base.defaults()), whole_arg(args, "seed") ?? random_seed()?, look_args(home, args)?)?
+}
+
+/// Use the same inputs as live play. Hold a beam or automatic weapon, tap a
+/// single-shot weapon five times a second, and strafe in movement scenarios.
+fn preview_inputs(c: Config) -> Vec<Input> {
+    let events: Vec<Input> = [button_input(0, AIM_BOT, true)]
+    let clicks = c.arms.fires > AUTO
+    if !clicks { events.push(button_input(0, 1, true)) }
+    let ms: u64 = 0
+    while ms < c.duration && (clicks || c.arms.walking()) {
+        if c.arms.walking() && ms % 600 == 0 {
+            let right = ms % 1200 == 0
+            events.push(button_input(ms * MS, WALK + 1, !right))
+            events.push(button_input(ms * MS, WALK + 3, right))
+        }
+        if clicks {
+            events.push(button_input(ms * MS, 1, true))
+            if ms + 80 < c.duration { events.push(button_input((ms + 80) * MS, 1, false)) }
+        }
+        ms += 200
+    }
+    for e in mut events { e.apply = e.timestamp }
+    events
+}
+
+fn Game.show_preview(mut g: Game, rules: Rules) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let c = rules.engine()
+    let _ = view_run(mut g, c, preview_inputs(c), "Preview / ${rules.base.name}", 0, true)?
+}

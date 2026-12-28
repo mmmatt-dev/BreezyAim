@@ -1,0 +1,339 @@
+/// The benchmark page. The result replaces the DATA mark.
+namespace aim
+
+const PAGE: str = r##"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aim benchmark</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #0c1521; --panel: #0f1b29; --wall: #14243590; --seam: #2a4055; --line: #1f3143;
+  --ink: #eaf3fa; --soft: #a9bdd0; --frame: #1fb5a3; --input: #e07a2f; --screen: #8b7bf0; --wash: #1fb5a31f; --ball: #e2f6ff; --shade: #5f7f8f;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --page: #eef3f7; --panel: #ffffff; --wall: #ffffffb0; --seam: #b9c9d6; --line: #dbe4ec;
+    --ink: #0f1c2a; --soft: #4a6075; --frame: #0b8f80; --input: #c25a10; --screen: #6a4fd0; --wash: #0b8f801c; --ball: #ff8a7c; --shade: #c7402f;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 "Adwaita Sans", Inter, system-ui, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 24px 64px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+h2 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; align-items: baseline; }
+.soft { color: var(--soft); }
+section { margin-top: 48px; }
+section > p { color: var(--soft); max-width: 66ch; margin-top: 4px; }
+
+.room { position: relative; margin-top: 20px; border-radius: 10px; overflow: hidden; background: var(--panel); padding: 48px 0 0; }
+.room > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wall { position: relative; width: min(66%, 640px); margin: 0 auto; padding: 36px 24px 40px; text-align: center; }
+.fps { font-size: clamp(64px, 13vw, 136px); line-height: .95; font-weight: 750; letter-spacing: -.045em; }
+.wall .unit { font-size: 18px; margin-top: 16px; }
+.facts { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); padding: 28px 28px 24px; gap: 16px; }
+.facts b { display: block; font-size: 26px; line-height: 1.2; font-weight: 650; letter-spacing: -.02em; }
+.facts span { color: var(--soft); font-size: 13.5px; }
+
+.plot { position: relative; margin-top: 16px; }
+.plot svg { display: block; width: 100%; overflow: visible; }
+.plot + .plot { margin-top: 20px; }
+.name { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+svg text { font-size: 12px; fill: var(--soft); font-variant-numeric: tabular-nums; }
+svg .strong { fill: var(--ink); font-weight: 600; }
+.grid { stroke: var(--line); } .limit { stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.curve { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.cross { stroke: var(--soft); visibility: hidden; }
+.tip { position: absolute; top: 0; left: 0; pointer-events: none; visibility: hidden; background: var(--page); color: var(--ink);
+  border: 1px solid var(--seam); border-radius: 6px; padding: 6px 10px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 14px; font-size: 13.5px; }
+.legend i, .tip i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 7px; }
+
+.wide { overflow-x: auto; margin-top: 16px; }
+td .key { display: inline-block; width: 16px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 9px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--soft); font-size: 13.5px; padding: 6px 16px 6px 0; vertical-align: bottom; }
+td { vertical-align: top; padding: 9px 16px 9px 0; border-top: 1px solid var(--line); white-space: nowrap; }
+td:first-child { font-weight: 550; }
+th.n, td.n { text-align: right; }
+.even { table-layout: fixed; min-width: 620px; }
+.meter { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--line); }
+.meter i { display: block; height: 100%; border-radius: 3px; background: var(--frame); }
+.bars { display: grid; grid-template-columns: max-content 1fr; gap: 10px 18px; margin-top: 18px; align-items: center; }
+.bars div { white-space: nowrap; display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.bars i { height: 16px; flex: none; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--frame); }
+.ladders { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px 40px; margin-top: 20px; }
+.ladders > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; gap: 0; }
+.ladders .bars { align-self: start; margin-top: 8px; gap: 8px 14px; } .ladders .bars span { color: var(--soft); font-size: 13.5px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
+.two section { min-width: 0; }
+summary { cursor: pointer; font-weight: 600; }
+summary:focus-visible { outline: 2px solid var(--frame); outline-offset: 4px; border-radius: 4px; }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--soft); font-size: 13.5px; }
+@media (max-width: 720px) {
+  main { padding: 20px 16px 48px; }
+  .facts { grid-template-columns: 1fr 1fr; } .two { grid-template-columns: 1fr; gap: 0; } .wall { width: 84%; padding-inline: 8px; }
+}
+</style>
+<main id="page"></main>
+<script id="data" type="application/json">/*DATA*/null</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const page = document.getElementById('page');
+const { conditions: c, machine: pc, result: r, charts, baseline } = data;
+const esc = s => String(s).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]);
+const count = n => Math.round(n).toLocaleString('en');
+const few = n => n == null ? '–' : n === 0 ? '0' : Math.abs(n) >= 100 ? count(n) : String(+n.toPrecision(3));
+const ms = n => n == null ? '–' : few(n) + ' ms';
+const add = html => page.insertAdjacentHTML('beforeend', html);
+const redraw = [];
+// A set pace, so the 1,000 FPS target does not apply.
+const paced = c.fps_limit > 0 || c.enhanced_vsync === 'on';
+
+const when = new Date(data.when).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+add(`<header><h1>${esc(c.scenario)} benchmark</h1><p class="soft">${esc(when)}</p></header>`);
+
+// The result hangs on the back wall of the game's room.
+if (r.play) {
+  const p = r.play, ratio = p.fps / 1000;
+  const verdict = c.enhanced_vsync === 'on' ? 'frames per second, one for each refresh of the screen' : c.fps_limit ? `frames per second, with the limit set to ${count(c.fps_limit)}`
+    : `frames per second, ${ratio >= 10 ? count(ratio) : +ratio.toFixed(1)} times the 1,000 target`;
+  add(`<div class="room"><svg aria-hidden="true"></svg>
+    <div class="wall"><div class="fps">${count(p.fps)}</div><p class="unit">${verdict}</p></div>
+    <div class="facts">
+      ${!paced ? `<div><b>${p.within_1ms_pct}%</b><span>of frames within 1 ms</span></div>`
+        : `<div><b>${ms(p.frame_ms.p50)}</b><span>median frame time</span></div>`}
+      <div><b>${ms(p.frame_ms.p99)}</b><span>p99 frame time</span></div>
+      <div><b>${ms(p.frame_ms['p99.99'] ?? p.frame_ms.max)}</b><span>${p.frame_ms['p99.99'] == null ? 'slowest frame' : 'p99.99 frame time'}</span></div>
+      ${p.input_to_screen_ms?.p50 != null ? `<div><b>${ms(p.input_to_screen_ms.p50)}</b><span>median mouse to screen</span></div>`
+        : `<div><b>${ms(p.input_to_frame_ms.p50)}</b><span>median mouse to frame</span></div>`}
+    </div></div>`);
+  const room = page.querySelector('.room'), wall = room.querySelector('.wall'), art = room.querySelector('svg');
+  redraw.push(() => {
+    const W = room.clientWidth, H = room.clientHeight;
+    const L = wall.offsetLeft, T = wall.offsetTop, w = wall.offsetWidth, h = wall.offsetHeight, R = L + w, B = T + h;
+    let out = `<rect x="${L}" y="${T}" width="${w}" height="${h}" fill="var(--wall)"/><g stroke="var(--seam)" fill="none" stroke-opacity=".55">`;
+    const line = (a, b, x, y) => out += `<path d="M${a} ${b}L${x} ${y}"/>`;
+    // The eye sits level with the middle of the wall; lines meet there.
+    const cx = L + w / 2, cy = T + h / 2, far = 6;
+    const out_from = (x, y) => line(x, y, cx + (x - cx) * far, cy + (y - cy) * far);
+    for (let i = 0; i <= 8; i++) { out_from(L + w * i / 8, T); out_from(L + w * i / 8, B); }
+    for (let i = 1; i < 4; i++) { out_from(L, T + h * i / 4); out_from(R, T + h * i / 4); }
+    for (const k of [1, 1.18, 1.45, 1.9, 2.7, 4.5])
+      out += `<rect x="${cx - w / 2 * k}" y="${cy - h / 2 * k}" width="${w * k}" height="${h * k}"/>`;
+    out += `</g><defs><radialGradient id="ball" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="var(--ball)"/><stop offset="1" stop-color="var(--shade)"/></radialGradient></defs>
+      <circle cx="${R - 14}" cy="${T + 22}" r="${Math.max(9, w / 42)}" fill="url(#ball)"/>`;
+    art.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    art.innerHTML = out;
+  });
+}
+
+// One plot: a shared frame with a crosshair, an axis and whatever `marks` draws.
+function plot(host, o) {
+  const box = document.createElement('div');
+  box.className = 'plot';
+  box.innerHTML = `<div class="name">${o.name}</div><svg role="img" tabindex="0" aria-label="${esc(o.name)}"></svg><div class="tip"></div>`;
+  host.append(box);
+  const svg = box.querySelector('svg'), tip = box.querySelector('.tip');
+  let left = 46, right = o.right ?? 14, width, at = -1;
+  const x = v => left + (width - left - right) * (v - o.x[0]) / (o.x[1] - o.x[0] || 1);
+  const scale = o.log ? Math.log10 : v => v;
+  const y = v => 8 + (o.height - 16) * (1 - (scale(v) - scale(o.y[0])) / (scale(o.y[1]) - scale(o.y[0])));
+  const show = i => {
+    at = i = Math.max(0, Math.min(o.points.length - 1, i));
+    const px = x(o.points[i]);
+    svg.querySelector('.cross').setAttribute('transform', `translate(${px} 0)`);
+    svg.querySelector('.cross').style.visibility = tip.style.visibility = 'visible';
+    tip.innerHTML = o.tip(i);
+    tip.style.transform = `translate(${Math.min(width - tip.offsetWidth, Math.max(0, px + 12 + tip.offsetWidth > width ? px - 12 - tip.offsetWidth : px + 12))}px, 30px)`;
+  };
+  const hide = () => { svg.querySelector('.cross').style.visibility = tip.style.visibility = 'hidden'; };
+  svg.addEventListener('pointermove', e => {
+    const v = o.x[0] + (e.clientX - svg.getBoundingClientRect().left - left) / (width - left - right) * (o.x[1] - o.x[0]);
+    let best = 0;
+    o.points.forEach((p, i) => { if (Math.abs(p - v) < Math.abs(o.points[best] - v)) best = i; });
+    show(best);
+  });
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('focus', () => show(at < 0 ? 0 : at));
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') show(at + 1); else if (e.key === 'ArrowLeft') show(at - 1); else return;
+    e.preventDefault();
+  });
+  redraw.push(() => {
+    width = box.clientWidth;
+    let out = '';
+    for (const t of o.yTicks) out += `<line class="grid" x1="${left}" x2="${width - right}" y1="${y(t)}" y2="${y(t)}"/><text x="${left - 8}" y="${y(t) + 4}" text-anchor="end">${o.yText(t)}</text>`;
+    let edge = -99;
+    for (const [v, text] of o.xTicks) {
+      if (x(v) - edge < 48) continue; // No room beside the last label.
+      edge = x(v);
+      out += `<text x="${x(v)}" y="${o.height + 14}" text-anchor="${v === o.x[0] ? 'start' : v === o.x[1] ? 'end' : 'middle'}">${text}</text>`;
+    }
+    out += o.marks(x, y, width - right);
+    out += `<line class="cross" y1="8" y2="${o.height - 8}"/>`;
+    svg.setAttribute('height', o.height + 20);
+    svg.innerHTML = out;
+  });
+}
+
+const path = (values, x, y) => values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+const limit = (x1, x2, py, text, below) => `<line class="limit" x1="${x1}" x2="${x2}" y1="${py}" y2="${py}"/><text class="strong" x="${x2}" y="${below ? py + 15 : py - 6}" text-anchor="end">${text}</text>`;
+const nice = max => { const p = 10 ** Math.floor(Math.log10(max)); const s = [.25, .5, 1, 2, 2.5].find(k => max / (k * p) <= 4.5) * p; const out = []; for (let v = 0; v <= max * 1.0001; v += s) out.push(v); return out; };
+const logTicks = (lo, hi) => { const out = []; for (let e = -3; e < 5; e++) for (const k of [1, 3]) { const v = +(k * 10 ** e).toPrecision(1); if (v >= lo && v <= hi) out.push(v); } return out; };
+
+// How slow each share of samples was, one line for each [name, colour, values]. Values have ten steps for each extra nine.
+const share = i => { const v = 100 - 100 * 10 ** (-i / 10); return i === 0 ? '0' : String(+v.toFixed(Math.max(1, Math.ceil(i / 10) - 1))); };
+function tails(host, name, rows, height = 260) {
+  const every = rows.flatMap(x => x[2]), last = Math.max(...rows.map(x => x[2].length)) - 1;
+  const lo = Math.min(...every.filter(v => v > 0)) * .8, hi = Math.max(1.5, ...every) * 1.25;
+  const target = !paced && !r.modes;
+  plot(host, { name, height, log: true, x: [0, last], y: [lo, hi], points: Array.from({ length: last + 1 }, (_, i) => i),
+    xTicks: [[3, '50%'], [10, '90%'], [20, '99%'], [30, '99.9%'], [40, '99.99%'], [50, '99.999%']].filter(t => t[0] <= last), yTicks: logTicks(lo, hi), yText: few,
+    tip: i => `<b>${share(i)}% of samples</b>${rows.map(x => `<br><i style="background:var(--${x[1]})"></i>${x[0]} ${x[2][i] == null ? 'too few samples' : 'within ' + ms(x[2][i])}`).join('')}${target ? '<br><span class="soft">Target 1 ms</span>' : ''}`,
+    marks: (x, y, end) => (target ? limit(x(0), end, y(1), 'Target 1 ms') : '')
+      + rows.map(([, k, v]) => `<path class="curve" stroke="var(--${k})" d="${path(v, x, y)}"/><circle cx="${x(v.length - 1)}" cy="${y(v.at(-1))}" r="4" fill="var(--${k})" stroke="var(--page)" stroke-width="2"/>`).join('') });
+}
+
+if (r.modes) {
+  const names = Object.keys(r.modes), key = i => `<i class="key" style="background:var(--s${i + 1})"></i>`;
+  const cols = [['FPS', m => count(m.fps)], ['Handed over', m => count(m.handed_fps)], ['Frame p99', m => ms(m.frame_ms.p99)], ['Frame p99.9', m => ms(m.frame_ms['p99.9'])],
+    ['Lag p50', m => ms(m.input_to_screen_ms.p50)], ['Lag p99', m => ms(m.input_to_screen_ms.p99)], ['Lag p99.9', m => ms(m.input_to_screen_ms['p99.9'])],
+    ['Repeated', m => m.refreshes ? `${count(m.repeated_refreshes)} of ${count(m.refreshes)}` : '–'], ['CPU', m => m.use ? few(m.use.cpu_pct) + '%' : '–'], ['GPU', m => m.use?.gpu_pct == null ? '–' : few(m.use.gpu_pct) + '%']];
+  add(`<section><h2>Ways to time frames</h2><p>The same ${c.seconds} seconds of play in full screen with each video setting. Lower and flatter is better. Further right is rarer: at 99.9% only one sample in a thousand is slower.</p>
+    <div class="legend">${names.map((n, i) => `<span>${key(i)}${esc(n)}</span>`).join('')}</div><div></div>
+    <div class="wide"><table><tr><th></th>${cols.map(x => `<th class="n">${x[0]}</th>`).join('')}</tr>
+    ${names.map((n, i) => `<tr><td>${key(i)}${esc(n)}</td>${cols.map(x => `<td class="n">${x[1](r.modes[n])}</td>`).join('')}</tr>`).join('')}</table></div>
+    <p class="soft">Lag is from moving the mouse to the first picture that shows it. It leaves out the mouse and the monitor themselves. Handed over is how many of the frames went to the desktop each second. The others were already out of date by then. Repeated counts refreshes that showed the last picture again, which means nothing when the picture tears. CPU is of one core.</p></section>`);
+  const host = page.lastElementChild.querySelector('.legend + div');
+  for (const [name, k] of [['Input to screen, ms (log scale)', 'screen_tail'], ['Frame time, ms (log scale)', 'frame_tail']]) {
+    const rows = names.map((n, i) => [esc(n), 's' + (i + 1), charts.modes[n][k]]).filter(x => x[2].length > 1);
+    if (rows.length) tails(host, name, rows, 300);
+  }
+}
+
+if (charts?.fps?.length > 1) {
+  add(`<section><h2>Through the replay</h2><p>${c.repeat > 1 ? `${c.repeat} plays of the same ${c.seconds} seconds, combined.` : `${c.seconds} seconds of play.`} Each step covers ${charts.bucket_ms} ms.</p><div></div></section>`);
+  const host = page.lastElementChild.lastElementChild;
+  const from = c.start_s + 1.2; // After the warm-up.
+  const s = i => from + (i + .5) * charts.bucket_ms / 1000;
+  const points = charts.fps.map((_, i) => s(i));
+  const xr = [from, Math.max(from + c.seconds, points.at(-1))];
+  const xTicks = nice(c.seconds).map(t => [xr[0] + t, few(xr[0] + t) + ' s']);
+  const top = Math.max(paced ? 0 : 1200, ...charts.fps) * 1.08;
+  const tip = i => `<b>${few(s(i))} s</b><br>${count(charts.fps[i])} FPS<br>Median frame ${ms(charts.p50_ms[i])}<br>p99 ${ms(charts.p99_ms[i])}<br>Slowest ${ms(charts.worst_ms[i])}`;
+  plot(host, { name: 'Frames per second', height: 200, x: xr, y: [0, top], points, xTicks, yTicks: nice(top), yText: count, tip,
+    marks: (x, y, end) => {
+      const line = path(charts.fps, i => x(s(i)), y);
+      return `<path d="${line}L${x(points.at(-1))} ${y(0)}L${x(points[0])} ${y(0)}Z" fill="var(--wash)"/>` + (paced ? '' : limit(x(xr[0]), end, y(1000), 'Target 1,000'))
+        + `<path class="curve" stroke="var(--frame)" d="${line}"/>`;
+    } });
+  // One hue, stronger towards the usual frame, and a name at the end of each line.
+  const lines = [['worst_ms', 'Slowest', .5], ['p99_ms', 'p99', .7], ['p50_ms', 'Median', 1]];
+  // Far enough apart for a few labels.
+  const lo = Math.min(1, ...charts.p50_ms) * .8, hi = Math.max(1.2, ...charts.worst_ms) * 1.2;
+  plot(host, { name: 'Frame time in each step, ms (log scale)', height: 220, log: true, right: 62, x: xr, y: [lo, hi], points, xTicks, yTicks: logTicks(lo, hi), yText: few, tip,
+    marks: (x, y, end) => {
+      let above = -99;
+      return (paced ? '' : limit(x(xr[0]), end, y(1), 'Target 1 ms')) + lines.map(([k, name, strength]) => {
+        above = Math.max(above + 14, y(charts[k].at(-1)) + 4);
+        return `<path class="curve" stroke="var(--frame)" stroke-opacity="${strength}" d="${path(charts[k], i => x(points[i]), y)}"/><text x="${end + 8}" y="${above}">${name}</text>`;
+      }).join('');
+    } });
+}
+
+if (charts?.frame_tail?.length > 1) {
+  const p = r.play, S = charts.screen_tail ?? [];
+  const rows = [['Frame time', p.frame_ms, 'frame', charts.frame_tail, 'From one frame to the next.'],
+    ['Mouse to frame', p.input_to_frame_ms, 'input', charts.input_tail, 'From the mouse report to the first finished frame that shows it.'],
+    ['Mouse to screen', p.input_to_screen_ms, 'screen', S, 'From moving the mouse to the first picture on the monitor that shows it. Lower feels more direct.']].filter(x => x[3].length > 1);
+  // The curves have ten steps for each extra nine.
+  const steps = [[3, 'Half of them'], [10, '9 in 10'], [20, '99 in 100'], [30, '999 in 1,000'], [40, '9,999 in 10,000']];
+  add(`<section><h2>How often it is that fast</h2><p>Each bar is the longest time that share of frames took. A smooth game has bars of about the same length.</p>
+    <div class="ladders">${rows.map(([name, all, k, v, what]) => {
+      const list = steps.filter(t => t[0] < v.length).map(t => [t[1], v[t[0]]]).concat([['All of them', all.max]]), top = Math.max(...list.map(t => t[1]));
+      return `<div><div class="name">${name}</div><p class="soft">${what}</p><div class="bars">${list.map(t => `<span>${t[0]}</span><div><i style="width:${60 * t[1] / top}%;background:var(--${k})"></i>${ms(t[1])}</div>`).join('')}</div></div>`; }).join('')}</div></section>`);
+
+  const keys = ['p50', 'p99', 'p99.9', 'p99.99', 'max'];
+  add(`<section><h2>The slowest frames</h2><p>Further right is rarer: at 99.9% only one frame in a thousand is slower. Flat lines mean smooth play.${S.length > 1 ? ' Mouse to screen leaves out the mouse and the monitor themselves.' : ''}</p>
+    <div class="legend">${rows.map(x => `<span><i style="background:var(--${x[2]})"></i>${x[0]}</span>`).join('')}</div><div></div>
+    <div class="wide"><table><tr><th></th>${keys.map(k => `<th class="n">${k === 'max' ? 'Slowest' : k}</th>`).join('')}</tr>
+    ${rows.map(x => `<tr><td>${x[0]}</td>${keys.map(k => `<td class="n">${ms(x[1][k])}</td>`).join('')}</tr>`).join('')}</table></div></section>`);
+  const host = page.lastElementChild.querySelector('.legend + div');
+  tails(host, 'Milliseconds (log scale)', rows.map(x => [x[0], x[2], x[3]]));
+}
+
+if (r.use) {
+  const u = r.use, states = [['pc_alone', 'Game closed'], ['browser', 'Scenario list'], ['ready', 'Ready screen'], ['paused', 'Paused'], ['playing', 'Playing']].filter(s => u[s[0]]);
+  const whole = k => k === 'pc_alone' ? u[k] : u[k].pc;
+  const own = (k, f) => k === 'pc_alone' ? null : u[k][f];
+  const cols = [['CPU, one core', k => own(k, 'cpu_pct'), '%', 100], ['GPU', k => own(k, 'gpu_pct'), '%', 100], ['Memory', k => own(k, 'rss_mb'), ' MB', pc.ram_gb * 1024], ['Wakeups a second', k => own(k, 'wakeups_per_s'), '']];
+  const wide = [['CPU, all cores', k => whole(k).cpu_pct, '%', 100], ['GPU', k => whole(k).gpu_pct, '%', 100], ['Memory', k => whole(k).ram_gb, ' GB', pc.ram_gb], ['GPU power', k => whole(k).gpu_watts, ' W']];
+  const table = (cols, rows) => {
+    return `<div class="wide"><table class="even"><tr><th></th>${cols.map(x => `<th>${x[0]}</th>`).join('')}</tr>${rows.map(s => `<tr><td>${s[1]}</td>${cols.map(x => {
+      const v = x[1](s[0]);
+      return `<td class="cell">${v == null ? '–' : few(v) + x[2]}${v == null || !x[3] ? '' : `<div class="meter"><i style="width:${Math.min(100, 100 * v / x[3])}%"></i></div>`}</td>`; }).join('')}</tr>`).join('')}</table></div>`;
+  };
+  const game = states.filter(s => s[0] !== 'pc_alone');
+  if (game.length) add(`<section><h2>What the game uses</h2><p>Idle screens should wait for input, so their CPU and GPU use should stay near zero.</p>${table(cols, game)}</section>`);
+  add(`<section><h2>The whole PC</h2><p>Everything running at the time, the game included.</p>${table(wide, states)}</section>`);
+}
+
+if (r.arenas) {
+  const rows = Object.entries(r.arenas).sort((a, b) => b[1].fps - a[1].fps), top = rows[0][1].fps;
+  add(`<section><h2>Arena styles</h2><p>Frames per second for each surface and pattern size, on all walls.</p><div class="bars">${rows.map(([k, v]) =>
+    `<span>${esc(k)}</span><div><i style="width:${80 * v.fps / top}%"></i>${count(v.fps)}</div>`).join('')}</div></section>`);
+}
+
+if (r.tools_ms) {
+  const names = { simulate: 'Simulate the full run', load: 'Load a replay', summary: 'Verify a run', moments: 'Find lost-target moments', turns: 'Analyse turns', window_10ms: 'Read a 10 ms window' };
+  const rows = Object.entries(r.tools_ms).map(([k, v]) => {
+    const m = k.match(/^(finish_run|open_library)_(\d+)_saved$/);
+    return [m ? m[1] : 'other', m ? `${count(m[2])} saved runs` : names[k] || k, v.median];
+  });
+  const bars = kind => { const list = rows.filter(x => x[0] === kind), top = Math.max(...list.map(x => x[2]));
+    return `<div class="bars">${list.map(x => `<span>${esc(x[1])}</span><div><i style="width:${64 * x[2] / top}%"></i>${ms(x[2])}</div>`).join('')}</div>`; };
+  add(`<div class="two"><section><h2>Wait after a run</h2><p>Saving the run and working out its scorecard.</p>${bars('finish_run')}</section>
+    <section><h2>Opening the library</h2><p>Reading the list of saved runs when the game starts.</p>${bars('open_library')}</section></div>
+    <section><h2>Replay tools</h2><p>Median time on this replay, without a window.</p>${bars('other')}</section>`);
+}
+
+if (baseline) {
+  // Path, name, unit and whether more is better.
+  const watched = [['play.fps', 'Frames per second', '', 1], ['play.frame_ms.p50', 'Median frame time', ' ms'], ['play.frame_ms.p99', 'p99 frame time', ' ms'],
+    ['play.frame_ms.p99.99', 'p99.99 frame time', ' ms'], ['play.input_to_frame_ms.p50', 'Median mouse to frame', ' ms'], ['play.input_to_frame_ms.p99', 'p99 mouse to frame', ' ms'],
+    ['play.input_to_screen_ms.p50', 'Median mouse to screen', ' ms'], ['play.input_to_screen_ms.p99', 'p99 mouse to screen', ' ms'],
+    ['use.playing.cpu_pct', 'CPU while playing', '%'], ['use.playing.gpu_pct', 'GPU while playing', '%'], ['use.playing.rss_mb', 'Memory while playing', ' MB'],
+    ['use.browser.cpu_pct', 'CPU in the scenario list', '%'], ['use.browser.rss_mb', 'Memory in the scenario list', ' MB'],
+    ['tools_ms.finish_run_1000_saved.median', 'Wait after a run, 1,000 saved', ' ms'], ['tools_ms.open_library_1000_saved.median', 'Opening the library, 1,000 saved', ' ms'], ['tools_ms.simulate.median', 'Simulating the full run', ' ms']];
+  const now = path => { let v = r; for (const k of path.match(/p99\.9+|[^.]+/g)) v = v?.[k]; return v; };
+  const list = watched.filter(x => baseline.change_pct[x[0]] != null).map(x => {
+    const by = baseline.change_pct[x[0]];
+    return [x[1], few(now(x[0])) + x[2], Math.abs(by) < 5 ? 'About the same' : `${(by > 0) === !!x[3] ? '▲ Better' : '▼ Worse'} (${by > 0 ? '+' : ''}${by}%)`];
+  });
+  const date = new Date(baseline.when), saved = isNaN(date) ? 'the saved baseline' : 'the baseline from ' + date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  add(`<section><h2>Since the baseline</h2>${baseline.differs.length
+    ? `<p>Not compared with ${esc(saved)}, because these differ: ${esc(baseline.differs.join(', ').replaceAll('_', ' '))}.</p>`
+    : `<p>Compared with ${esc(saved)}.</p><div class="wide"><table><tr><th></th><th>Now</th><th>Change</th></tr>${list.map(x =>
+      `<tr>${x.map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</table></div>`}</section>`);
+}
+
+const all = [];
+(function walk(v, p) { for (const [k, x] of Object.entries(v)) typeof x === 'object' && x ? walk(x, p.concat(k)) : all.push([p.concat(k).join(' › '), x]); })(r, []);
+add(`<section><details><summary>Every number</summary><div class="wide"><table>${all.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v == null ? 'too few samples' : esc(typeof v === 'number' ? v.toLocaleString('en', { maximumFractionDigits: 4 }) : v)}</td></tr>`).join('')}</table></div></details></section>`);
+add(`<footer>${esc(pc.cpu)}, ${esc(pc.gpu)}, ${few(pc.ram_gb)} GB, ${esc(pc.kernel)}.${c.width ? ` Drawn at ${c.width} × ${c.height} with ${esc(c.renderer)}.` : ''}
+  Replay ${esc(c.run)}${r.play ? `, from ${c.start_s} s` : ''}. ${r.modes ? '' : c.enhanced_vsync === 'on' ? 'Enhanced VSync on.' : (c.fps_limit ? `Limited to ${count(c.fps_limit)} FPS.` : 'No FPS limit.') + (c.allow_tearing === 'on' ? ' Tearing allowed.' : '')} Arena: ${esc(c.walls)} walls, ${esc(c.floor)} floor, ${esc(c.ceiling)} ceiling, ${esc(c.scale)} pattern.</footer>`);
+
+const draw = () => redraw.forEach(f => f());
+draw();
+addEventListener('resize', draw);
+</script>
+</html>
+"##

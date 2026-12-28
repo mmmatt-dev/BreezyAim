@@ -1,0 +1,126 @@
+/// Put finished runs on their leaderboards while the player is logged in. The run is always saved first, and the upload never
+/// touches the game or window, so a slow or missing server costs nothing but the submission.
+namespace aim
+
+/// What the player agrees to by logging in.
+const PUBLIC_NOTICE: str = "While you're logged in, every finished run on a leaderboard scenario is submitted automatically.\nYour Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public."
+
+/// `Held` runs were finished while logged out, and `Skipped` ones have no leaderboard. Neither leaves this computer.
+@derive(Copy, Eq) enum PostState { Held, Sending, Skipped, Done, Failed }
+struct Post { state: PostState, text: str = "" }
+struct PostJob { run: str, login: str }
+struct PostReply { run: str, board: str = "", accepted: bool = false, post: Post }
+
+/// What the server has said, so that private setups and runs below the player's best are never uploaded.
+struct Known { boards: Vec<str> = [], best: Map<str, f64> = Map.new() }
+
+fn Row.can_submit(row: Row) -> bool { row.kind == "player" && row.complete }
+
+/// Tells one login from another without giving the token away. Empty when logged out.
+fn Online.login_id(o: Online) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(o.token_path())? { return "" }
+    sha(std.text.from_utf8_lossy(std.sys.Fs.read(o.token_path())?))
+}
+
+/// Submit a saved run, if it has a leaderboard and the player who finished it is still the one logged in.
+fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostReply needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    try {
+        if job.login.is_empty() || o.login_id()? != job.login { return PostReply { run: job.run.clone(), post: Post { state: .Held } } }
+        let saved = runs.load(job.run)?
+        let board = saved.meta.rules.scene().id()
+        if !known.boards.contains(board) { known.boards = o.published()? }
+        if !known.boards.contains(board) {
+            return PostReply { run: job.run.clone(), post: Post { state: .Skipped, text: "No leaderboard for this setup" } }
+        }
+        let key = "${job.login}/$board"
+        if known.best.lookup(key) is .Some(best) && saved.meta.row().score() <= best {
+            return PostReply { run: job.run.clone(), board: board, post: Post { state: .Done, text: standing(best) } }
+        }
+        let said = o.submit(saved)?
+        let text = submission(said)?
+        let reply = std.json.Value.parse(said) ?? { fail damaged() }
+        let accepted = flag(reply, "accepted")
+        known.best.insert(key, if accepted { saved.meta.row().score() } else { number_arg(reply, "best") ?? 0.0 })
+        PostReply { run: job.run.clone(), board: board, accepted: accepted, post: Post { state: .Done, text: text } }
+    } catch {
+        Problem { message } => PostReply { run: job.run.clone(), post: Post { state: .Failed, text: message.clone() } }
+        std.sys.IoError { kind, .. } => PostReply { run: job.run.clone(), post: Post { state: .Failed, text: kind.message().clone() } }
+    }
+}
+
+/// Submit runs in the order they were finished. Once the game is closing, one failure ends it.
+fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Problem>) needs { std.sys.Process, std.sys.Random, std.sys.Fs } {
+    let .Ok(o) = server else { return }
+    let runs = Runs { folder: "$home/runs" }
+    let known = Known {}
+    loop {
+        let job = q.jobs.recv() ?? { return }
+        let reply = o.post(runs, job, mut known)
+        let failed = reply.post.state == .Failed
+        let _ = q.posts.try_send(move reply)
+        if failed && q.jobs.is_closed() { return }
+    }
+}
+
+/// A run was just finished and saved.
+fn Rankings.finished(mut r: Rankings, q: BoardQueue, home: str, row: Row) needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Wasm || !row.can_submit() { return }
+    r.send(q, home, row.run)
+}
+
+fn Rankings.send(mut r: Rankings, q: BoardQueue, home: str, run: str) needs { std.sys.Env, std.sys.Fs } {
+    // Without a readable login or a usable server address, the run counts as finished while logged out.
+    let o = (try Online.open(home)).ok()
+    let login = if o is .Some(server) { (try server.login_id()).ok() ?? "" } else { "" }
+    r.logged_in = !login.is_empty()
+    r.posts.insert(run.clone(), Post { state: if r.logged_in { .Sending } else { .Held } })
+    if r.logged_in { let _ = q.jobs.try_send(PostJob { run: run.clone(), login: login }) }
+}
+
+/// Take in what became of submissions. A new personal best also makes the open leaderboard load again.
+fn Rankings.collect(mut r: Rankings, q: BoardQueue) -> bool {
+    let any = false
+    while q.posts.try_recv() is .Ok(reply) {
+        any = true
+        if reply.accepted {
+            let _ = r.kept.remove(reply.board)
+            // A board can be published after the list was loaded.
+            if r.published is .Some(ids) && !ids.contains(reply.board) { r.published = .None }
+        }
+        if reply.accepted && r.id == reply.board {
+            r.ticket += 1
+            r.pending = false
+            r.id = ""
+        }
+        r.posts.insert(reply.run.clone(), reply.post.clone())
+    }
+    any
+}
+
+fn Rankings.sending(r: Rankings, run: str) -> bool { if r.posts.get_view(run) is .Some(p) { p.state == .Sending } else { false } }
+
+/// Logged-in players only need the button for a run that wasn't submitted when it finished.
+fn Rankings.offers(r: Rankings, run: str) -> bool {
+    if !r.logged_in { return true }
+    if r.posts.get_view(run) is .Some(p) { p.state == .Held || p.state == .Failed } else { false }
+}
+
+/// One line for the results screen. Only the first sentence of an error fits.
+fn Post.line(p: Post) -> str {
+    match p.state {
+        .Held => ""
+        .Sending => "Submitting..."
+        .Failed => (std.text.split_once(p.text, ". ") ?? std.text.Pair { before: p.text.clone(), after: "" }).before
+        _ => p.text.clone()
+    }
+}
+
+/// For a single attempt, whose window has already closed. `None` when logged out.
+fn submit_finished(home: str, row: Row) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if !row.can_submit() { return .None }
+    let o = (try Online.open(home)).ok() ?? { return .None }
+    let login = (try o.login_id()).ok() ?? ""
+    if login.is_empty() { return .None }
+    let known = Known {}
+    .Some(o.post(Runs { folder: "$home/runs" }, PostJob { run: row.run.clone(), login: login }, mut known).post.text.clone())
+}

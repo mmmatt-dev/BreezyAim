@@ -1,0 +1,9 @@
+/// What installing an update needs from the system. Only Windows has it so far, and elsewhere nothing counts as signed.
+namespace updater
+
+pub bundle System = { windows.Cng }
+
+pub fn sha256(of: [u8]) -> Option<[u8; 32]> needs { System } { if std.os.target() is .Windows { windows.sha256(of) } else { .None } }
+
+/// See `windows.signed`.
+pub fn signed(message: [u8], signature: [u8], key: [u8]) -> bool needs { System } { std.os.target() is .Windows && windows.signed(message, signature, key) }

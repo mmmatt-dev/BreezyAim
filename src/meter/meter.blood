@@ -1,0 +1,22 @@
+/// What a process and the whole computer are using, for the benchmark.
+namespace meter
+
+/// Totals since the process started, except for memory. `pss_mb` leaves out memory shared with other
+/// processes: Linux's proportional share, macOS's footprint, and what Windows calls private.
+@derive(Copy) pub struct Process { cpu_ns: u64 = 0, wakes: u64 = 0, rss_mb: f64 = 0.0, pss_mb: f64 = 0.0 }
+
+pub struct About { cpu: str, threads: u64, system: str }
+
+pub bundle System = { mac.Mach, windows.Kernel }
+
+pub fn process(pid: u32) -> Process needs { System, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs { mac.process(pid) } else if std.os.target() is .Windows { windows.process(pid) } else { linux.process(pid)? }
+}
+
+/// Busy and total ticks for all cores.
+pub fn pc_ticks() -> (u64, u64) needs { System, std.sys.Fs } fails { std.sys.IoError } { if std.os.target() is .MacOs { mac.pc_ticks() } else if std.os.target() is .Windows { windows.pc_ticks() } else { linux.pc_ticks()? } }
+
+/// Used and total.
+pub fn memory_gb() -> (f64, f64) needs { System, std.sys.Fs } fails { std.sys.IoError } { if std.os.target() is .MacOs { mac.memory_gb() } else if std.os.target() is .Windows { windows.memory_gb() } else { linux.memory_gb()? } }
+
+pub fn about() -> About needs { System, std.sys.Fs } fails { std.sys.IoError } { if std.os.target() is .MacOs { mac.about() } else if std.os.target() is .Windows { windows.about() } else { linux.about()? } }

@@ -1,0 +1,32 @@
+/// Drawing without a window, for tests that look at the pixels.
+namespace screen
+
+/// Draws frames without a window and reads them back. One is enough for many: a driver may refuse to start
+/// again and again in one process.
+pub struct Booth { linux: Vec<linux.Booth> = [], mac: Vec<mac.Booth> = [] }
+
+pub fn Booth.open(sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Booth needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .MacOs { Booth { mac: [mac.Booth.open(sheet_w, sheet_h, sheet)?] } } else { Booth { linux: [linux.Booth.open(sheet_w, sheet_h, sheet)?] } }
+}
+
+pub fn Booth.build(mut b: Booth, room: [Corner], ends: [u32; 12]) needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .MacOs { b.mac[0].paint.build(room, ends)? } else { b.linux[0].paint.build(room, ends)? }
+}
+
+/// Draw what follows the way a frame gets into an image of our own, where there are any.
+pub fn Booth.share(mut b: Booth, on: bool) { if !b.linux.is_empty() { b.linux[0].covered = on } }
+
+/// Whether the last room has only plain colours, as far as the GPU was told.
+pub fn Booth.plain(b: Booth) -> bool { b.linux.is_empty() || !b.linux[0].paint.pictured }
+
+/// Have the GPU work out every pixel of the last room by itself.
+pub fn Booth.sharpen(mut b: Booth) { if !b.linux.is_empty() { b.linux[0].paint.pictured = true } }
+
+pub fn Booth.take(mut b: Booth, w: u32, h: u32, verts: [Vertex], back: u32, eye: Option<Eye>) -> Vec<u8> needs { System, std.Unsafe } fails { Broken } {
+    if std.os.target() is .MacOs { b.mac[0].take(w, h, verts, back, eye)? } else { b.linux[0].take(w, h, verts, back, eye)? }
+}
+
+pub fn Booth.close(move b: Booth) needs { System } {
+    let Booth { linux: ours, mac: theirs } = move b
+    if std.os.target() is .MacOs { for x in move theirs { mac.Booth.close(move x) } } else { for x in move ours { linux.Booth.close(move x) } }
+}

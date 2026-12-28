@@ -1,0 +1,49 @@
+/// The benchmark page. Its design is in page.blood.
+namespace aim
+
+fn write_report(home: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let latest = "$home/bench/latest.json"
+    if !std.sys.Fs.exists(latest)? { fail Problem { message: "No benchmark yet. Run aim bench first" } }
+    let data = std.text.from_utf8_lossy(std.sys.Fs.read(latest)?)
+    if !(std.json.Value.parse(data) ?? std.json.Value.Null).is_object() { fail Problem { message: "Damaged benchmark $latest" } }
+    let path = "$home/bench/report.html"
+    // A scenario name must not be able to end the script element.
+    std.sys.Fs.write_atomic(path, PAGE.replace("/*DATA*/null", data.replace("<", "\\u003c")))?
+    path
+}
+
+/// Open the page in the player's browser without waiting for it.
+fn open_page(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        // Opens a page or a file with whatever the player uses for it, and unlike `start` reads nothing else into it.
+        let cmd = std.sys.command("rundll32.exe")
+        for word in ["url.dll,FileProtocolHandler", path.clone()] { std.sys.arg(mut cmd, word) }
+        let _ = std.sys.run_bytes(cmd, 0)?
+        return
+    }
+    let cmd = std.sys.command("sh")
+    let open = if std.os.target() is .MacOs { "open \"$1\"" } else { "setsid xdg-open \"$1\" > /dev/null 2>&1 &" }
+    for word in ["-c", open, "sh", path.clone()] { std.sys.arg(mut cmd, word) }
+    let _ = std.sys.run_bytes(cmd, 0)?
+}
+
+/// A few lines for the terminal. The page has the rest.
+fn summary_text(home: str, page: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.json.Value.parse_bytes(std.sys.Fs.read("$home/bench/latest.json")?) ?? std.json.Value.Null
+    let numbers: Vec<(str, f64)> = []
+    flatten(data, "", mut numbers)
+    let out = ""
+    let lines: [(str, str); 7] = [("result.play.fps", "FPS"), ("result.play.frame_ms.p99", "ms p99 frame time"),
+        ("result.play.input_to_frame_ms.p50", "ms from mouse to frame"), ("result.use.playing.cpu_pct", "% of one core playing"),
+        ("result.use.browser.cpu_pct", "% of one core idle"), ("result.use.browser.rss_mb", "MB memory idle"),
+        ("result.tools_ms.finish_run_1000_saved.median", "ms wait after a run")]
+    for line in lines {
+        for n in numbers { if n.0 == line.0 { std.text.push_pad_start(mut out, plain(n.1), 9, std.text.Char(32)); out.push(" ${line.1}\n") } }
+    }
+    for n in numbers {
+        if !n.0.starts_with("result.modes.") || !n.0.ends_with(".input_to_screen_ms.p50") { continue }
+        std.text.push_pad_start(mut out, plain(n.1), 9, std.text.Char(32))
+        out.push(" ms from input to screen, ${n.0.replace("result.modes.", "").replace(".input_to_screen_ms.p50", "")}\n")
+    }
+    "$out\nReport: $page\n"
+}

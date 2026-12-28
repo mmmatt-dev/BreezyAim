@@ -1,0 +1,51 @@
+/// Keeping graphics drivers that the game won't use out of memory. Vulkan's loader opens every driver on the PC to ask what it
+/// can do. Next to NVIDIA's that is usually Mesa's software one, and NVIDIA's own then opens Mesa again through EGL. Both bring
+/// LLVM, and together they took 80 MB for a driver that never drew anything.
+namespace screen.linux
+
+/// Settings of Vulkan's loader and of EGL's that already say which drivers to open. Then the player has chosen.
+const CHOICES: [str; 7] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS"]
+/// By the names of the files that describe the drivers. Loaders from before 2023 don't know this one, and open them all.
+const VULKAN: str = "VK_LOADER_DRIVERS_SELECT"
+const EGL: str = "__EGL_VENDOR_LIBRARY_FILENAMES"
+
+/// Whether NVIDIA's driver is the only one the game can need: it is `loaded`, and every card is one of theirs. `vendors` has
+/// what the system says of each card, or "" where it says nothing.
+fn only_nvidia(vendors: [str], loaded: bool, chosen: [str]) -> bool {
+    loaded && !vendors.is_empty() && vendors.all({ v => v.trim() == "0x10de" }) && chosen.all({ c => c.is_empty() })
+}
+
+fn put_setting(name: str, value: str) needs { screen.C } { let _ = screen.C.setenv(std.bytes.of_str("$name\0"), std.bytes.of_str("$value\0"), 1) }
+
+/// Leave out every driver but NVIDIA's if that is the only one we can need. True if so, and then `all_drivers` has to follow.
+fn fewer_drivers() -> bool needs { screen.C, std.sys.Env, std.sys.Fs } {
+    let chosen: Vec<str> = []
+    for name in CHOICES { chosen.push(std.sys.Env.var(name) ?? "") }
+    let vendors: Vec<str> = []
+    for e in std.sys.Fs.list("/sys/class/drm") ?? [] {
+        // The rest are its outputs, such as card1-DP-1.
+        if e.name.starts_with("card") && !e.name.contains("-") { vendors.push(std.text.from_utf8_lossy(std.sys.Fs.read("/sys/class/drm/${e.name}/device/vendor") ?? [])) }
+    }
+    // Mesa has a driver for their cards too. This file is only there with NVIDIA's.
+    if !only_nvidia(vendors, (try std.sys.Fs.exists("/proc/driver/nvidia/version")).ok() ?? false, chosen) { return false }
+    put_setting(VULKAN, "*nvidia*")
+    for folder in ["/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"] {
+        let file = "$folder/10_nvidia.json"
+        if (try std.sys.Fs.exists(file)).ok() ?? false { put_setting(EGL, file); break }
+    }
+    true
+}
+
+/// Take the settings back, so that programs we start, such as a browser, get to see every driver.
+fn all_drivers() needs { screen.C } { for name in [VULKAN, EGL] { let _ = screen.C.unsetenv(std.bytes.of_str("$name\0")) } }
+
+/// A graphics device that can draw to this window.
+pub fn Window.gpu(w: Window) -> Gpu needs { Vk, screen.C, std.Unsafe, std.sys.Env, std.sys.Fs } fails { screen.Broken } {
+    if fewer_drivers() {
+        let gpu = try Gpu.open(w.display, w.surface)
+        all_drivers()
+        if (move gpu).ok() is .Some(g) { return g }
+        // Something here is not as we thought, so let the loader look for itself.
+    }
+    Gpu.open(w.display, w.surface)?
+}

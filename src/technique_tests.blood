@@ -1,0 +1,218 @@
+/// Movements made up to have a known answer.
+namespace aim
+
+/// Where a movement of this many degrees is after `ms` of `long`, speeding up and slowing down evenly.
+fn eased(far: f64, ms: u64, long: u64) -> f64 {
+    let x = std.f64.min(1.0, ms.to_f64() / long.to_f64())
+    far * x * x * x * (10.0 - 15.0 * x + 6.0 * x * x)
+}
+
+fn seen(ms: u64, yaw: f64, target_yaw: f64) -> Sample {
+    Sample { ms: ms, yaw: yaw, pitch: 0.0, target_yaw: target_yaw, target_pitch: 0.0, radius: 1.0, horizontal_radius: 1.0, error: std.f64.abs(yaw - target_yaw), firing: 1 }
+}
+
+/// A target 20 degrees away every second. The first flick goes to `part` of the way and a micro adjustment does the rest.
+fn flicks_to(part: f64) -> Moves {
+    let out: Vec<Sample> = []
+    for i in 0..12000u64 {
+        let k = i / 1000
+        let from: f64 = if k % 2 == 0 { -10.0 } else { 10.0 }
+        let ms = i % 1000
+        let first = eased(20.0 * part, ms.saturating_sub(180), 120)
+        let rest = eased(20.0 * (1.0 - part), ms.saturating_sub(360), 80)
+        out.push(seen(i, if k == 0 { 10.0 } else { from + (if from < 0.0 { first + rest } else { -first - rest }) }, if k == 0 { 10.0 } else { -from }))
+    }
+    technique(move out).flicks
+}
+
+test "flicks land past, short of or on the target" {
+    let past = flicks_to(1.2)
+    assert past.measured == 11
+    assert past.over_pct == .Some(100.0) && past.under_pct == .Some(0.0)
+    assert past.micro_adjustments == .Some(1.0)
+    assert past.worst_over_ms.is_some() && past.worst_under_ms.is_none()
+    let short = flicks_to(0.8)
+    assert short.over_pct == .Some(0.0) && short.under_pct == .Some(100.0)
+    assert short.micro_adjustments == .Some(1.0)
+    let clean = flicks_to(1.0)
+    assert clean.measured == 11
+    assert clean.over_pct == .Some(0.0) && clean.under_pct == .Some(0.0) && clean.micro_adjustments == .Some(0.0)
+    // The correction is what takes longer.
+    assert (past.on_target_ms ?? 0.0) > 360.0 && (past.on_target_ms ?? 0.0) < 440.0
+}
+
+/// A target that strafes at 20 degrees a second and turns every 800 ms. The player keeps going for 150 ms and then catches up,
+/// ending `past` degrees beyond it before easing back. `pace` is how much of its speed they match, `shake` a tremor in degrees.
+fn strafes(past: f64, pace: f64, shake: f64) -> Technique {
+    let out: Vec<Sample> = []
+    let at: f64 = 0.0
+    for i in 0..16000u64 {
+        let k = i / 800
+        let way: f64 = if k % 2 == 0 { 1.0 } else { -1.0 }
+        at += way * 0.02
+        let ms = i % 800
+        let late = std.num.min(ms, 150).to_f64() * 0.04
+        let answer = eased(6.0 + past, ms.saturating_sub(150), 120)
+        let settle = eased(past, ms.saturating_sub(330), 100)
+        let slip = (1.0 - pace) * 0.02 * (ms.saturating_sub(430).to_f64() - 185.0)
+        let off = if ms < 150 { -late } else { -6.0 + answer - settle }
+        if ms >= 430 && pace < 1.0 { off -= slip }
+        let tremor = shake * std.f64.sin(i.to_f64() * 2.0 * std.f64.PI / 100.0)
+        out.push(seen(i, at + way * off + tremor, at))
+    }
+    review_paths(move out, .Flow)
+}
+
+test "turns are over-aimed, under-aimed or neither" {
+    let past = strafes(2.0, 1.0, 0.0)
+    assert past.turns.measured >= 15
+    assert past.turns.over_pct == .Some(100.0) && past.turns.under_pct == .Some(0.0)
+    let short = strafes(-2.0, 1.0, 0.0)
+    assert short.turns.under_pct == .Some(100.0) && short.turns.over_pct == .Some(0.0)
+    assert strafes(0.0, 1.0, 0.0).turns.over_pct == .Some(0.0)
+    assert past.flicks.measured == 0
+}
+
+test "speed matching and shakiness measure different things" {
+    let steady = strafes(0.0, 1.0, 0.0)
+    let slow = strafes(0.0, 0.8, 0.0)
+    let shaky = strafes(0.0, 1.0, 0.3)
+    assert (steady.speed_matching_pct ?? 0.0) > (slow.speed_matching_pct ?? 100.0) + 8.0
+    // A tremor of 0.3 degrees is 0.21 on average, and smoothing takes a little off. It adds to the rest in squares.
+    let a = steady.shakiness_deg ?? 0.0
+    let b = shaky.shakiness_deg ?? 0.0
+    let added = std.f64.sqrt(b * b - a * a)
+    assert added > 0.15 && added < 0.21
+    assert std.f64.abs((slow.shakiness_deg ?? 0.0) - (steady.shakiness_deg ?? 0.0)) < 0.05
+}
+
+test "too little to go by says nothing" {
+    let few: Vec<Sample> = []
+    for i in 0..500u64 { few.push(seen(i, 0.0, 0.0)) }
+    let t = technique(move few)
+    assert t.turns.over_pct.is_none() && t.speed_matching_pct.is_none() && t.shakiness_deg.is_none()
+    let still: Vec<Sample> = []
+    for i in 0..8000u64 { still.push(seen(i, 0.0, 0.0)) }
+    let s = technique(move still)
+    assert s.flicks.measured == 0 && s.speed_matching_pct.is_none() && s.shakiness_deg == .Some(0.0)
+}
+
+/// Plays a scenario with several targets: a flick to `part` of the way to the nearest one, a micro adjustment, then a click.
+fn play_flicks(name: str, part: f64) -> Moves fails { Problem } {
+    let drafts = range_drafts()
+    let base = drafts[drafts.find_index({ d => d.name == name }) ?? 0].clone()
+    let rules = make_rules(base, Setup {}, 7, Look.defaults())?
+    let c = rules.engine()
+    let run = Run.new(c)
+    run.until = 600000
+    let inputs: Vec<Input> = []
+    let start: u64 = 0
+    let gap: (f64, f64) = (0.0, 0.0)
+    let done: (f64, f64) = (0.0, 0.0)
+    for i in 0..20000u64 {
+        let ms = i - start
+        if ms == 180 {
+            gap = (wrap(run.target.yaw - run.aim.yaw) / RAD, (run.target.pitch - run.aim.pitch) / RAD)
+            done = (0.0, 0.0)
+        }
+        if ms > 180 && ms <= 460 {
+            let share = eased(part, ms - 180, 120) + eased(1.0 - part, ms.saturating_sub(360), 80)
+            let move_x = gap.0 * share - done.0
+            let move_y = gap.1 * share - done.1
+            done = (gap.0 * share, gap.1 * share)
+            inputs.push(Input { timestamp: i * MS, apply: i * MS, dx: (move_x / c.sensitivity).to_f32(), dy: (-move_y / c.sensitivity).to_f32(), button: 0, down: 0 })
+        }
+        if ms == 480 { inputs.push(press_at(i * MS, 1)) }
+        if ms == 490 { inputs.push(press_at(i * MS, 0)); start = i + 1 }
+        run.advance(c, inputs, i + 1)
+    }
+    assert run.score.kills > 30
+    technique(move run.samples).flicks
+}
+
+test "flicks are found among several targets" {
+    let past = play_flicks("Click Draft", 1.25)?
+    let short = play_flicks("Click Draft", 0.7)?
+    let clean = play_flicks("Click Draft", 1.0)?
+    assert past.measured > 30 && short.measured > 30 && clean.measured > 30
+    assert (past.over_pct ?? 0.0) > 70.0 && (past.under_pct ?? 100.0) < 10.0
+    assert (short.under_pct ?? 0.0) > 70.0 && (short.over_pct ?? 100.0) < 10.0
+    assert (clean.over_pct ?? 100.0) + (clean.under_pct ?? 100.0) < 5.0
+}
+
+test "the scorecard shows only what was measured, and its hints fit" {
+    let moves = Moves { measured: 9, over_pct: .Some(50.0), under_pct: .Some(10.0), micro_adjustments: .Some(1.0), worst_over_ms: .Some(1200), worst_under_ms: .Some(2400) }
+    let all = Technique { turns: moves.clone(), flicks: moves, speed_matching_pct: .Some(60.0), shakiness_deg: .Some(0.2), shakiness_start_deg: .Some(0.18), shakiness_end_deg: .Some(0.24) }
+    let lines = Habits { now: all.clone(), usual: [all.clone(), Technique {}] }.measures()
+    assert lines.len() == 8
+    for m in lines { assert width(BODY, m.hint(), NOTE) < 262.0 && m.now == m.usual }
+    assert all.tenser()
+    all.shakiness_end_deg = .Some(0.19)
+    assert !all.tenser() && Habits { now: Technique {}, usual: [all] }.measures().is_empty()
+}
+
+test "transition feedback distinguishes contact, speed matching and landing quality" {
+    let clean = strafes(0.0, 1.0, 0.0)
+    let .Some(good) = clean.transitions else { assert false; return }
+    let .Some(over) = strafes(2.0, 1.0, 0.0).transitions else { assert false; return }
+    let .Some(under) = strafes(-2.0, 1.0, 0.0).transitions else { assert false; return }
+    assert good.measured == 19 && good.matched == 19 && good.recovered == 19
+    assert (good.reacquisition_ms ?? 999.0) < (good.time_to_smooth_ms ?? 0.0)
+    assert good.score > under.score && under.score > over.score
+    assert good.late_pct == .Some(100.0) && good.wrong_turns == 0
+    assert Habits { now: clean, usual: [] }.measures().len() == 12
+}
+
+/// Ten seconds one way at 20 and then 30 degrees a second, a second of each. The player answers a change after `late` ms,
+/// and moves at `share` of the speed they have seen.
+fn changing_speeds(late: u64, share: f64) -> Technique {
+    let out: Vec<Sample> = []
+    let ball: f64 = 0.0
+    let hand: f64 = 0.0
+    let pace: fn(u64) -> f64 = { ms => if ms / 1000 % 2 == 0 { 0.02 } else { 0.03 } }
+    for i in 0..10000u64 {
+        ball += pace(i)
+        // Start each second level again, so that only the speed is wrong and not the place. The snap back counts for a little.
+        hand = if i % 1000 == 0 { ball } else { hand + share * pace(i.saturating_sub(late)) }
+        let s = seen(i, hand, ball)
+        s.radius = 20.0
+        out.push(s)
+    }
+    review_paths(move out, .Pace)
+}
+
+test "pace feedback tells too slow from too fast, and times each change of speed" {
+    let .Some(good) = changing_speeds(0, 1.0).pace else { assert false; return }
+    let .Some(slow) = changing_speeds(0, 0.6).pace else { assert false; return }
+    let .Some(fast) = changing_speeds(0, 1.5).pace else { assert false; return }
+    let .Some(late) = changing_speeds(300, 1.0).pace else { assert false; return }
+    assert good.right_pct > 99.0 && good.changes >= 8 && good.matched == good.changes
+    assert slow.slow_pct > 80.0 && slow.fast_pct < 20.0 && slow.worst_ms.is_some()
+    assert fast.fast_pct > 80.0 && fast.slow_pct < 20.0
+    assert late.matched == late.changes && late.right_pct < good.right_pct
+    assert (late.match_ms ?? 0.0) > (good.match_ms ?? 999.0) + 200.0
+    // Only drills about speed show it, first, and every hint fits.
+    let now = changing_speeds(300, 1.0)
+    let lines = Habits { now: now, usual: [] }.measures()
+    assert lines[0].name == "Speed matching" && lines[1].name == "Right speed" && lines[4].name == "Time to match"
+    for m in lines { assert width(BODY, m.hint(), NOTE) < 262.0 }
+    assert strafes(0.0, 1.0, 0.0).pace.is_none()
+}
+
+test "a sustained turn away from a continuing sweep is flagged once" {
+    let samples: Vec<Sample> = []
+    for i in 0..500u64 {
+        let target = i.to_f64() * 0.02
+        samples.push(seen(i, target - i.saturating_sub(200).to_f64() * 0.04, target))
+    }
+    assert Paths.new(move samples).wrong_turns() == 1
+}
+
+test "secondary technique tags are searchable and keep transition feedback enabled" {
+    let a = About { technique: "Flick to smoothness, Tension management" }
+    assert a.trains("Flick to smoothness") && a.trains("Tension management") && !a.trains("Flick")
+    let shelf = Shelf { query: "tension" }
+    let e = Entry { name: "Snapglide", first: 0, shape: 0, speed: 100.0, size: 100.0,
+        base: Scenario { name: "Snapglide", about: .Some(a) } }
+    assert shelf.visible([e]).len() == 1
+}

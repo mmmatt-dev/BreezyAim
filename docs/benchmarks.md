@@ -1,0 +1,64 @@
+# Performance benchmarks
+
+From the scenario list, choose **Benchmark** for the in-game comparison. It runs the modes suite from the start of a run that comes with the game and remembers the latest comparison in `bench/video.json`. The CLI modes suite updates it too.
+
+```sh
+./aim bench
+./aim bench --suite play --start 20 --seconds 2 --repeat 5
+./aim bench --run RUN_ID --save
+./aim report
+```
+
+`bench` feeds a saved replay through the game's normal input, simulation and drawing code at its original pace. It then opens a page with the results and prints a short summary. `report` opens the last page again. Add `--json` for the numbers alone. The full benchmark takes about a minute and opens several windows.
+
+The first benchmark picks the completed player run with the most mouse input per second and reuses it. Before you have one, it plays the run that comes with the game. Pass `--run` with a saved run's ID to switch, or `--run sample` for the one that comes with the game, which is the same on every PC. By default it measures 5 seconds from 10 seconds in, three times, after 1.2 seconds of warm-up.
+
+## What each suite measures
+
+- **play** reports FPS, frame time and the delay from each mouse event to the first finished frame that shows it (`input_to_frame_ms`), at p50, p99, p99.9 and p99.99. On Linux with an NVIDIA card, where we hand finished frames to the desktop ourselves, finished means that the GPU has drawn it. Elsewhere it is the return of the present call, or with Enhanced VSync the end of drawing. FPS counts every frame that was finished, each the newest there was. Uncapped play may only give the desktop one of them for each refresh, so `handed_fps` says how many it was given a second, and `input_to_present_ms` is the delay until it was given one with the movement. That includes waiting for the right moment before the refresh, so compare `input_to_frame_ms` with the `input_to_present_ms` of older versions. A percentile is null if there are too few samples for it. On Linux it also plays once more to measure mouse to screen: the time from each mouse event until the desktop reports the first frame with it on screen. That includes waiting for the game to look at the mouse. This is the number to watch for **Enhanced VSync** and **Tearing**, which change how fresh each picture is and not how many there are. `uneven_ms` is how far the time between two pictures in the game is from the time between showing them. It needs a visible window, and following every frame lowers FPS, so that play counts for nothing else. The suite also measures CPU, GPU and memory use during play.
+- **modes** plays the same part of the run in full screen uncapped, with Enhanced VSync and with tearing, and with your own FPS limit if you have set one. The page draws the frame time and mouse to screen of each on the same graphs, and lists FPS, repeated refreshes, and CPU and GPU use. It warms up for 7 seconds and measures 10, because graphics drivers lower the GPU's clock a few seconds into light work and frames then take many times longer to draw. A shorter test makes Enhanced VSync look better than it is. It plays each once unless you pass `--repeat`, takes two to three minutes, and only runs with `--suite modes`.
+  On Windows, `wait_ms` says what a frame waited for on average: `gpu` for an earlier frame to be drawn, `image` for Windows to give a picture back, and `present` for it to take the new one. `presents` is how the driver shows frames: `mailbox` is the newest whole one, `immediate` can tear and `fifo` waits for each refresh. If **Tearing** says `mailbox`, the driver doesn't offer tearing. Windows can't say when a frame is on the screen yet, so mouse to screen is null there.
+- **idle** measures the scenario list and the ready screen once the GPU has settled. The full benchmark adds the pause menu. Each measurement covers both the game and the whole PC.
+- **tools** times replay commands, and saving a run and opening the library with 10, 1,000 and 10,000 saved runs. It opens no windows.
+- **arenas** compares every texture and tile size. It only runs with `--suite arenas`.
+
+## Comparing runs
+
+`--save` keeps a result as the baseline for its suite. Later runs show the change if the conditions match. Results depend on the window size and on whether the window is visible, so leave the desktop alone while it runs. Input delay excludes the GPU queue, compositor and display. Mouse to screen includes the first two, but not the mouse or the monitor themselves. Benchmarks use a silent audio device. GPU figures need `nvidia-smi` on Linux. macOS only gives them for the whole computer.
+
+macOS shows a window at most about 400 new pictures a second, whatever the game does. The mouse, simulation and sound carry on at 1,000 steps a second or more in between, so only the picture waits. In full screen it waits for the display, usually 60 or 120 times a second, because anything faster would tear.
+
+To compare two builds, `python3 tools/ab.py OLD NEW` plays them in turn in hidden windows for about a minute, then shows each change with its 95% interval. Hidden windows make p99 look better than it is, because the desktop isn't drawing the game. Check p99 in a visible window too.
+
+## Input lag on a virtual monitor
+
+`python3 tools/lag.py BUILD` measures how long a mouse movement takes to reach the screen, without using yours. It plays a run in full screen on a private Hyprland with a monitor that exists only in memory, so you can keep working, and it gives the same answers with the real monitor off.
+
+```sh
+python3 tools/lag.py ./aim                                  # every mode at 240 Hz, under a minute
+python3 tools/lag.py OLD NEW --rounds 5 --modes enhanced    # compare builds
+python3 tools/lag.py ./aim --hz 60,144,240,360              # a set of monitors
+python3 tools/lag.py ./aim --paths direct,copied            # with and without the desktop copying each frame
+python3 tools/lag.py ./aim --modes 240,1000 --json          # FPS limits, and every play as JSON
+python3 tools/lag.py ./aim --after tearing                  # each mode, changed to from tearing during play
+```
+
+Uncapped play comes out within a few per cent of a real 240 Hz monitor. Enhanced VSync comes out near the slow end of what a real one gave, so use that to compare builds. **Tearing is nothing like a real monitor here**, because the virtual one shows any frame at once. A change that made it look twice as quick made it 40 times slower on a real one. So check a real monitor with `./aim bench --suite modes` before you call a change to lag done, and look for what went wrong in Hyprland's log:
+
+```sh
+grep -c "page-flip is awaiting" "$XDG_RUNTIME_DIR"/hypr/*/hyprland.log   # frames that failed
+grep -c "Modesetting" "$XDG_RUNTIME_DIR"/hypr/*/hyprland.log             # changes of mode
+```
+
+`python3 tools/monitor/monitor.py --hz 144 COMMAND` runs any program on the same virtual monitor.
+
+It needs Linux with Hyprland and its headers, `g++`, `pkg-config` and `bwrap`. The monitor is `tools/monitor/screen.cpp`, which replaces parts of Hyprland's aquamarine library, so a new Hyprland can break it. It was made for 0.57.
+
+For quick checks while changing code, `blood bench` times drawing, simulation and saving without a window or a saved run. Compare on the same computer:
+
+```sh
+blood bench --save before
+blood bench --compare before
+```
+
+Blood has no garbage collector. Growth in memory or page faults during play points to allocation in the engine or the graphics driver.

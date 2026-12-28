@@ -1,0 +1,62 @@
+/// Asking Windows' kernel.
+namespace meter.windows
+
+/// PROCESS_MEMORY_COUNTERS_EX. Sizes are in bytes.
+@repr(C) pub struct Memory { size: u32 = 80, faults: u32 = 0, peak: u64 = 0, resident: u64 = 0, pools: [u64; 4] = [0; 4], paged: u64 = 0, peak_paged: u64 = 0, private: u64 = 0 }
+/// MEMORYSTATUSEX.
+@derive(Copy) @repr(C) pub struct Status { size: u32 = 64, load: u32 = 0, total: u64 = 0, free: u64 = 0, rest: [u64; 5] = [0; 5] }
+
+pub extern service Kernel {
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn times(process: u64, mut made: u64, mut gone: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    fn memory(process: u64, mut out: Memory, size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn system_times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes"
+    fn status(mut out: Status) -> i32 = "GlobalMemoryStatusEx"
+    fn threads(group: u16) -> u32 = "GetActiveProcessorCount"
+    fn value(root: i64, @ptr path: [u16], @ptr name: [u16], kinds: u32, kind: u64, @ptr mut out: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+}
+
+/// Windows has no cheap count of a process's wakeups, so that stays 0.
+pub fn process(pid: u32) -> meter.Process needs { Kernel } {
+    let p = Kernel.open(0x1000, 0, pid)
+    if p == 0 { return meter.Process {} }
+    let unused: u64 = 0
+    let ended: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    let _ = Kernel.times(p, mut unused, mut ended, mut kernel, mut user)
+    let m = Memory {}
+    let _ = Kernel.memory(p, mut m, 80)
+    let _ = Kernel.close(p)
+    // Times are in steps of 100 ns.
+    meter.Process { cpu_ns: (kernel + user) * 100, rss_mb: m.resident.to_f64() / 1000000.0, pss_mb: m.private.to_f64() / 1000000.0 }
+}
+
+pub fn pc_ticks() -> (u64, u64) needs { Kernel } {
+    let idle: u64 = 0
+    let kernel: u64 = 0
+    let user: u64 = 0
+    let _ = Kernel.system_times(mut idle, mut kernel, mut user)
+    // The kernel's time includes the idle time.
+    ((kernel + user).saturating_sub(idle), kernel + user)
+}
+
+pub fn memory_gb() -> (f64, f64) needs { Kernel } {
+    let s = Status {}
+    let _ = Kernel.status(mut s)
+    ((s.total - s.free).to_f64() / 1073741824.0, s.total.to_f64() / 1073741824.0)
+}
+
+/// A text in the registry, below the settings of the whole computer.
+fn setting(path: str, name: str) -> Option<str> needs { Kernel } {
+    let out: [u16; 128] = [0; 128]
+    let bytes: u32 = 256
+    if Kernel.value(-2147483646, screen.windows.wide(path), screen.windows.wide(name), 2, 0, mut out, mut bytes) != 0 { return .None }
+    .Some(screen.windows.narrow(out).trim())
+}
+
+pub fn about() -> meter.About needs { Kernel } {
+    let build = setting("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuildNumber") ?? "unknown"
+    meter.About { cpu: setting("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString") ?? "Unknown CPU", threads: Kernel.threads(0xffff).to_u64(), system: "Windows build $build" }
+}

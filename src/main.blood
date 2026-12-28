@@ -1,0 +1,311 @@
+namespace aim
+
+fn home_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("AIM_HOME") is .Some(path) { return path }
+    if std.os.target() is .Windows { return "${std.sys.Env.var("LOCALAPPDATA") ?? "."}\\breezyaim" }
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
+    // Libraries from before the rename to BreezyAim stay where they are.
+    let old = "$data/agenticaimtrainer"
+    let new = "$data/breezyaim"
+    let has_new = (try std.sys.Fs.exists(new)).ok() ?? false
+    let has_old = (try std.sys.Fs.exists(old)).ok() ?? false
+    if has_old && !has_new { old } else { new }
+}
+
+/// Turn command-line words into the JSON arguments that MCP sends.
+fn read_cli(t: Tool, words: [str]) -> std.json.Value fails { Problem } {
+    let fields = t.fields()
+    let out = "{"
+    let given: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let name = ""
+        let value = words[i].clone()
+        let inline_value = true
+        i += 1
+        if value.starts_with("--") {
+            let pair = std.text.split_once(value, "=") ?? std.text.Pair { before: value.clone(), after: "" }
+            inline_value = value.contains("=")
+            name = pair.before.replace("-", "_")[2..].clone()
+            value = pair.after
+        } else {
+            // Words fill the required arguments in order.
+            for f in fields { if name.is_empty() && f.required && !given.contains(f.name) { name = f.name.clone() } }
+            if name.is_empty() { fail Problem { message: "Unexpected '$value'. See aim ${t.cli} --help" } }
+        }
+        let at = fields.find_index({ f => f.name == name }) ?? { fail Problem { message: "Unknown option --$name. See aim ${t.cli} --help" } }
+        if given.contains(name) { fail Problem { message: "$name was given twice" } }
+        let kind = fields[at].kind.clone()
+        if kind == "boolean" {
+            if !inline_value { value = "true" }
+        } else if !inline_value {
+            if i >= words.len() { fail Problem { message: "--$name needs a value" } }
+            value = words[i].clone()
+            i += 1
+        }
+        if "speed size acceleration distance".split(" ").contains(name) { if value.ends_with("%") { value = value[..value.len() - 1].clone() } }
+        if kind == "string" { value = std.json.encode(value) }
+        else if kind == "number" {
+            value = std.json.encode(std.num.parse_f64(value) ?? { fail Problem { message: "Expected a number for $name" } })
+        }
+        let parsed = std.json.Value.parse(value) ?? { fail Problem { message: "Invalid value for $name" } }
+        if !given.is_empty() { out.push(",") }
+        out.push("${std.json.encode(name)}:${parsed.encode()}")
+        given.push(name)
+    }
+    out.push("}")
+    let args = std.json.Value.parse(out) ?? { fail Problem { message: "Invalid arguments" } }
+    check_args(t, args)?
+    args
+}
+
+fn usage(t: Tool) -> str {
+    let words = ""
+    let lines = ""
+    for f in t.fields() {
+        let options = arg_options(f.name)
+        let note = if options.is_empty() { detail(f.name) } else { "${options.replace(" ", ", ")}${if colour_arg(f.name) { " or #rrggbb" } else { "" }}" }
+        let label = if f.required { f.name.clone() } else { "--${f.name.replace("_", "-")}" }
+        if f.required { words.push(" ${std.text.upper(f.name)}") }
+        std.text.push_pad_end(mut lines, "  $label", 22, std.text.Char(32))
+        lines.push("$note\n")
+    }
+    let once = if t.cli == "play" { "  --once              Exit after one run\n" } else if t.cli == "bench" { "  --json              Print the full result\n" } else { "" }
+    "aim ${t.cli}$words [options]\n\n${t.about}\n\n$lines$once"
+}
+
+fn help() -> str {
+    let out = "aim [command] [options]\n\nWith no command, aim opens the scenario browser.\n\n"
+    for t in TOOLS {
+        std.text.push_pad_end(mut out, "  ${t.cli}", 20, std.text.Char(32))
+        out.push("${t.about}\n")
+    }
+    out.push("  mcp               Serve these commands as MCP tools over stdio.\n\nUse aim COMMAND --help for its options.\n")
+    out
+}
+
+/// One attempt, saved, and submitted if the player is logged in. The answer for the command that asked for it.
+fn play_once(home: str, mut look: Look, mut rules: Rules) -> str
+        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cancelled = "{\"cancelled\":true}"
+    let g = Game.open(look)?
+    let played = attempt(mut g, rules, MODE_PLAY)?
+    save_changes(home, mut look, g.look)?
+    Game.close(move g)?
+    let .Some(played) = played else { return cancelled }
+    if played.run.score.elapsed == 0 { return cancelled }
+    rules.sensitivity = played.sensitivity
+    rules.fov = played.fov
+    let runs = Runs.open(home)?
+    let row = runs.save_played(rules, played.look, played.run.score, played.events, "player", .Some(played.played))?
+    let text = std.json.encode(row)
+    let .Some(said) = submit_finished(home, row) else { return text }
+    "${text[..text.len() - 1]},\"leaderboard\":${std.json.encode(said)}}"
+}
+
+/// Commands that open the window, play sound or use the leaderboard server.
+fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
+        needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if call_online(home, name, args)? is .Some(done) { return done }
+    let cancelled = "{\"cancelled\":true}"
+    match name {
+        "browse" | "play" => {
+            let look = look_args(home, args)?
+            if once {
+                let base = lookup(home, need_arg(args, "scenario")?)?
+                let rules = make_rules(base, setup_args(args, base.defaults()), whole_arg(args, "seed") ?? random_seed()?, look)?
+                return play_once(home, mut look, mut rules)?
+            }
+            let wanted = text_arg(args, "scenario")
+            let defaults = if wanted is .Some(n) { lookup(home, n)?.defaults() } else { Setup {} }
+            let launch = Launch { name: wanted.clone(), setup: setup_args(args, defaults), seed: whole_arg(args, "seed"), look: look.clone() }
+            // Refuse a bad launch before opening a window.
+            if launch.name is .Some(wanted) { make_rules(lookup(home, wanted)?, launch.setup, 0, look)? }
+            let g = Game.open(look)?
+            let last = play_session(mut g, home, launch)?
+            let updated = g.updated
+            Game.close(move g)?
+            if updated { start_again()? }
+            if last is .Some(row) { std.json.encode(row) } else { cancelled }
+        }
+        "watch" => {
+            let s = load_any(home, need_arg(args, "run")?)?
+            s.replay(0, 0)?
+            if watch(home, s)? { std.json.encode(s.verified()) } else { cancelled }
+        }
+        "preview-sound" => {
+            let look = read_settings(home)?
+            let sound = need_arg(args, "sound")?
+            for key in ["sound", "single_sound"] { look.set(key, std.json.Value.Str(sound.clone()))? }
+            if args.get_view("volume") is .Some(v) { look.set("volume", v)? }
+            let tracking = flag(args, "tracking")
+            let s = Sound {}
+            if !s.preview(look, if tracking { .Tracking } else { .Single }) { fail Problem { message: "Audio unavailable or muted" } }
+            std.sys.Clock.sleep(std.time.millis(if tracking { 1500 } else { 280 }))
+            s.close()
+            "{\"sound\":${std.json.encode(sound)},\"tracking\":$tracking}"
+        }
+        "bench" => {
+            let result = bench(home, args, { _ => false })?
+            write_report(home)?
+            result
+        }
+        "guide" => {
+            let guide = lookup(home, need_arg(args, "scenario")?)?.guide()?
+            let g = Game.open(read_settings(home)?)?
+            g.show_guide(guide)?
+            Game.close(move g)?
+            std.json.encode(guide)
+        }
+        "preview" => {
+            let look = look_args(home, args)?
+            let rules = preview_rules(home, args)?
+            let g = Game.open(look)?
+            g.show_preview(rules)?
+            Game.close(move g)?
+            std.json.encode(measure_moves(rules, look).preview)
+        }
+        "report" => {
+            let page = write_report(home)?
+            open_page(page)?
+            "{\"report\":${std.json.encode(page)}}"
+        }
+        _ => { fail Problem { message: "Unknown command $name. See aim help" } }
+    }
+}
+
+/// Window commands run in a process of their own, so closing one never ends the server.
+fn call_child(t: Tool, args: std.json.Value) -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? "aim")
+    std.sys.arg(mut cmd, t.cli)
+    if t.cli == "play" { std.sys.arg(mut cmd, "--once") }
+    if t.cli == "bench" { std.sys.arg(mut cmd, "--json") }
+    let .Object { keys, values } = args else { fail Problem { message: "Expected an object of arguments" } }
+    for i in 0..keys.len() {
+        let text = values[i].as_str() ?? values[i].encode()
+        std.sys.arg(mut cmd, "--${keys[i].replace("_", "-")}=$text")
+    }
+    let out = std.sys.run_bytes(cmd, 0)?
+    if !(out.status is .Code(0)) {
+        let said = std.text.from_utf8_lossy(out.stderr).trim()
+        fail Problem { message: if said.is_empty() { "The window closed early" } else { said.replace("aim: ", "") } }
+    }
+    std.text.from_utf8_lossy(out.stdout).trim()
+}
+
+fn answer(home: str, line: str) -> Option<str>
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let refused = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}"
+    let msg = std.json.Value.parse(line) ?? { return .Some(refused) }
+    let .Some(method) = text_arg(msg, "method") else { return .Some(refused) }
+    let .Some(id) = msg.get_view("id") else { return .None }
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},"
+    let params = (try msg.get("params")).ok() ?? std.json.Value.Null
+    let result = match method {
+        "initialize" => {
+            let versions = "2025-11-25 2025-06-18 2025-03-26 2024-11-05"
+            let asked = text_arg(params, "protocolVersion") ?? ""
+            let version = if option_index(versions, asked).is_some() { asked } else { option_at(versions, 0) }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"BreezyAim\",\"version\":\"$RELEASE\"}}"
+        }
+        "ping" => "{}"
+        "tools/list" => {
+            let list = ""
+            for t in TOOLS {
+                if !list.is_empty() { list.push(",") }
+                list.push(t.schema())
+            }
+            "{\"tools\":[$list]}"
+        }
+        "tools/call" => {
+            let failed = false
+            let args = (try params.get("arguments")).ok() ?? (std.json.Value.parse("{}") ?? std.json.Value.Null)
+            let name = text_arg(params, "name") ?? ""
+            let text = try {
+                let at = std.slice.find_index(TOOLS) { t => t.mcp == name } ?? { fail Problem { message: "Unknown tool $name" } }
+                check_args(TOOLS[at], args)?
+                if call(home, TOOLS[at].cli, args)? is .Some(done) { done } else { call_child(TOOLS[at], args)? }
+            } catch {
+                Problem { message } => { failed = true; message.clone() }
+                std.sys.IoError { kind, path } => { failed = true; "${kind.message()}: $path" }
+            }
+            "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}"
+        }
+        _ => { return .Some("$head\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}") }
+    }
+    .Some("$head\"result\":$result}")
+}
+
+fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let waiting = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut waiting)? > 0 {
+        loop {
+            let end = std.bytes.find_byte(waiting, 0, waiting.len(), '\n')
+            if end == waiting.len() { break }
+            let line = std.text.from_utf8_lossy(waiting.view_of()[0..end])
+            waiting = std.bytes.Bytes.from_vec(waiting.view_of()[end + 1..].to_vec())
+            if line.trim().is_empty() { continue }
+            if answer(home, line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
+        }
+    }
+}
+
+fn run_cli(home: str, given: Vec<str>) -> str
+        needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    // The system opens an installed game with `open`, and a link or a shared replay if there is one.
+    let words: Vec<str> = if given.is_empty() || given.len() == 1 && given[0] == "open" { ["browse"] } else { given.clone() }
+    let name = words[0].clone()
+    if "help --help -h".split(" ").contains(name) { return help() }
+    // An update is tried with this before it takes over.
+    if name == "version" { return "$RELEASE\n" }
+    if name == "open" {
+        if words.len() != 2 { fail Problem { message: "Use aim open LINK, or a $SHARED file" } }
+        open_link(home, words[1])?
+        return ""
+    }
+    if name == "mcp" {
+        serve(home)?
+        return ""
+    }
+    if name == "bench-window" {
+        bench_window(home, words.view_of()[1..])?
+        return ""
+    }
+    let at = std.slice.find_index(TOOLS) { t => t.cli == name } ?? { fail Problem { message: "Unknown command $name. See aim help" } }
+    let t = TOOLS[at]
+    let rest: Vec<str> = []
+    let once = false
+    let json = false
+    for i in 1..words.len() {
+        if words[i] == "--help" || words[i] == "-h" { return usage(t) }
+        if name == "play" && words[i] == "--once" { once = true }
+        else if name == "bench" && words[i] == "--json" { json = true }
+        else { rest.push(words[i].clone()) }
+    }
+    let args = read_cli(t, rest)?
+    if name == "bench" && !json {
+        bench(home, args, { step => if !step.is_empty() && step != "window" { std.sys.Stdio.eprintln(step) }; false })?
+        let page = write_report(home)?
+        open_page(page)?
+        return summary_text(home, page)?
+    }
+    let text = if call(home, name, args)? is .Some(done) { done } else { call_window(home, name, args, once)? }
+    "${std.json.format_pretty(text) ?? text}\n"
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
+        let given = std.os.args()
+        let alone = (given.is_empty() || given[0] == "open") && screen.opened_alone()
+        let problem = try {
+            let text = run_cli(home_folder(), given)?
+            if !alone { std.sys.Stdio.write_out(text)? }
+            return 0
+        } catch {
+            Problem { message } => message.clone()
+            std.sys.IoError { kind, path } => "${kind.message()}: $path"
+        }
+        if alone { screen.complain(problem) } else { std.sys.Stdio.eprintln("aim: $problem") }
+        1
+    } }
+}

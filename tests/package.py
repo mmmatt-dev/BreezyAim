@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Install what `tools/package.py` packed, as a player would. Then start it, replay runs exactly, and open links to replays and replays that someone shared.
+
+On a Mac and on Windows a real link or file opens the game, which changes the computer it runs on, so that part only runs on GitHub's machines.
+"""
+import contextlib, hashlib, http.server, json, os, pathlib, shlex, shutil, subprocess, sys, tempfile, threading, time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PACKED = ROOT / 'build/package'
+RUNS = ROOT / 'tests/runs'
+ON_GITHUB = bool(os.environ.get('GITHUB_ACTIONS'))
+GOOD, MISSING = 'a' * 32, 'b' * 32
+
+
+def check(name, right, seen=''):
+    print('ok  ' if right else 'FAIL', name, '' if right else seen, flush=True)
+    if not right: sys.exit(1)
+
+
+def packed(pattern):
+    found = sorted(PACKED.glob(pattern))
+    if len(found) != 1: sys.exit(f'Expected one {pattern} in {PACKED}. Run tools/package.py')
+    return found[0]
+
+
+@contextlib.contextmanager
+def website():
+    """A server with one replay on its leaderboard. Yields its address and what it was asked for."""
+    asked, scene = [], next((RUNS / 'scenarios').glob('*.json'))
+    # The run that was played on that scenario.
+    run = next(p for p in RUNS.glob('*.aat') if bytes.fromhex(scene.stem) in p.read_bytes()[:200] or scene.stem.encode() in p.read_bytes()[:200])
+    pages = {f'/api/runs/{GOOD}': run.read_bytes(), f'/api/boards/{scene.stem}/scene': scene.read_bytes()}
+    if sys.platform == 'linux':
+        game = packed('*.tar.gz')
+        payload = json.dumps({'system': 'linux-x64', 'version': '0.0.0', 'file': game.name, 'size': game.stat().st_size, 'sha256': hashlib.sha256(game.read_bytes()).hexdigest()})
+        pages |= {'/releases/linux.json': json.dumps({'payload': payload, 'signature': '00'}).encode(), f'/releases/{game.name}': game.read_bytes()}
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            found = pages.get(self.path)
+            body = found or b'{"error":"There is no such run"}'
+            self.send_response(200 if found else 404)
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_): pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try: yield f'http://127.0.0.1:{server.server_port}', asked, pages
+    finally: server.shutdown()
+
+
+def until(name, right, seconds=40):
+    end = time.time() + seconds
+    while not (done := right()) and time.time() < end: time.sleep(.2)
+    check(name, done)
+
+
+def plain(home, **extra):
+    return {k: v for k, v in os.environ.items() if not k.startswith('AIM_')} | {'AIM_HOME': str(home), 'AIM_SOUND': 'null'} | extra
+
+
+def play(game, *words, home, right=True, **extra):
+    # From another folder, as when it is opened from its icon.
+    done = subprocess.run([*game, *words], cwd=pathlib.Path(sys.executable).anchor, env=plain(home, AIM_HEADLESS='1', **extra), capture_output=True, text=True, encoding='utf-8', timeout=120)
+    check(' '.join(map(str, words)), (done.returncode == 0) is right, done.stderr)
+    return done.stdout if right else done.stderr
+
+
+def try_game(game, folder, site, asked):
+    print('    version', play(game, 'version', home=folder / 'home').strip())
+    shutil.copytree(RUNS, folder / 'home/runs')
+    for run in sorted((folder / 'home/runs').glob('*.aat')):
+        check('replays exactly', json.loads(play(game, 'summary', run.stem, home=folder / 'home'))['verified'] is True)
+    check('has scenarios', 'Snapglide' in play(game, 'list', home=folder / 'new home'))
+    bench = json.loads(play(game, 'bench', '--suite=play', '--seconds=0.5', '--repeat=1', '--json', home=folder / 'new home'))
+    check('has frames', bench['result']['play']['fps'] > 0)
+    # A shared run opens without its scenario, and leaves nothing behind.
+    shared = folder / 'from a friend' / 'Größe 1.breezy'
+    shared.parent.mkdir()
+    play(game, 'share', 'latest', f'--path={shared}', home=folder / 'home')
+    friend = folder / 'home of a friend'
+    check('a shared run replays exactly', json.loads(play(game, 'summary', shared, home=friend))['verified'] is True)
+    play(game, 'open', shared, home=friend)
+    if sys.platform != 'win32': play(game, 'open', shared.as_uri(), home=friend)
+    check('it is not one of the runs here', json.loads(play(game, 'runs', home=friend)) == [])
+    broken = folder / 'broken.breezy'
+    broken.write_bytes(shared.read_bytes()[:-1])
+    check('a damaged one is explained', 'Damaged replay' in play(game, 'open', broken, home=friend, right=False))
+    # Links, and what a hostile page could send.
+    play(game, 'open', f'breezyaim://replay/{GOOD}', home=folder / 'new home', AIM_SERVER=site)
+    check('the link fetched the run and its scenario', len(asked) == 2 and asked[0] == f'/api/runs/{GOOD}', asked)
+    said = play(game, 'open', f'breezyaim://replay/{MISSING}', home=folder / 'new home', right=False, AIM_SERVER=site)
+    check('a missing run is explained', 'There is no such run' in said, said)
+    asked.clear()
+    for bad in (['breezyaim://replay/../../me'], ['breezyaim://replay/', '--help'], ['--help']): play(game, 'open', *bad, home=folder / 'new home', right=False, AIM_SERVER=site)
+    check('bad links ask for nothing', not asked, asked)
+
+
+def linux(folder):
+    # What a person has by then: a home with a space, and nothing in it.
+    home = folder / 'home of a player'
+    home.mkdir()
+    env = {**plain(folder / 'home'), 'HOME': str(home)}
+    env.pop('XDG_DATA_HOME', None)
+    game, entry = home / '.local/bin/breezyaim', home / '.local/share/applications/breezyaim.desktop'
+    script = ROOT / 'server/public/install.sh'
+    with website() as (site, asked, pages):
+        def install(*words, right=True, **how):
+            done = subprocess.run(['sh', *words], env={**env, 'BREEZYAIM_SITE': site}, capture_output=True, text=True, **how)
+            check(' '.join(words) or 'install.sh through a pipe', (done.returncode == 0) is right, done.stdout + done.stderr)
+            return done.stdout + done.stderr
+
+        # As `curl | sh` runs it, in a folder that has something else by the same name.
+        (folder / 'BreezyAim').write_text('not the game')
+        install(input=script.read_text(), cwd=folder)
+        check('installed from the website', game.exists() and len(asked) == 2, asked)
+        name = next(p for p in pages if p.endswith('.tar.gz'))
+        kept = pages[name]
+        pages[name] = kept[:-1] + b'!'
+        before = game.read_bytes()
+        check('a damaged download is refused', 'damaged' in install(input=script.read_text(), right=False) and game.read_bytes() == before)
+        unpacked = folder / 'unpacked'
+        unpacked.mkdir()
+        subprocess.run(['tar', '-xf', packed('*.tar.gz'), '-C', unpacked], check=True)
+        asked.clear()
+        install('install.sh', cwd=unpacked)
+        check('installed from the download', not asked, asked)
+        notices = home / '.local/share/doc/breezyaim'
+        check('comes with the licences', sorted(p.name for p in notices.iterdir()) == ['LICENSE', 'THIRD-PARTY-NOTICES.md'])
+        if shutil.which('desktop-file-validate'): subprocess.run(['desktop-file-validate', entry], check=True)
+        # The command that the desktop runs.
+        line = next(l for l in entry.read_text().splitlines() if l.startswith('Exec='))
+        command = shlex.split(line.removeprefix('Exec='))
+        check('the desktop passes the link', command[-2:] == ['open', '%u'], command)
+        try_game(command[:-2], folder, site, asked)
+        if shutil.which('xdg-mime') and shutil.which('update-mime-database'):
+            def ask(*words, **how): return subprocess.run(['xdg-mime', 'query', *words], env={**env, 'XDG_CURRENT_DESKTOP': 'X-Generic', **how}, capture_output=True, text=True).stdout.strip()
+            check('the desktop opens shared replays with the game', ask('default', 'application/x-breezyaim-replay') == 'breezyaim.desktop')
+            # Only GLib and the likes of it read the new type. `file` guesses from what is inside.
+            if shutil.which('gio'):
+                kind = subprocess.run(['gio', 'info', '-a', 'standard::content-type', folder / 'from a friend/Größe 1.breezy'], env=env, capture_output=True, text=True).stdout
+                check('and knows them by their name', 'application/x-breezyaim-replay' in kind, kind)
+        install('install.sh', '--uninstall', cwd=unpacked)
+        check('uninstalled', not game.exists() and not entry.exists() and not list(home.rglob('breezyaim.*')) and not notices.exists())
+
+
+def mac(folder):
+    # macOS only sends links to apps in the usual places. Never replace the game on someone's own Mac.
+    disk, app = folder / 'disk', (pathlib.Path('/') if ON_GITHUB else folder) / 'Applications/BreezyAim.app'
+    subprocess.run(['hdiutil', 'attach', '-quiet', '-nobrowse', '-readonly', '-mountpoint', disk, packed('*.dmg')], check=True)
+    try:
+        check('the disk has Applications to drag to', os.readlink(disk / 'Applications') == '/Applications')
+        subprocess.run(['ditto', disk / 'BreezyAim.app', app], check=True)
+    finally: subprocess.run(['hdiutil', 'detach', '-quiet', '-force', disk], check=True)
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+    with website() as (site, asked, _):
+        try_game([app / 'Contents/MacOS/BreezyAim'], folder, site, asked)
+        if not ON_GITHUB: return
+        asked.clear()
+        # The first opens the game. The second goes to the same one.
+        first = ['open', '--env', f'AIM_SERVER={site}', '--env', f'AIM_HOME={folder / "new home"}', '--env', 'AIM_SOUND=null', f'breezyaim://replay/{MISSING}']
+        until('macOS knows the link', lambda: subprocess.run(first).returncode == 0)
+        until('a link opens the game', lambda: f'/api/runs/{MISSING}' in asked)
+        time.sleep(2)
+        subprocess.run(['open', f'breezyaim://replay/{GOOD}'], check=True)
+        until('a link reaches the open game', lambda: any('/scene' in a for a in asked))
+        time.sleep(3)
+        def close():
+            check('the game stays open', subprocess.run(['pkill', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim']).returncode == 0)
+            until('it closes', lambda: subprocess.run(['pgrep', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim'], capture_output=True).returncode == 1)
+        close()
+        # A double-click on a shared replay.
+        shared = folder / 'from a friend/Größe 1.breezy'
+        ask = 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(a[0])).path.js }'
+        opener = subprocess.run(['osascript', '-l', 'JavaScript', '-e', ask, shared], capture_output=True, text=True)
+        check('macOS opens shared replays with the game', opener.stdout.strip() == str(app), opener.stdout + opener.stderr)
+
+        def reaches(name, *words):
+            # macOS notes when a file is read if it changed since the last time, which shows that the game got it.
+            os.utime(shared, (1e9, 1.1e9))
+            time.sleep(2)
+            check('nobody else reads it', shared.stat().st_atime == 1e9)
+            subprocess.run([*words, shared], check=True)
+            until(name, lambda: shared.stat().st_atime > 1.1e9)
+            time.sleep(3)
+            close()
+        # A game that shows a replay keeps the next one for later, so this one starts in the scenario browser.
+        asked.clear()
+        subprocess.run(first, check=True)
+        until('the game is open again', lambda: f'/api/runs/{MISSING}' in asked)
+        time.sleep(2)
+        reaches('a shared replay reaches the open game', 'open')
+        reaches('a shared replay opens a closed game', *first[:-1])
+
+
+def windows(folder):
+    if not ON_GITHUB: sys.exit('This would install the game here, so it only runs on GitHub')
+    import winreg
+    subprocess.run([packed('BreezyAim-Setup-*.exe'), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], check=True, timeout=120)
+    place = pathlib.Path(os.environ['LOCALAPPDATA']) / 'Programs/BreezyAim'
+    shortcut = pathlib.Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs/BreezyAim.lnk'
+    check('installed for this user', (place / 'BreezyAim.exe').exists() and shortcut.exists())
+    with website() as (site, asked, _):
+        try_game([str(place / 'BreezyAim.exe')], folder, site, asked)
+        asked.clear()
+        os.environ.update(plain(folder / 'new home', AIM_HEADLESS='1', AIM_SERVER=site))
+        os.startfile(f'breezyaim://replay/{GOOD}')
+        until('a link opens the game', lambda: any('/scene' in a for a in asked))
+        time.sleep(2)
+        # As a double-click does it, but waiting for the game, which only ends well if it could play the file.
+        ask = f"(Start-Process -FilePath '{folder / 'from a friend/Größe 1.breezy'}' -Wait -PassThru).ExitCode"
+        done = subprocess.run(['powershell', '-NoProfile', '-Command', ask], capture_output=True, text=True, timeout=120)
+        check('Windows opens shared replays with the game', done.stdout.strip() == '0', done.stdout + done.stderr)
+    subprocess.run([next(place.glob('unins*.exe')), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], check=True, timeout=120)
+    # It carries on from a copy of itself.
+    until('uninstalled', lambda: not (place / 'BreezyAim.exe').exists() and not shortcut.exists())
+    for key in 'breezyaim', '.breezy', 'BreezyAim.Replay':
+        try: winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'Software\Classes\{key}').Close(); left = True
+        except FileNotFoundError: left = False
+        check(f'{key} is no longer registered', not left)
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='BreezyAim für Spieler ', ignore_cleanup_errors=True) as at: {'linux': linux, 'darwin': mac, 'win32': windows}[sys.platform](pathlib.Path(at).resolve())

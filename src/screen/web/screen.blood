@@ -1,0 +1,33 @@
+/// Drawing on the page's canvas. The WebGL calls are in `web/window.js`.
+namespace screen.web
+
+@derive(Copy) pub struct Screen {
+    pub held: bool = false
+    /// How long play has waited in all for its turn to draw.
+    pub waited: u64 = 0
+}
+
+pub fn Screen.open(sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { Page } {
+    Page.picture(0, sheet_w, sheet_h, sheet)
+    Screen {}
+}
+
+/// A menu can be drawn at any time. A frame of play waits for its turn.
+pub fn Screen.begin(mut s: Screen, playing: bool) -> bool needs { Page } {
+    if s.held { return true }
+    if !playing { s.held = true; return true }
+    let from = Page.now()
+    s.held = Page.frame() != 0
+    s.waited += std.f64.max(0.0, Page.now() - from).to_u64()
+    s.held
+}
+
+pub fn Screen.present(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>) needs { Page } {
+    s.held = false
+    if eye is .Some(e) {
+        let a = e.across
+        let b = e.down
+        let c = e.deep
+        Page.draw(verts, back, [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], e.origin[0], e.origin[1], e.origin[2]], e.shown)
+    } else { Page.draw(verts, back, [], 0) }
+}

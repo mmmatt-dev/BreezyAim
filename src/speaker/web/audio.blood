@@ -1,0 +1,11 @@
+/// Sound through Web Audio, in `web/sound.js`.
+namespace speaker.web
+
+pub extern service Audio {
+    /// 0 when the browser has no sound.
+    fn open() -> i32 = "aim_web_sound_open"
+    fn play(samples: [f32]) = "aim_web_sound_play"
+    fn stop() = "aim_web_sound_stop"
+    fn wake() = "aim_web_sound_wake"
+    fn rest() = "aim_web_sound_rest"
+}
