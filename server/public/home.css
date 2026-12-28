@@ -26,7 +26,7 @@ img { display: block; max-width: 100%; height: auto; }
 #seek::-webkit-slider-thumb { appearance: none; width: 8px; height: 36px; border: 2px solid #17141f; border-radius: 4px; background: #fff; }
 #seek::-moz-range-thumb { width: 6px; height: 32px; border: 2px solid #17141f; border-radius: 4px; background: #fff; }
 .key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: #c9bbd3; }
-.key span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: #3df27a; }
+.key span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: #5caaff; }
 .key .off::before { background: #ff5c9a; }
 
 nav.points { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; max-width: none; padding: 14px max(20px, calc((100% - 1264px) / 2)); background: #392a42; border-bottom: 3px solid #17141f; }
