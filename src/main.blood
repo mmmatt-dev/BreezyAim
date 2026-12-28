@@ -296,7 +296,8 @@ fn run_cli(home: str, given: Vec<str>) -> str
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
         let given = std.os.args()
-        let alone = (given.is_empty() || given[0] == "open") && screen.opened_alone()
+        // Without a window nobody is there to close a box either, and the game would wait for them for ever.
+        let alone = (given.is_empty() || given[0] == "open") && screen.opened_alone() && std.sys.Env.var("AIM_HEADLESS").is_none()
         let problem = try {
             let text = run_cli(home_folder(), given)?
             if !alone { std.sys.Stdio.write_out(text)? }
