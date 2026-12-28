@@ -3,7 +3,8 @@ name: Nightly
 # Sends players the newest `main` every night, if the game has changed since the version they have. Then deploys the website.
 on:
   schedule:
-    - cron: '0 22 * * *' # 6 in the morning in Perth
+    # 14:17 in Perth, which is night in America and early morning in Europe, so more of GitHub's Macs are free. It is busiest on the hour.
+    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
