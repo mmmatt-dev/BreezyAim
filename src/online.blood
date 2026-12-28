@@ -83,7 +83,7 @@ fn Online.login(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.R
     open_page(login.page)?
     for _ in 0..LOGIN_WAIT_MS / LOGIN_ASK_MS {
         std.sys.Clock.sleep(std.time.millis(LOGIN_ASK_MS.to_i64()))
-        if o.collect(login)? is .Some(player) { return "{\"logged_in\":true,\"player\":${std.json.encode(player)}}" }
+        if o.collect(login.secret, "")? is .Some(player) { return "{\"logged_in\":true,\"player\":${std.json.encode(player)}}" }
     }
     fail Problem { message: "Nobody logged in within 10 minutes. Try again" }
 }
@@ -96,9 +96,9 @@ fn Online.begin_login(o: Online) -> Login needs { std.sys.Random } fails { Probl
     Login { secret: secret, code: "${std.text.upper(code[0..4])}-${std.text.upper(code[4..8])}", page: "${o.server}/login?code=$code" }
 }
 
-fn Online.collect(o: Online, login: Login) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
-    let secret = login.secret.clone()
-    let said = o.ask("POST", "/login/token", .Some("{\"secret\":\"$secret\"}"))?
+fn Online.collect(o: Online, secret: str, ticket: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let extra = if ticket.is_empty() { "" } else { ",\"ticket\":\"$ticket\"" }
+    let said = o.ask("POST", "/login/token", .Some("{\"secret\":\"$secret\"$extra}"))?
     let .Some(token) = text_arg(said, "token") else { return .None }
     // It becomes a header, so take nothing but a token.
     if token.len() != 64 || !all_hex(token) { fail Problem { message: "The leaderboard server gave an unreadable answer" } }

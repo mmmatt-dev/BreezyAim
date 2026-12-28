@@ -2,8 +2,8 @@
  * Logging in from a game that has no safe place for a password or a client secret:
  *
  * 1. The game makes up a secret and opens /login with its hash, `code`.
- * 2. The player logs in with Discord, then confirms that the code on the page is the one their game shows.
- * 3. The game, which has been asking, sends the secret and gets a token.
+ * 2. After Discord, the browser delivers a ticket to the desktop listener. CLI users confirm a matching code.
+ * 3. The game redeems the secret and ticket together. The CLI polls with the secret alone.
  *
  * Discord's own token never leaves this file, and is dropped once we know who the player is.
  */
@@ -35,7 +35,12 @@ const callback = (url: URL) => `${url.origin}/login/discord`
 /** Browsers only take a __Host- cookie over HTTPS. */
 const cookieName = (url: URL) => url.protocol === 'https:' ? '__Host-login' : 'login'
 
+const validPort = (port: string) => /^[1-9][0-9]{3,4}$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535
+
 function start(url: URL, env: Env) {
+    const desktop = url.pathname === '/login/desktop'
+    const port = url.searchParams.get('port') ?? ''
+    if (desktop && !validPort(port)) return again('Invalid game port.')
     const code = url.searchParams.get('code')
     if (!isHash(code)) return again('This link is incomplete.')
     if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET) return again('Discord login is not set up on this server.', 503)
@@ -45,7 +50,7 @@ function start(url: URL, env: Env) {
     const secure = url.protocol === 'https:' ? '; Secure' : ''
     return new Response(null, { status: 302, headers: {
         location: to.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'set-cookie': `${cookieName(url)}=${state}.${code}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`,
+        'set-cookie': `${cookieName(url)}=${state}.${code}${desktop ? `.${port}` : ''}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`,
     } })
 }
 
@@ -81,8 +86,9 @@ async function playerFor(db: D1Database, provider: string, account: string, name
 
 async function back(request: Request, url: URL, env: Env) {
     const cookie = request.headers.get('cookie')?.split('; ').find(c => c.startsWith(`${cookieName(url)}=`))
-    const [state, code] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
+    const [state, code, port] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
     if (!isHash(state) || !isHash(code) || url.searchParams.get('state') !== state) return again('This login has expired or was started in another browser.')
+    if (port !== undefined && !validPort(port)) return again('Invalid game port.')
     const grant = url.searchParams.get('code')
     if (!grant) return again('Discord didn’t log you in.')
     const user = await whoIs(grant, url, env)
@@ -90,15 +96,22 @@ async function back(request: Request, url: URL, env: Env) {
     const player = await playerFor(env.DB, 'discord', user.id, user.name)
     const ticket = random()
     const now = Date.now()
+    // Keep desktop tickets out of the CLI confirmation flow.
+    const digest = (port ? 'desktop:' : '') + await hash(ticket)
     await env.DB.batch([
         env.DB.prepare('DELETE FROM logins WHERE expires < ? OR player = ?').bind(now, player),
-        env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, await hash(ticket), player, now + MINUTES),
+        env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, digest, player, now + MINUTES),
     ])
+    const clear = `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}`
+    if (port) return new Response(null, { status: 302, headers: {
+        location: `http://127.0.0.1:${port}/login/${code}/${ticket}`,
+        'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,
+    } })
     return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
 <p>While your game is logged in, it submits every finished run on a leaderboard scenario. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
 <p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
 <form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
-        200, { 'set-cookie': `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}` })
+        200, { 'set-cookie': clear })
 }
 
 async function confirm(request: Request, env: Env) {
@@ -109,10 +122,12 @@ async function confirm(request: Request, env: Env) {
 }
 
 async function collect(request: Request, env: Env) {
-    const { secret } = await readJson(request)
+    const { secret, ticket } = await readJson(request)
     if (!isHash(secret)) throw new Refused(400, 'Expected a secret of 64 hex digits')
+    if (ticket !== undefined && !isHash(ticket)) throw new Refused(400, 'Invalid login ticket')
+    const digest = ticket ? 'desktop:' + await hash(ticket) : ''
     // Taking the row away means that only one asker can ever get a token for it.
-    const player = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND confirmed = 1 AND expires > ? RETURNING player').bind(await hash(secret), Date.now()).first<number>('player')
+    const player = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND (confirmed = 1 OR ticket = ?) AND expires > ? RETURNING player').bind(await hash(secret), digest, Date.now()).first<number>('player')
     if (player === null) return json({ waiting: true })
     const token = random()
     await env.DB.prepare('INSERT INTO tokens (hash, player, created) VALUES (?, ?, ?)').bind(await hash(token), player, Date.now()).run()
@@ -122,6 +137,7 @@ async function collect(request: Request, env: Env) {
 
 export async function login(request: Request, url: URL, env: Env): Promise<Response | null> {
     switch (`${request.method} ${url.pathname}`) {
+        case 'GET /login/desktop':
         case 'GET /login': return start(url, env)
         case 'GET /login/discord': return back(request, url, env)
         case 'POST /login/confirm': return confirm(request, env)

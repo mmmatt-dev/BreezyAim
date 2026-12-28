@@ -96,7 +96,7 @@ fn watch(home: str, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env,
     finished
 }
 
-fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q: BoardQueue) -> After needs { Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q: BoardQueue) -> After needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     let chart = r.chart(fresh)
     loop {
         let action = g.results_with(r, mut chart, q)?
@@ -137,7 +137,7 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
 }
 
 fn Game.scorecard_online(mut g: Game, r: Results, chart: Chart, act: Act)
-        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
     g.shelf.board.prepare(act)
     defer { g.shelf.board.loading = .None }
     if g.shelf.board.loading != .None { g.draw_results(r, chart, .None, .None)? }
@@ -204,7 +204,7 @@ fn random_seed() -> u64 needs { std.sys.Random } fails { Problem } {
 
 /// Keep one window open between runs. Returns the last run saved.
 fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
-        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     if std.os.target() is .Wasm || g.desk.is_empty() { return session_loop(mut g, home, launch, q)? }
@@ -225,7 +225,7 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
 }
 
 fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option<Row>
-        needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
     let runs = Runs.open(home)?
     let look = launch.look.clone()
     // Refuse a bad launch before opening a window.

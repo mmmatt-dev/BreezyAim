@@ -195,3 +195,41 @@ test "results switch between local runs and leaderboard without losing the selec
         }
     } }
 }
+
+test "desktop login ignores stray requests and accepts a matching loopback callback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("desktop-login")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let server = listen_here()?
+        defer std.sys.Net.close_quiet(move server)
+        let port = std.sys.Net.local_port(server)?
+        let o = Online { home: home.clone(), server: "http://127.0.0.1:$port" }
+        let token = sha("token")
+        let p = Pretend { board: "", asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new(["{\"token\":\"$token\",\"player\":\"Matt\"}"]) }
+        defer { Pretend.close(move p) }
+        let socket = listen_here()?
+        defer std.sys.Net.close_quiet(move socket)
+        std.sys.Net.set_nonblocking(socket, true)?
+        let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: std.sys.Net.local_port(socket)? }
+        let stop = std.sync.Atomic.new(false)
+        let secret = sha("secret")
+        let ticket = sha("ticket")
+        stop_serving(std.sys.Net.local_port(socket)?)
+        let browser = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move browser)
+        std.sys.Net.send(browser, std.bytes.of_str("GET /login/${sha(secret)}/$ticket HTTP/1.1\r\nHost: localhost\r\n\r\n"))?
+        scope {
+            let worker = fork { p.serve(server) }
+            defer { stop_serving(port); std.tasks.Task.join_ok(move worker) }
+            let answer = o.await_login(socket, secret, stop)?
+            assert answer is .Message { text } && text == "Logged in as Matt"
+        }
+        assert std.sys.Fs.read_text(o.token_path())? == "Authorization: Bearer $token\n"
+        let response = std.bytes.Bytes.new()
+        assert std.sys.Net.recv(browser, mut response)? > 0
+        assert std.text.from_utf8_lossy(response).starts_with("HTTP/1.1 200")
+        stop.store(true, .Release)
+        let cancelled = o.await_login(socket, secret, stop)?
+        assert cancelled is .Message { text } && text == "Login cancelled"
+    }
+}

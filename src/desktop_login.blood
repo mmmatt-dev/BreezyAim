@@ -1,0 +1,56 @@
+namespace aim
+
+/// Only the browser on this machine gets the ticket. Only this game knows the secret.
+fn Online.desktop_login(o: Online, stop: std.sync.Atomic<bool>) -> Answer
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let socket = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions { reuse_addr: false })?
+    defer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    let port = std.sys.Net.local_port(socket)?
+    let secret = hex(random_bytes(32)?)
+    let code = sha(secret)
+    open_page("${o.server}/login/desktop?code=$code&port=$port")?
+    o.await_login(socket, secret, stop)?
+}
+
+fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, stop: std.sync.Atomic<bool>) -> Answer
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let code = sha(secret)
+    let deadline = std.sys.Clock.now() + LOGIN_WAIT_MS * MS
+    while std.sys.Clock.now() < deadline {
+        if stop.load(.Acquire) { return .Message { text: "Login cancelled" } }
+        let browser = std.sys.Net.accept_nonblocking(socket) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(80)); continue }
+            _ => ?
+        }
+        defer std.sys.Net.close_quiet(move browser)
+        let .Some(ticket) = callback_ticket(browser, code, stop) else { continue }
+        if stop.load(.Acquire) { return .Message { text: "Login cancelled" } }
+        let name = o.collect(secret, ticket)? ?? { fail Problem { message: "Login expired. Try again." } }
+        let body = "You're logged in. Return to BreezyAim. You can close this tab."
+        let _ = (try std.sys.Net.send(browser, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))).ok()
+        return .Message { text: "Logged in as $name" }
+    }
+    fail Problem { message: "Login timed out. Try again." }
+}
+
+/// Ignore unrelated requests and idle browser preconnections.
+fn callback_ticket(browser: std.os.Fd, code: str, stop: std.sync.Atomic<bool>) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 2000 * MS
+    while bytes.len() < 16384 && std.sys.Clock.now() < until && !stop.load(.Acquire) {
+        let count = std.sys.Net.recv_upto(browser, mut bytes, 16384 - bytes.len()) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(20)); continue }
+            std.sys.IoError { .. } => { return .None }
+        }
+        if count == 0 { break }
+        let request = std.text.from_utf8_lossy(bytes)
+        if !request.contains("\r\n\r\n") { continue }
+        let prefix = "GET /login/$code/"
+        if !request.starts_with(prefix) { break }
+        let line = std.text.split_once(request[prefix.len()..], " ") ?? { break }
+        if line.before.len() == 64 && all_hex(line.before) { return .Some(line.before.clone()) }
+        break
+    }
+    .None
+}
