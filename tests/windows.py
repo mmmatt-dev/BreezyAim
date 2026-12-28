@@ -6,11 +6,12 @@
 
 It makes a signing key of its own, so it can't show whether the real one still matches the game. `tools/release.py sign` checks that.
 """
-import argparse, concurrent.futures, contextlib, hashlib, io, json, os, pathlib, shutil, subprocess, sys, threading
+import argparse, contextlib, json, os, pathlib, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
-import release, windows
+import offers, windows
+from offers import check
 
 HERE = windows.OUT / 'test'
 env = {k: v for k, v in os.environ.items() if not k.startswith('AIM_')}
@@ -28,20 +29,6 @@ def play(exe, *words, **extra):
     return done.returncode, done.stdout, ' '.join(line for line in done.stderr.splitlines() if line.startswith('aim:'))
 
 
-def edited(exe, to, changes):
-    """A copy of the program with other text in it, which is much quicker than building it again."""
-    raw = exe.read_bytes()
-    for old, new in changes.items():
-        if len(old) != len(new) or raw.count(old.encode()) != 1: sys.exit(f'Expected {old} once in {exe}')
-        raw = raw.replace(old.encode(), new.encode())
-    to.write_bytes(raw)
-
-
-def check(name, right, seen):
-    print(f'{"ok  " if right else "FAIL"} {name}', '' if right else seen, flush=True)
-    if not right: sys.exit(1)
-
-
 def replays(exe):
     home = HERE / 'home'
     shutil.copytree(ROOT / 'tests/runs', home / 'runs')
@@ -57,59 +44,21 @@ def replays(exe):
 
 
 def updates(older, newer, after):
-    release.OUT = HERE / 'signed'
-    with contextlib.redirect_stdout(io.StringIO()): release.sign([newer], after, release.public_half())
-    good = {p.name: p.read_bytes() for p in release.OUT.iterdir()}
-    game, note = f'BreezyAim-{after}.exe', 'windows.json'
-    signed = json.loads(good[note])
-
-    def resigned(**changes):
-        payload = json.dumps(json.loads(signed['payload']) | changes)
-        return json.dumps({'payload': payload, 'signature': release.signature(payload.encode())}).encode()
-
-    broken, junk = bytearray(good[game]), b'MZ' + bytes(5000)
-    broken[len(broken) // 2] ^= 1
-    # What the server hands out, and what the game should say. An empty answer means that there is nothing newer.
-    refused = {
-        'edited after signing': ({note: json.dumps(signed | {'payload': signed['payload'].replace(after, '99.0.0')}).encode()}, 'not signed'),
-        'unsigned': ({note: json.dumps({'payload': signed['payload']}).encode()}, 'not signed'),
-        'damaged': ({game: bytes(broken)}, 'damaged'),
-        'cut short': ({game: good[game][:-9]}, 'damaged'),
-        'for another system': ({note: resigned(system='windows-arm64')}, "can't read"),
-        'outside the folder': ({note: resigned(file='../BreezyAim.exe')}, "can't read"),
-        'does not start': ({note: resigned(size=len(junk), sha256=hashlib.sha256(junk).hexdigest()), game: junk}, "doesn't start"),
-        'claims another version': ({note: resigned(version='99.0.0', file='BreezyAim-99.0.0.exe'), 'BreezyAim-99.0.0.exe': good[game]}, "doesn't start"),
-        'older': ({note: resigned(version='0.0.1', file='BreezyAim-0.0.1.exe')}, ''),
-    }
+    good, game, note = offers.signed(HERE, newer, after)
     old = older.read_bytes()
 
     def offer(name, files, *words):
         """What a copy of the game says when a server of its own has this, and the folder it is in."""
         # Many players have spaces and letters beyond ASCII in theirs.
-        folder, site = HERE / f'Spiele für {name}', HERE / f'site {name}'
+        folder = HERE / f'Spiele für {name}'
         folder.mkdir()
-        site.mkdir()
         shutil.copy2(older, folder / 'BreezyAim.exe')
-        for n, raw in (good | files).items(): (site / n).write_bytes(raw)
-        server = release.server(0, site)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try: return folder, *play(folder / 'BreezyAim.exe', 'update', *words, AIM_SERVER=f'http://127.0.0.1:{server.server_port}', AIM_HOME=str(folder / 'home'))
-        finally: server.shutdown()
+        with offers.served(HERE / f'site {name}', files) as site: return folder, *play(folder / 'BreezyAim.exe', 'update', *words, AIM_SERVER=site, AIM_HOME=str(folder / 'home'))
 
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        waiting = {name: (pool.submit(offer, name, files), reason) for name, (files, reason) in refused.items()}
-        found = pool.submit(offer, 'only looking', {}, '--check')
-        installed = pool.submit(offer, 'updating', {})
-    for name, (answer, reason) in waiting.items():
-        folder, code, said, error = answer.result()
-        right = reason in error and code == 1 if reason else code == 0 and json.loads(said)['updated'] is False
-        left = sorted(p.name for p in folder.glob('*.exe'))
-        check(f'update refused: {name}', right and left == ['BreezyAim.exe'] and (folder / 'BreezyAim.exe').read_bytes() == old, (left, error or said))
-    folder, code, said, error = found.result()
-    check('update found', code == 0 and json.loads(said)['newest'] == after and (folder / 'BreezyAim.exe').read_bytes() == old, error or said)
-    folder, code, said, error = installed.result()
+    def unchanged(folder): return [p.name for p in folder.glob('*.exe')] == ['BreezyAim.exe'] and (folder / 'BreezyAim.exe').read_bytes() == old
+    folder = offers.try_all(offer, good, game, note, after, b'MZ' + bytes(5000), unchanged)
     mine = folder / 'BreezyAim.exe'
-    check('update installed', code == 0 and json.loads(said)['updated'] is True and mine.read_bytes() == newer.read_bytes(), error or said)
+    check('it is the new version', mine.read_bytes() == newer.read_bytes(), list(folder.iterdir()))
     check('the version before is kept', (folder / 'BreezyAim.old.exe').read_bytes() == old, list(folder.iterdir()))
     check('the new version runs', play(mine, 'version')[1].strip() == after, 'another version')
 
@@ -135,19 +84,16 @@ def main():
     a = p.parse_args()
     shutil.rmtree(HERE, ignore_errors=True)
     HERE.mkdir(parents=True)
-    release.KEY = HERE / 'key.pem'
-    with contextlib.redirect_stdout(io.StringIO()): release.make_key()
     exe = windows.OUT / 'BreezyAim.exe'
     if not a.built: windows.build(exe)
     older, newer = HERE / 'older.exe', HERE / 'newer.exe'
-    # Trusts the key made here.
-    trust = {release.constant('UPDATE_KEY'): release.public_half()}
+    trust = offers.own_key(HERE)
     with kept_open():
         now = play(exe, 'version')[1].strip()
         check('starts', now.count('.') == 2, play(exe, 'version'))
         after = '9' + now[1:]
-        edited(exe, older, trust)
-        edited(exe, newer, trust | {now: after})
+        older.write_bytes(offers.edited(exe.read_bytes(), trust))
+        newer.write_bytes(offers.edited(exe.read_bytes(), trust | {now: after}))
         replays(exe)
         updates(older, newer, after)
 

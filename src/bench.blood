@@ -223,7 +223,7 @@ fn bench_window(home: str, words: [str]) needs { std.tasks.Tasks, Stage, std.sys
 fn go_on(stop: bool) fails { Problem } { if stop { fail Problem { message: "Benchmark stopped" } } }
 
 fn start_window(words: Vec<str>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
-    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    let cmd = std.sys.command(own_program() ?? "aim")
     std.sys.arg(mut cmd, "bench-window")
     for word in words { std.sys.arg(mut cmd, word) }
     // Exercise the sound code without playing hits through the speakers.

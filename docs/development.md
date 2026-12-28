@@ -61,6 +61,7 @@ To see how the game runs on a friend's PC, ask them to choose **Benchmark** in t
 ```sh
 python3 tools/package.py   # a disk image on a Mac, an archive on Linux, or an installer on Windows, in build/package
 python3 tests/package.py   # install it, start it, replay runs and open links, without a window
+python3 tests/updates.py   # on Linux and a Mac, offer it updates that it should take or refuse
 ```
 
 - **Windows:** `tools/windows/setup.iss` is the installer, for Inno Setup 6. It installs for one user in `%LOCALAPPDATA%\Programs\BreezyAim`, so the game can still replace its own file to update. Run `tools/windows.py` first. The test installs the game for real, so it only runs on GitHub.
@@ -71,11 +72,17 @@ Each registers `breezyaim:` links and `.breezy` replays. The system then runs `B
 
 An update on Windows replaces the game without running the installer, so the game registers `.breezy` itself the first time it is used after one. Keep `replay_type` in `src/update.blood` the same as `setup.iss`.
 
-The Mac version needs Apple silicon and macOS 15 or later. Apple hasn't notarised it, which needs a paid developer account, so players have to allow it in System Settings once. The Linux version is one program that uses the player's own Wayland, Vulkan, xkbcommon and ALSA libraries. `tools/package.py` fails if it would need a newer glibc than Ubuntu 24.04 has. Neither can update itself yet.
+The Mac version needs Apple silicon and macOS 15 or later. Apple hasn't notarised it, which needs a paid developer account, so players have to allow it in System Settings once. The Linux version is one program that uses the player's own Wayland, Vulkan, xkbcommon and ALSA libraries. `tools/package.py` fails if it would need a newer glibc than Ubuntu 24.04 has.
 
 ## Releasing a version
 
-The Windows version looks for a newer version when it opens, and **Update to X** in the scenario browser installs it. It only accepts versions signed with our key, which isn't on the server. Before switching, it checks the file and starts it once. The version before stays beside it as `BreezyAim.old.exe` until the player has used the new one.
+The installed game looks for a newer version when it opens, and **Update to X** in the scenario browser installs it. It only accepts versions signed with our key, which isn't on the server. `src/updater` checks that with each system's own cryptography: CNG on Windows, Security on a Mac and OpenSSL 3 or 4 on Linux. Before switching, the game checks the download and starts the new version once. The version before stays beside it until the player has used the new one.
+
+- **Windows:** the game replaces its own file, and keeps the last one as `BreezyAim.old.exe`.
+- **Mac:** it copies the app out of the disk image and swaps the whole app, so the signature that covers it stays valid. The last one is `.BreezyAim.old` in the same folder.
+- **Linux:** it runs the `install.sh` that came in the download, so apps, links and file types stay up to date too. Only the copy in `~/.local/bin` updates itself, never a build of ours. The last one is `.breezyaim.old` there.
+
+So the names and layout of the packages have to stay as they are, or games that players have can't read them. Versions before 0.2.5 could only update themselves on Windows.
 
 The **Nightly** workflow releases the newest `main` at 6 every morning in Perth, if the game has changed since the last release. It runs every test on Linux, builds and checks the game on all three systems and in Chromium, then signs the builds and sends them to players. The browser version goes to `play/` in the same bucket, which the website serves at `/play/`. If one system fails, none of them get the new version. It takes the version after the one players have. For a bigger step, raise `RELEASE` in `src/update.blood` and `version` in `package.blood` first. Tags such as `v0.2.2` mark what players have. To release right away, run `gh workflow run nightly.yml`. Add `-f dry_run=true` to stop before signing it.
 

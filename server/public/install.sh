@@ -91,7 +91,7 @@ main() {
     case "${1:-}" in
         '') install_game ;;
         --uninstall)
-            rm -f "$bin/breezyaim" "$entry" "$kind" "$data/icons/hicolor/256x256/apps/breezyaim.png" "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md"
+            rm -f "$bin/breezyaim" "$bin/.breezyaim.old" "$entry" "$kind" "$data/icons/hicolor/256x256/apps/breezyaim.png" "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md"
             rmdir "$notices" 2>/dev/null || :
             refresh
             echo "Uninstalled BreezyAim. Your runs and settings are still in $data" ;;

@@ -125,7 +125,7 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
             let last = play_session(mut g, home, launch)?
             let updated = g.updated
             Game.close(move g)?
-            if updated { start_again()? }
+            if updated { start_again(home)? }
             if last is .Some(row) { std.json.encode(row) } else { cancelled }
         }
         "watch" => {
@@ -176,7 +176,7 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
 
 /// Window commands run in a process of their own, so closing one never ends the server.
 fn call_child(t: Tool, args: std.json.Value) -> str needs { std.sys.Process } fails { Problem, std.sys.IoError } {
-    let cmd = std.sys.command(std.sys.Process.self_path() ?? "aim")
+    let cmd = std.sys.command(own_program() ?? "aim")
     std.sys.arg(mut cmd, t.cli)
     if t.cli == "play" { std.sys.arg(mut cmd, "--once") }
     if t.cli == "bench" { std.sys.arg(mut cmd, "--json") }

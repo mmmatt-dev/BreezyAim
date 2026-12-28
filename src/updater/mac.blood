@@ -1,0 +1,58 @@
+/// macOS' own cryptography, which decides whether an update is really from us. Blood's has not been audited.
+namespace updater.mac
+
+/// Addresses are Core Foundation objects. Those from a call named `make` are ours to release.
+pub shareable extern service Security {
+    fn hash(@ptr of: [u8], n: u32, @ptr mut out: [u8]) -> u64 = "CC_SHA256"
+    fn make_data(allocator: u64, @ptr bytes: [u8], n: i64) -> u64 = "CFDataCreate"
+    fn make_table(allocator: u64, @ptr keys: [u64], @ptr values: [u64], n: i64, key_calls: u64, value_calls: u64) -> u64 = "CFDictionaryCreate"
+    fn make_key(data: u64, about: u64, error: u64) -> u64 = "SecKeyCreateWithData"
+    fn verify(key: u64, algorithm: u64, message: u64, signature: u64, error: u64) -> bool = "SecKeyVerifySignature"
+    fn release(what: u64) = "CFRelease"
+    /// Where a constant is, or 0.
+    fn find(library: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn read(mut out: u64, from: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+/// The object that Apple's headers have under this name.
+fn constant(name: std.ffi.CStr) -> u64 needs { Security } {
+    let out: u64 = 0
+    // -2 looks through everything that is loaded.
+    let from = Security.find(-2, name)
+    if from != 0 { let _ = Security.read(mut out, from, 8) }
+    out
+}
+
+fn release(what: u64) needs { Security } { if what != 0 { Security.release(what) } }
+
+pub fn sha256(of: [u8]) -> Option<[u8; 32]> needs { Security } {
+    if of.len() > 0xffffffff { return .None }
+    let out: [u8; 32] = [0; 32]
+    let _ = Security.hash(of, of.len().to_u32(), mut out)
+    .Some(out)
+}
+
+/// See `updater.windows.signed`.
+pub fn signed(message: [u8], signature: [u8], key: [u8]) -> bool needs { Security } {
+    if signature.len() != 64 || key.len() != 64 { return false }
+    let names: [u64; 2] = [constant(c"kSecAttrKeyType"), constant(c"kSecAttrKeyClass")]
+    let values: [u64; 2] = [constant(c"kSecAttrKeyTypeECSECPrimeRandom"), constant(c"kSecAttrKeyClassPublic")]
+    // Takes R and S as they are, where the older ones want DER.
+    let algorithm = constant(c"kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA256")
+    for one in [names[0], names[1], values[0], values[1], algorithm] { if one == 0 { return false } }
+    // 4, then X and Y.
+    let point: Vec<u8> = [4]
+    for b in key { point.push(b) }
+    let about = Security.make_table(0, names, values, 2, Security.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Security.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    defer release(about)
+    let data = Security.make_data(0, point, 65)
+    defer release(data)
+    if about == 0 || data == 0 { return false }
+    let public = Security.make_key(data, about, 0)
+    defer release(public)
+    let said = Security.make_data(0, message, message.len().to_i64())
+    defer release(said)
+    let proof = Security.make_data(0, signature, 64)
+    defer release(proof)
+    public != 0 && said != 0 && proof != 0 && Security.verify(public, algorithm, said, proof, 0)
+}
