@@ -484,6 +484,7 @@ fn Game.show_guide(mut g: Game, guide: Guide) needs { Stage, std.sys.Clock, std.
             if !v.input(guide, e, lesson_place(g.canvas)) { return }
             event = .None
         }
+        if g.linked() { return }
         redraw = redraw || v != before
     }
 }

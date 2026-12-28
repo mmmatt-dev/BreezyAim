@@ -13,7 +13,8 @@ fn linked_run(link: str) -> Option<str> {
     if run.len() == 32 && all_hex(run) { .Some(run) } else { .None }
 }
 
-/// Whether macOS has handed the open game a link or a file. Other systems start another copy of the game for each.
+/// Whether macOS has handed the open game a link or a file. Other systems start another copy of the game for each. The scenario
+/// browser opens it. Replays, guides and scorecards give way to it, but a run doesn't.
 fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked() }
 
 /// Check the run that a link or a file leads to, then watch it in this window. The system gives a file as a path or an address.
@@ -29,7 +30,15 @@ fn Game.watch_from(mut g: Game, home: str, link: str)
 fn open_link(home: str, link: str)
         needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
-    let problem = try { g.watch_from(home, link)?; "" } catch {
+    let next = link.clone()
+    let problem = try {
+        g.watch_from(home, next)?
+        while !g.closed && g.linked() {
+            next = g.desk[0].window.take_link()
+            g.watch_from(home, next)?
+        }
+        ""
+    } catch {
         Problem { message } => message.clone()
     }
     if !problem.is_empty() && !g.closed {
