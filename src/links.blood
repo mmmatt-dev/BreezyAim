@@ -18,7 +18,7 @@ fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked(
 
 /// Check the run that a link or a file leads to, then watch it in this window. The system gives a file as a path or an address.
 fn Game.watch_from(mut g: Game, home: str, link: str)
-        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
     if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?)? }
     let .Some(run) = linked_run(link) else { fail Problem { message: "This link doesn't lead to a replay" } }
     let answer = g.request(Online.open(home)?, .Run { run: run }, "Opening replay")?
@@ -27,7 +27,7 @@ fn Game.watch_from(mut g: Game, home: str, link: str)
 
 /// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
 fn open_link(home: str, link: str)
-        needs { Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
     let problem = try { g.watch_from(home, link)?; "" } catch {
         Problem { message } => message.clone()

@@ -157,12 +157,12 @@ test "a session submits its finished run while logged in, and nothing while logg
                 let r = results_place(g.canvas)
                 g.typed = [key(SPACE), tap(r.x + 470.0 * r.s, r.y + 320.0 * r.s), key(ESCAPE), key(ESCAPE), key(ESCAPE), .Close]
                 let .Some(row) = session_loop(mut g, home, launch, q)? else { fail Problem { message: "Expected a saved attempt" } }
-                assert row.complete && g.shelf.board.posts.len() == 1
-                if logged_in {
-                    assert g.shelf.board.sending(row.run) && !g.shelf.board.offers(row.run)
+                assert row.complete
+                if logged_in && Runs.open(home)?.new_best(row) {
+                    assert g.shelf.board.sending(row.run)
                     let .Ok(job) = q.jobs.try_recv() else { fail Problem { message: "Expected a submission" } }
                     assert job.run == row.run && job.login == o.login_id()?
-                } else { assert g.shelf.board.offers(row.run) }
+                } else { assert !g.shelf.board.sending(row.run) }
                 assert q.jobs.try_recv().is_err()
                 assert Runs.open(home)?.load(row.run)?.replay(0, 0)?.seed == row.seed
             }
@@ -186,7 +186,7 @@ test "closing the game sends what is waiting, but one failure is enough" {
         q.submit_runs(home, .Ok(o))
         let r = Rankings { logged_in: true, id: row.variant.clone() }
         r.posts.insert(row.run.clone(), Post { state: .Sending })
-        assert !r.offers(row.run) && r.collect(q) && r.offers(row.run) && !r.sending(row.run)
+        assert r.collect(q) && !r.sending(row.run)
         assert (if r.posts.get_view(row.run) is .Some(p) { p.line() == "Can't reach the leaderboard server" } else { false })
         assert q.jobs.try_recv().is_ok() && r.id == row.variant
     }
@@ -205,11 +205,83 @@ test "only finished runs by the player count, and a new best loads the leaderboa
         let q = BoardQueue.new()
         defer { BoardQueue.release(move q) }
         let r = Rankings { logged_in: true, id: "b", published: .Some(["b", "c"]) }
-        // A run from before this session is never offered to someone who is logged in.
-        assert !r.offers("old")
         let _ = q.posts.try_send(PostReply { run: "x", board: "c", accepted: true, post: Post { state: .Done } })
         assert r.collect(q) && r.id == "b"
         let _ = q.posts.try_send(PostReply { run: "y", board: "b", accepted: true, post: Post { state: .Done } })
         assert r.collect(q) && r.id == "" && r.published.is_some() && !r.collect(q)
+    }
+}
+
+test "personal bests keep the first tie for each exact setup and ignore unfinished or assisted scores" {
+    provide { std.sys.Host } {
+        let runs = Runs { folder: "tests/runs" }
+        let row = runs.load("20261227T170157814254Z-d446aa")?.meta.row()
+        row.kind = "player"
+        row.complete = true
+        row.points = .Some(10.0)
+        row.run = "first"
+        runs.rows.push(row.clone())
+        assert runs.new_best(row)
+        row.run = "tie"
+        assert !runs.new_best(row)
+        runs.rows.push(row.clone())
+        row.run = "lower"
+        row.points = .Some(9.0)
+        assert !runs.new_best(row)
+        runs.rows.push(row.clone())
+        row.points = .Some(11.0)
+        row.run = "better"
+        assert runs.new_best(row)
+        row.complete = false
+        runs.rows.push(row.clone())
+        row.complete = true
+        row.kind = "simulation"
+        runs.rows.push(row.clone())
+        row.kind = "player"
+        row.variant = "another"
+        runs.rows.push(row.clone())
+        let bests = runs.personal_bests()
+        assert bests.len() == 2
+        assert bests.get_view(runs.rows[0].variant) is .Some(a) && a.id == "first"
+        assert bests.get_view("another") is .Some(b) && b.id == "better"
+    }
+}
+
+test "signing in syncs saved PBs, retries failures and skips equal online scores and unpublished setups" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("sync-bests")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let row = played_in(home, "player")?
+        let runs = Runs.open(home)?
+        let other = row.clone()
+        other.variant = "unpublished"
+        other.run = "private"
+        runs.rows.push(other)
+        let socket = listen_here()?
+        defer std.sys.Net.close_quiet(move socket)
+        let port = std.sys.Net.local_port(socket)?
+        let o = Online { home: home.clone(), server: "http://127.0.0.1:$port" }
+        let q = BoardQueue.new()
+        defer { BoardQueue.release(move q) }
+        log_in_as(o, "old")?
+        q.sync_bests(o, runs)
+        assert q.jobs.try_recv().is_err()
+        let missing = "[{\"id\":\"${row.variant}\",\"score\":null}]"
+        let equal = "[{\"id\":\"${row.variant}\",\"score\":${std.json.encode(row.score())}}]"
+        let p = Pretend { board: row.variant.clone(), asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new([
+            "{\"token\":\"${sha("new")}\",\"player\":\"Player\"}", missing.clone(), "{\"error\":\"Offline\"}", missing.clone(), "{\"accepted\":true,\"rank\":1}", equal]) }
+        defer { Pretend.close(move p) }
+        scope {
+            let server = fork { p.serve(socket) }
+            defer { stop_serving(port); std.tasks.Task.join_ok(move server) }
+            assert o.collect(sha("secret"), sha("ticket"))? is .Some(_)
+            for _ in 0..3u64 { q.sync_bests(o, runs) }
+            q.jobs.close()
+            q.submit_runs(home, .Ok(o))
+        }
+        assert q.posts.try_recv() is .Ok(a) && a.post.state == .Failed
+        assert q.posts.try_recv() is .Ok(b) && b.accepted && b.run == row.run
+        assert q.posts.try_recv().is_err()
+        assert p.asked.with { mut list => list.len() == 6 && list[1] == "GET /api/bests logged in" && list[2].starts_with("POST /api/runs") }
     }
 }

@@ -2072,7 +2072,7 @@ fn Game.results(mut g: Game, r: Results, mut chart: Chart) -> After needs { Stag
     g.results_with(r, mut chart, q)?
 }
 
-fn Game.scorecard(mut g: Game, runs: Runs, move r: Results, fresh: bool) -> After needs { Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+fn Game.scorecard(mut g: Game, runs: Runs, move r: Results, fresh: bool) -> After needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     g.scorecard_with(runs, move r, fresh, q)?
