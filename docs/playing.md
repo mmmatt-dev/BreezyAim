@@ -169,7 +169,7 @@ To watch one that somebody sent you, double-click it. If the game is open, you c
 
 The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
-Double-clicking works once the [installed game](https://breezyaim.mmmattaus.workers.dev/download) is new enough. On Windows an update takes care of that. On Mac and Linux, install the new version. The browser version can't share or open these files yet.
+Double-clicking works once the [installed game](https://breezyaim.mmmattaus.workers.dev/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open these files yet.
 
 ### In a browser
 

@@ -57,7 +57,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE" && git init --quiet
           python3 tools/package.py --release "$VERSION"
           # The installer refuses root, which everything in a container runs as.
-          useradd --create-home player && runuser -u player -- python3 tests/package.py
+          useradd --create-home player && runuser -u player -- sh -c "python3 tests/package.py && python3 tests/updates.py"
       - uses: actions/upload-artifact@v7
         with:
           name: BreezyAim-linux
@@ -109,10 +109,10 @@ jobs:
       - name: Pack for players
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-        run: blood --version && clang --version && python3 tools/package.py --release "$VERSION" && python3 tests/package.py
+        run: blood --version && clang --version && python3 tools/package.py --release "$VERSION" && python3 tests/package.py && python3 tests/updates.py
       - name: Test
         # Only what differs on a Mac. Without --release the linker looks for what only a browser has.
-        run: blood test --release --timeout=180 src/screen/mac/window_tests.blood src/screen/mac/screen_tests.blood src/speaker/mac/core_audio_tests.blood 'aim.a run in a real window goes on after pausing, resizing and leaving the window'
+        run: blood test --release --timeout=180 src/update_tests.blood src/screen/mac/window_tests.blood src/screen/mac/screen_tests.blood src/speaker/mac/core_audio_tests.blood 'aim.a run in a real window goes on after pausing, resizing and leaving the window'
       - uses: actions/upload-artifact@v7
         with:
           name: BreezyAim-mac

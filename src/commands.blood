@@ -52,7 +52,7 @@ const TOOLS: [Tool; 40] = [
         args: "suite:string run:string start:number seconds:number repeat:integer save:boolean" },
     Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
     Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page.", args: "" },
-    Tool { cli: "update", mcp: "update_game", about: "Bring the game to the newest version, or only check for one. Windows only so far. Ask the player first.", args: "check:boolean" },
+    Tool { cli: "update", mcp: "update_game", about: "Bring the game to the newest version, or only check for one. Ask the player first.", args: "check:boolean" },
     Tool { cli: "login", mcp: "login", about: "Log in to the online leaderboards. Opens the browser and waits for the player. Existing and future personal bests on leaderboard scenarios are uploaded automatically with public replays. Ask the player first.", args: "" },
     Tool { cli: "logout", mcp: "logout", about: "Forget the login on this computer.", args: "" },
     Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all.", args: "scenario:string" },

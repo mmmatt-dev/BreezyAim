@@ -211,8 +211,9 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
         let reader = fork { q.serve(server) }
         let sender = fork { q.submit_runs(home, uploads) }
         let updates = try Online.open(home)
-        // Elsewhere there is nothing to find, and it says so at once.
-        let looker = fork { q.look_for_update(updates) }
+        let can = can_update(home)
+        // A copy that can't update itself has nothing to find, and it says so at once.
+        let looker = fork { q.look_for_update(updates, can) }
         defer { q.requests.close(); q.jobs.close(); std.tasks.Task.join_ok(move reader); std.tasks.Task.join_ok(move sender); std.tasks.Task.join_ok(move looker) }
         let last = session_loop(mut g, home, launch, q)?
         // The last run may still be on its way, so don't leave a dead window up while it gets there.
@@ -235,7 +236,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let list = catalogue(home, start)?
     g.shelf = Shelf { home: home.clone(), groups: collections(home)? }
     g.shelf.scores(runs)
-    g.shelf.looking = can_update() && !g.desk.is_empty()
+    g.shelf.looking = !g.desk.is_empty() && can_update(home)
     if !(std.os.target() is .Wasm) && (try Online.open(home)).ok() is .Some(o) {
         g.shelf.board.logged_in = (try std.sys.Fs.exists(o.token_path())).ok() ?? false
         if g.shelf.board.logged_in { q.sync_bests(o, runs) }
@@ -260,7 +261,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             let pick = g.browse_with(mut list.entries, selected, error, q)?
             error = ""
             // Someone has seen the window and used it, so this version works.
-            forget_old()
+            forget_old(home)
             // Settings opened from the list are saved as soon as they close, because a browser tab can go without a word.
             save_changes(home, mut look, g.look)?
             let preview = false

@@ -1,0 +1,87 @@
+/// The player's own OpenSSL, which decides whether an update is really from us. Blood's cryptography has not been audited. It is
+/// looked up when first needed, because systems have different versions and the game has to start without it.
+namespace updater.linux
+
+pub shareable extern service Ssl {
+    fn open(name: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @indirect fn sha256(fp: u64) -> u64
+    @indirect fn digest(fp: u64, @ptr of: [u8], n: u64, @ptr mut out: [u8], size: u64, kind: u64, engine: u64) -> i32
+    @indirect fn reader(fp: u64, @ptr of: [u8], n: i32) -> u64
+    @indirect fn read_key(fp: u64, from: u64, reuse: u64) -> u64
+    @indirect fn context(fp: u64) -> u64
+    @indirect fn start(fp: u64, context: u64, method: u64, kind: u64, engine: u64, key: u64) -> i32
+    @indirect fn verify(fp: u64, context: u64, @ptr signature: [u8], bytes: u64, @ptr message: [u8], n: u64) -> i32
+    @indirect fn free(fp: u64, what: u64)
+}
+
+/// 0 if the player has neither. The calls here are the same in both, and it stays open until the game ends.
+fn library() -> u64 needs { Ssl } {
+    // Look every call up now, and keep its names out of the way of others.
+    let newest = Ssl.open(c"libcrypto.so.4", 2)
+    if newest != 0 { newest } else { Ssl.open(c"libcrypto.so.3", 2) }
+}
+
+pub fn sha256(of: [u8]) -> Option<[u8; 32]> needs { Ssl } {
+    let from = library()
+    if from == 0 { return .None }
+    let digest = Ssl.find(from, c"EVP_Digest")
+    let kind = Ssl.find(from, c"EVP_sha256")
+    if digest == 0 || kind == 0 { return .None }
+    let out: [u8; 32] = [0; 32]
+    if Ssl.digest(digest, of, of.len(), mut out, 0, Ssl.sha256(kind), 0) != 1 { return .None }
+    .Some(out)
+}
+
+/// See `updater.windows.signed`.
+pub fn signed(message: [u8], signature: [u8], key: [u8]) -> bool needs { Ssl } {
+    if signature.len() != 64 || key.len() != 64 { return false }
+    let from = library()
+    if from == 0 { return false }
+    let reader = Ssl.find(from, c"BIO_new_mem_buf")
+    let read_key = Ssl.find(from, c"d2i_PUBKEY_bio")
+    let context = Ssl.find(from, c"EVP_MD_CTX_new")
+    let kind = Ssl.find(from, c"EVP_sha256")
+    let start = Ssl.find(from, c"EVP_DigestVerifyInit")
+    let verify = Ssl.find(from, c"EVP_DigestVerify")
+    let forget_reader = Ssl.find(from, c"BIO_free_all")
+    let forget_key = Ssl.find(from, c"EVP_PKEY_free")
+    let forget_context = Ssl.find(from, c"EVP_MD_CTX_free")
+    for call in [reader, read_key, context, kind, start, verify, forget_reader, forget_key, forget_context] { if call == 0 { return false } }
+    // What comes before X and Y for a P-256 key in DER.
+    let wrapped: Vec<u8> = [0x30, 0x59, 0x30, 0x13, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7, 3, 0x42, 0, 4]
+    for b in key { wrapped.push(b) }
+    let source = Ssl.reader(reader, wrapped, wrapped.len().to_i32())
+    // OpenSSL reads from it later.
+    defer keep(wrapped)
+    if source == 0 { return false }
+    defer Ssl.free(forget_reader, source)
+    let public = Ssl.read_key(read_key, source, 0)
+    if public == 0 { return false }
+    defer Ssl.free(forget_key, public)
+    let c = Ssl.context(context)
+    if c == 0 { return false }
+    defer Ssl.free(forget_context, c)
+    let proof = der(signature)
+    Ssl.start(start, c, 0, Ssl.sha256(kind), 0, public) == 1 && Ssl.verify(verify, c, proof, proof.len(), message, message.len()) == 1
+}
+
+fn keep<T>(_v: T) {}
+
+/// R and S as DER wants them: two numbers without zeros in front, except one where they would look negative.
+fn der(signature: [u8]) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for half in 0..2u64 {
+        let first = half * 32
+        let end = first + 32
+        while first + 1 < end && signature[first] == 0 { first += 1 }
+        let wide = signature[first] >= 128
+        body.push(2)
+        body.push((end - first).to_u8() + if wide { 1 } else { 0 })
+        if wide { body.push(0) }
+        for i in first..end { body.push(signature[i]) }
+    }
+    let out: Vec<u8> = [0x30, body.len().to_u8()]
+    for b in body { out.push(b) }
+    out
+}

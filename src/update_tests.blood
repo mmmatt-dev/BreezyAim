@@ -14,14 +14,20 @@ test "the version is the one in package.blood" {
 test "an update has to be for this system, and name a file of its version" {
     let hash = sha("game")
     let note = update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", hash)
-    let u = read_payload(note)?
+    let windows = build_for(.Windows)
+    let u = read_payload(note, windows)?
     assert u.version == "1.2.3" && u.size == 5000 && u.sha256 == hash
     for wrong in [
         update_note("linux-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", hash), update_note("windows-x64", "1.2", "BreezyAim-1.2.exe", "5000", hash)
         update_note("windows-x64", "1.2.3", "../BreezyAim-1.2.3.exe", "5000", hash), update_note("windows-x64", "1.2.3", "BreezyAim-1.2.4.exe", "5000", hash)
         update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "0", hash), update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "999999999999", hash)
         update_note("windows-x64", "1.2.3", "BreezyAim-1.2.3.exe", "5000", "abc"), "{}", "[]", ""
-    ] { assert (try read_payload(wrong)).is_err() }
+    ] { assert (try read_payload(wrong, windows)).is_err() }
+    let archive = update_note("linux-x64", "1.2.3", "BreezyAim-1.2.3-linux-x64.tar.gz", "5000", hash)
+    let disk = update_note("macos-arm64", "1.2.3", "BreezyAim-1.2.3.dmg", "5000", hash)
+    read_payload(archive, build_for(.Linux))?
+    read_payload(disk, build_for(.MacOs))?
+    assert (try read_payload(archive, build_for(.MacOs))).is_err() && (try read_payload(disk, build_for(.Linux))).is_err() && (try read_payload(note, build_for(.Linux))).is_err()
 }
 
 fn update_note(system: str, version: str, file: str, size: str, hash: str) -> str {
@@ -32,6 +38,13 @@ test "the new and old files go beside the game, whatever it is called" {
     let p = places("C:\\Games\\My Aim.EXE")
     assert p.fresh == "C:\\Games\\My Aim.new.exe" && p.old == "C:\\Games\\My Aim.old.exe"
     assert places("/x/aim").old == "/x/aim.old.exe"
+}
+
+test "on a Mac the whole app is replaced, and a program outside of one is not" {
+    let .Some(p) = mac_places("/Applications/Games/BreezyAim 2.app/Contents/MacOS/BreezyAim") else { fail Problem { message: "No app" } }
+    assert p.game == "/Applications/Games/BreezyAim 2.app"
+    assert p.fresh == "/Applications/Games/.BreezyAim.new" && p.old == "/Applications/Games/.BreezyAim.old"
+    assert mac_places("/Users/me/aim").is_none() && mac_places("BreezyAim.app/Contents/MacOS/BreezyAim").is_none()
 }
 
 test "hex and long messages" {
@@ -65,8 +78,8 @@ test "the browser offers an update once it has heard of one" {
 }
 
 /// Made with `openssl`, as `tools/release.py` does.
-@target(os: "windows") test "Windows accepts what the key signed and nothing else" {
-    provide { updater.System } {
+test "the system accepts what the key signed and nothing else" {
+    provide { std.Unsafe } { provide { updater.System } {
         let key = from_hex("d440889083242d93e3d8640a35b6c20f7e7e8a12fa2813db7e11bf54cf0250d89a41a8dd929cfd2e32db52e3b4f74da8a25a24e2a5b0c502366aab3dd7592a1a")
         let signature = from_hex("f2a71fcf3f407b09026dc4244e7984b24df6369cde4daa4521d102fb821d363191edd7788db191d83814a8a44526f95dcedafecbcd827ec5fc66d2ceea75db8a")
         assert updater.signed(std.bytes.of_str("BreezyAim"), signature, key)
@@ -75,7 +88,17 @@ test "the browser offers an update once it has heard of one" {
         signature[40] ^= 1
         assert !updater.signed(std.bytes.of_str("BreezyAim"), signature, key)
         assert !updater.signed(std.bytes.of_str("BreezyAim"), [], key)
+        // R and S that begin with a zero or a high bit take another length in DER.
+        for pair in [
+            ("BreezyAim 4", "b43de854af2b4eb9ba133a8bfde28337fb95840ba6c379cd104ae2c72837da37dd66443038cda0972b951bc90d75a43fccb5aa9235e17c50fdb40782effadc5d")
+            ("BreezyAim 9", "4e6bdb90f6cdf83e793966b7149f3a03a0fb342ab2e9425fb278419c9f72a26259d404808c4e60bf43f10ed86a47204cc0e9415eaf6b86be902a01fc480cb84f")
+            ("BreezyAim 156", "916d8f09fa0da4f5303887ea6c182b7dab19d4a93f5edd1a40521dfea6a8987b00230b44b58a4f3a4f49763eb45db67f421119cc800988022cf1c2ca64533c26")
+            ("BreezyAim 508", "00d173e6c0507749507a5a60bc51eee105de2e3575e7ac00206db905de07c9a6539f2c59218e81023d506225261a532017f38a2fe908c99896b4058c8f6e3a06")
+            ("BreezyAim 2650", "0016e28bdbdcd74a7c110f61274fe42995a7b595dc8d90d48f4970525edc4eb315bd5f3b42d1be4688364f49b5e9227635841f4c5c540f2e02d5fab7155a0f2e")
+        ] {
+            assert updater.signed(std.bytes.of_str(pair.0), from_hex(pair.1), from_hex("e9b72c18e06241151f5f4970e2e1adcd9f86f8b2cac78d12d42e353091e2200d250607f95e61faa4367506f1927f37f26d0f2381b943993c9a7a3039f822ff6c"))
+        }
         let .Some(digest) = updater.sha256(std.bytes.of_str("game")) else { fail Problem { message: "No hash" } }
         assert hex(digest) == sha("game")
-    }
+    } }
 }

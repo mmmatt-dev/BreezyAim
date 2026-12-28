@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["calloc", "free", "memcpy", "poll", "close", "pipe", "read", "write", "mmap", "munmap", "madvise", "malloc_trim", "signal", "setenv", "unsetenv", "getrusage", "socketpair", "aim_*",
             // Linux. "@indirect" is a call to an address, as Vulkan gives for its extensions
-            "@indirect", "open", "ioctl", "dladdr", "vk*", "wl_*", "xkb_*", "snd_pcm_*",
+            "@indirect", "open", "ioctl", "dladdr", "dlopen", "dlsym", "vk*", "wl_*", "xkb_*", "snd_pcm_*",
             // Windows. Both systems' names for C calls are above
             "GetModuleHandleW", "LoadLibraryW", "GetLastError", "SetProcessDpiAwarenessContext", "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW",
             "SetWindowLongPtrW", "GetWindowLongPtrW", "ShowWindow", "SetWindowPos", "SetWindowTextW", "GetClientRect", "ClientToScreen", "ScreenToClient", "GetWindowPlacement", "SetWindowPlacement",
@@ -18,7 +18,7 @@ Package {
             "ReleaseSRWLockExclusive", "QueryPerformanceCounter", "QueryPerformanceFrequency", "CoInitializeEx", "CoCreateInstance", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo",
             "GetSystemTimes", "GlobalMemoryStatusEx", "GetActiveProcessorCount", "RegGetValueW", "BCrypt*", "GetConsoleProcessList", "FreeConsole",
             // macOS: C calls and classes
-            "objc_*", "class_*", "object_*", "sel_*", "dispatch_*", "CG*", "Audio*", "OSAtomicAdd64Barrier", "proc_pid_rusage", "mach_*", "host_statistics64", "sysctlbyname", "NS*", "CA*", "MTL*",
+            "objc_*", "class_*", "object_*", "sel_*", "dispatch_*", "CG*", "Audio*", "OSAtomicAdd64Barrier", "proc_pid_rusage", "CF*", "Sec*", "CC_SHA256", "mach_*", "host_statistics64", "sysctlbyname", "NS*", "CA*", "MTL*",
             // macOS: methods
             "new*", "alloc", "init*", "set*", "URLFromPasteboard:", "UTF8String", "absoluteString", "activateIgnoringOtherApps:", "addItem:", "arrayWithObject:",
             "backingScaleFactor", "bounds", "buttonNumber", "center", "characters*", "clearContents", "colorAttachments", "commandBuffer", "commit",
@@ -36,7 +36,7 @@ Package {
             libs: ["vulkan-1", "user32", "shell32", "ole32", "advapi32", "bcrypt", "delayimp"], lib_dirs: ["build/windows/lib"], c_sources: ["tools/windows/absent.c"]
             ld_flags: ["-Wl,/DELAYLOAD:vulkan-1.dll"]
         }
-        macos: Link { frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "AudioToolbox", "Foundation"] }
+        macos: Link { frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "AudioToolbox", "Foundation", "Security"] }
     }
     windows: Windows { icon: "assets/icon.ico", product: "BreezyAim", description: "BreezyAim" }
     toolchain: "0.0.26"
