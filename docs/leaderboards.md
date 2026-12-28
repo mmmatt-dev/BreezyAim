@@ -4,22 +4,21 @@ This is a prototype, hosted at https://breezyaim.mmmattaus.workers.dev. `AIM_SER
 
 In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
-Choose **Log in with Discord** and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. There is no code to confirm. From then on, every run you finish on a leaderboard scenario is submitted automatically, and its score and replay are public under your Discord name. The login screen says so before anything opens. Choose **Log out** to stop.
+Choose **Log in with Discord** and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. There is no code to confirm. Signing in automatically uploads your saved personal best for each published setup if it beats your online score or you have no score there. New personal bests upload as you play. Your scores and replays are public under your Discord name. The login screen says so before anything opens. Choose **Log out** to stop.
 
 - The run is saved on your computer first and uploaded in the background, so you can go straight into the next one.
-- The results screen shows your rank, or that your earlier best still stands. If the upload fails, the run stays saved and **Submit** appears so you can try again.
-- Only runs that you play to the end count. Restarted runs, aimbot runs, simulations and replays you watch are never sent. Signing in leaves earlier local PBs on your computer. You can submit them individually.
+- The results screen shows your rank, or that your earlier best still stands. If the upload fails, the run stays saved. The game checks your bests again the next time you open it while signed in.
+- Only runs that you play to the end count. Restarted runs, aimbot runs, simulations and replays you watch are never sent.
 - Scenarios and settings without a leaderboard stay on your computer.
 - Closing the game lets a waiting upload finish without keeping the window open.
 
-While you're logged out, nothing is submitted. **Submit** on the results screen offers to log in and then sends the run you're looking at.
+While you're logged out, nothing is submitted. If you signed in before automatic uploads of saved personal bests were introduced, log out and back in to enable them.
 
 ```sh
 ./aim login                               # check the matching code in the browser
 ./aim leaderboard                         # list them
 ./aim leaderboard --scenario "NAME"       # the top 100
 ./aim play-online "NAME"                  # one run, exactly as it is ranked
-./aim submit latest                       # an earlier run, or one that failed to upload
 ./aim watch-online RUN_ID
 ```
 

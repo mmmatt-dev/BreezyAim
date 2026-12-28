@@ -302,20 +302,3 @@ fn Game.sign_in(mut g: Game, o: Online, title: str)
     if answer is .Message { text } { g.shelf.board.notice = text.clone() }
     g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())?
 }
-
-/// The player asked for this run. Without a login that starts there, and cancelling it sends nothing.
-fn Game.submit_run(mut g: Game, q: BoardQueue, run: str)
-        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    try {
-        let o = Online.open(g.shelf.home)?
-        if !std.sys.Fs.exists(o.token_path())? {
-            g.sign_in(o, "Log in to submit this score?")?
-            if g.closed || !g.shelf.board.logged_in { return }
-        }
-        let home = g.shelf.home.clone()
-        g.shelf.board.send(q, home, run)
-    } catch {
-        Problem { message } => { g.shelf.board.posts.insert(run.clone(), Post { state: .Failed, text: message.clone() }) }
-        std.sys.IoError { kind, .. } => { g.shelf.board.posts.insert(run.clone(), Post { state: .Failed, text: kind.message().clone() }) }
-    }
-}

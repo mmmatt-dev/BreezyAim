@@ -87,8 +87,6 @@ test "leaderboard controls work without local scores and logging in says what wi
             g.sign_in(Online { home: "/nowhere", server: "http://127.0.0.1:9" }, "Log in?")?
             assert !g.shelf.board.logged_in && PUBLIC_NOTICE.contains("public") && PUBLIC_NOTICE.contains("automatically")
             assert g.typed.is_empty()
-            assert !result_buttons(false).any({ b => b.act is .Submit })
-            assert result_buttons(true).any({ b => b.act is .Submit })
         }
     } }
 }

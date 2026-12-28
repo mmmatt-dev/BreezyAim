@@ -99,7 +99,7 @@ fn play_once(home: str, mut look: Look, mut rules: Rules) -> str
     let runs = Runs.open(home)?
     let row = runs.save_played(rules, played.look, played.run.score, played.events, "player", .Some(played.played))?
     let text = std.json.encode(row)
-    let .Some(said) = submit_finished(home, row) else { return text }
+    let .Some(said) = submit_finished(home, runs, row) else { return text }
     "${text[..text.len() - 1]},\"leaderboard\":${std.json.encode(said)}}"
 }
 

@@ -108,7 +108,7 @@ async function back(request: Request, url: URL, env: Env) {
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,
     } })
     return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
-<p>While your game is logged in, it submits every finished run on a leaderboard scenario. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
+<p>Your game automatically uploads existing and future personal bests for leaderboard scenarios. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
 <p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
 <form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
         200, { 'set-cookie': clear })

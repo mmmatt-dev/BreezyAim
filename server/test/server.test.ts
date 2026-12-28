@@ -42,7 +42,7 @@ async function logIn(account: string) {
     const state = new URL(begun.headers.get('location')!).searchParams.get('state')!
     const page = await (await fetch(`${base}/login/discord?code=${account}&state=${state}`, { headers: { cookie } })).text()
     assert.ok(page.includes(`${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()), page)
-    assert.match(page, /submits every finished run.*will be public/, 'says what logging in makes public')
+    assert.match(page, /existing and future personal bests.*will be public/, 'says what logging in makes public')
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true })
     const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)![1]!
     const confirmed = await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
@@ -118,6 +118,9 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal(first.body.rank, 1)
     const other = (await call('POST', '/api/runs', bob, run(60, 2))).body
     assert.equal(other.rank, 1)
+    assert.equal((await call('GET', '/api/bests')).status, 401)
+    assert.deepEqual((await call('GET', '/api/bests', ann)).body, [{ id: boardId, score: 50 }])
+    assert.deepEqual((await call('GET', '/api/bests', admin)).body, [{ id: boardId, score: null }])
     assert.deepEqual((await call('POST', '/api/runs', ann, run(40, 3))).body.accepted, false)
     assert.equal((await call('POST', '/api/runs', ann, run(65, 2))).status, 409, 'someone else’s run with a changed score')
     assert.deepEqual(Buffer.from(await (await fetch(`${base}/api/runs/${other.run}`)).arrayBuffer()), run(60, 2))
