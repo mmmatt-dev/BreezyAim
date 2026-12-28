@@ -78,7 +78,7 @@ From `server/`, create the private replay bucket, apply `npx wrangler d1 migrati
 
 ### The official server
 
-`wrangler.jsonc` is for your own copy. The official server's database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
+`wrangler.jsonc` is for your own copy. The **Nightly** workflow [deploys the official server](development.md#releasing-a-version). To do it by hand, its database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
 
 Accounts are separate from how players log in. To add Steam, give `server/src/login.ts` a second provider and store its accounts in `identities`.
 
