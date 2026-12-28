@@ -107,7 +107,7 @@ fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     }
 }
 
-fn web_session() needs { std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+fn web_session() needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let inbox = "$WEB_HOME/inbox"
     if std.sys.Fs.exists(inbox)? {
         for file in std.sys.Fs.list(inbox)? {
@@ -129,7 +129,7 @@ fn web_session() needs { std.tasks.Tasks, Stage, meter.System, updater.System, s
 /// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
 @export("aim_web_run") pub fn web_run() -> i32 {
     provide { std.Unsafe } {
-        provide { Browser, std.sys.MemFs, std.tasks.PoolTasks, PageClock, PageRandom, PageEnv, PageStdio, PageProcess, screen.System, speaker.System, meter.System, updater.System } {
+        provide { Browser, std.sys.Net.Live, std.sys.MemFs, std.tasks.PoolTasks, PageClock, PageRandom, PageEnv, PageStdio, PageProcess, screen.System, speaker.System, meter.System, updater.System } {
             try {
                 unpack_home()?
                 provide { PageFs } { web_session()? }

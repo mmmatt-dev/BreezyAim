@@ -42,7 +42,7 @@ async function logIn(account: string) {
     const state = new URL(begun.headers.get('location')!).searchParams.get('state')!
     const page = await (await fetch(`${base}/login/discord?code=${account}&state=${state}`, { headers: { cookie } })).text()
     assert.ok(page.includes(`${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()), page)
-    assert.match(page, /submits every finished run.*will be public/, 'says what logging in makes public')
+    assert.match(page, /existing and future personal bests.*will be public/, 'says what logging in makes public')
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true })
     const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)![1]!
     const confirmed = await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
@@ -118,6 +118,9 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal(first.body.rank, 1)
     const other = (await call('POST', '/api/runs', bob, run(60, 2))).body
     assert.equal(other.rank, 1)
+    assert.equal((await call('GET', '/api/bests')).status, 401)
+    assert.deepEqual((await call('GET', '/api/bests', ann)).body, [{ id: boardId, score: 50 }])
+    assert.deepEqual((await call('GET', '/api/bests', admin)).body, [{ id: boardId, score: null }])
     assert.deepEqual((await call('POST', '/api/runs', ann, run(40, 3))).body.accepted, false)
     assert.equal((await call('POST', '/api/runs', ann, run(65, 2))).status, 409, 'someone else’s run with a changed score')
     assert.deepEqual(Buffer.from(await (await fetch(`${base}/api/runs/${other.run}`)).arrayBuffer()), run(60, 2))
@@ -230,4 +233,28 @@ test('the pages share a nav, and unknown paths are not served', async () => {
         assert.equal(await nav(where), plain.replace(link, `${link} aria-current="page"`), where)
     }
     for (const where of ['/api/nope', '/api/boards/zz', '/api/runs/12', '/api/players/0/ban']) assert.equal((await fetch(base + where)).status, 404, where)
+})
+
+test('desktop login redirects to loopback and requires both halves exactly once', async () => {
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    const url = `${base}/login/desktop?code=${code}&port=`
+    for (const bad of ['', '80', '65536', '1234@other.org', '1234/other']) {
+        assert.equal((await fetch(url + bad, { redirect: 'manual' })).status, 400)
+    }
+    const begun = await fetch(url + '49152', { redirect: 'manual' })
+    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!
+    const state = new URL(begun.headers.get('location')!).searchParams.get('state')!
+    const back = await fetch(`${base}/login/discord?code=27&state=${state}`, { headers: { cookie }, redirect: 'manual' })
+    assert.equal(back.status, 302)
+    const location = back.headers.get('location')!
+    const ticket = location.split('/').at(-1)!
+    assert.match(ticket, /^[a-f0-9]{64}$/)
+    assert.equal(location, `http://127.0.0.1:49152/login/${code}/${ticket}`)
+    const redeem = async (body: object) => (await call('POST', '/login/token', '', body)).body
+    assert.deepEqual(await redeem({ secret }), { waiting: true })
+    assert.deepEqual(await redeem({ secret, ticket: '0'.repeat(64) }), { waiting: true })
+    assert.deepEqual(await redeem({ secret: '0'.repeat(64), ticket }), { waiting: true })
+    assert.equal((await fetch(base + '/login/confirm', { method: 'POST', body: new URLSearchParams({ code, ticket }) })).status, 400)
+    assert.match((await redeem({ secret, ticket })).token, /^[a-f0-9]{64}$/)
+    assert.deepEqual(await redeem({ secret, ticket }), { waiting: true })
 })
