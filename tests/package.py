@@ -169,16 +169,8 @@ def mac(folder):
         subprocess.run(['open', f'breezyaim://replay/{GOOD}'], check=True)
         until('a link reaches the open game', lambda: any('/scene' in a for a in asked))
         time.sleep(3)
-        def close():
-            check('the game stays open', subprocess.run(['pkill', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim']).returncode == 0)
-            until('it closes', lambda: subprocess.run(['pgrep', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim'], capture_output=True).returncode == 1)
-        close()
-        # A double-click on a shared replay.
+        # A replay stays on screen until the player leaves it, so the next one has to replace it.
         shared = folder / 'from a friend/Größe 1.breezy'
-        ask = 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(a[0])).path.js }'
-        opener = subprocess.run(['osascript', '-l', 'JavaScript', '-e', ask, shared], capture_output=True, text=True)
-        check('macOS opens shared replays with the game', opener.stdout.strip() == str(app), opener.stdout + opener.stderr)
-
         def reaches(name, *words):
             # macOS notes when a file is read if it changed since the last time, which shows that the game got it.
             os.utime(shared, (1e9, 1.1e9))
@@ -187,14 +179,22 @@ def mac(folder):
             subprocess.run([*words, shared], check=True)
             until(name, lambda: shared.stat().st_atime > 1.1e9)
             time.sleep(3)
-            close()
-        # A game that shows a replay keeps the next one for later, so this one starts in the scenario browser.
+        reaches('a shared replay replaces the one on screen', 'open')
         asked.clear()
-        subprocess.run(first, check=True)
-        until('the game is open again', lambda: f'/api/runs/{MISSING}' in asked)
-        time.sleep(2)
-        reaches('a shared replay reaches the open game', 'open')
+        subprocess.run(['open', f'breezyaim://replay/{GOOD}'], check=True)
+        until('and a link replaces that', lambda: any('/scene' in a for a in asked))
+        time.sleep(3)
+        def close():
+            check('the game stays open', subprocess.run(['pkill', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim']).returncode == 0)
+            until('it closes', lambda: subprocess.run(['pgrep', '-f', 'BreezyAim.app/Contents/MacOS/BreezyAim'], capture_output=True).returncode == 1)
+        close()
+        # A double-click on a shared replay.
+        ask = 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(a[0])).path.js }'
+        opener = subprocess.run(['osascript', '-l', 'JavaScript', '-e', ask, shared], capture_output=True, text=True)
+        check('macOS opens shared replays with the game', opener.stdout.strip() == str(app), opener.stdout + opener.stderr)
+
         reaches('a shared replay opens a closed game', *first[:-1])
+        close()
 
 
 def windows(folder):

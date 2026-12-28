@@ -349,6 +349,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
         }
         g.graph = v.graph
         g.show_mouse = v.show_mouse
+        if g.linked() { return finished }
         redraw = redraw || v.running() || v != before
         if was && !v.running() { g.sound.stop(); g.sound.rest(g.look) }
         if !was && v.running() {

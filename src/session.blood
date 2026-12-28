@@ -130,6 +130,7 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
         g.look = move mine
         if g.closed { return .Exit }
         g.load_images()?
+        if g.linked() { return .Library }
     }
 }
 

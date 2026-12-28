@@ -770,6 +770,7 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
     let start = std.sys.Clock.now()
     let last = start
     loop {
+        if g.linked() { return .Library }
         // A new personal best has just gone up.
         if chart.online && g.shelf.board.id.is_empty() { g.shelf.board.fetch(q, r.entry.variant, true) }
         let e = if chart.party_ms >= PARTY_MS || g.desk.is_empty() { g.board_event(q, chart.online && !chart.settings && g.shelf.board.pending || g.shelf.board.sending(r.shown_id()))? }
