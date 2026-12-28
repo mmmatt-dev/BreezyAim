@@ -98,7 +98,11 @@ jobs:
     # The oldest macOS that the game runs on.
     runs-on: macos-15
     timeout-minutes: 20
-    steps:
+    outputs:
+      began: ${{ steps.began.outputs.began }}
+    steps: &mac-steps
+      - id: began
+        run: echo began=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -118,6 +122,15 @@ jobs:
           name: BreezyAim-mac
           path: build/package/BreezyAim-*.dmg
           if-no-files-found: error
+
+  # GitHub's Macs are free, but sometimes it has none for us and drops the job after 15 minutes. Blacksmith's cost money, so this
+  # only runs if that one never began. A test that failed there has to be looked at instead.
+  mac-spare:
+    needs: [plan, mac]
+    if: ${{ !cancelled() && needs.plan.outputs.version && needs.mac.result != 'success' && needs.mac.outputs.began != 'true' }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 20
+    steps: *mac-steps
 
   windows:
     needs: plan
@@ -146,9 +159,12 @@ jobs:
       - run: npx wrangler deploy --dry-run
 
   release:
-    needs: [plan, test, web, mac, windows]
-    # Only `main` goes to players.
-    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    needs: [plan, test, web, mac, mac-spare, windows]
+    # Only `main` goes to players, and only if everything passed.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && !inputs.dry_run && needs.test.result == 'success' &&
+      needs.web.result == 'success' && needs.windows.result == 'success' &&
+      (needs.mac.result == 'success' || needs.mac-spare.result == 'success')
     # GitHub's own machine, because this job has the key that players' games trust.
     runs-on: ubuntu-latest
     timeout-minutes: 10
