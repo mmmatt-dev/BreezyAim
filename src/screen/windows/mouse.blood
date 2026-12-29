@@ -7,6 +7,8 @@ namespace screen.windows
 
 /// More than half a second of an 8,000 Hz mouse.
 const STEPS: u64 = 4096
+/// The last of them are only for buttons and the wheel.
+const SPARE: u64 = 256
 
 /// What the two threads share, in C memory. Everything after `lock` belongs to whoever holds it.
 @derive(Copy) @repr(C) pub struct Ring {
@@ -54,6 +56,16 @@ fn listen(r: std.ffi.MutPtr<Ring>) needs { Win, std.Unsafe } {
     let _ = Win.destroy(window)
 }
 
+@derive(Copy, Eq) enum Keep { Add, Join, Lose }
+
+/// What to do with a step when `waiting` others are, the newest of which is `last`. When the game has stood still for half a second, join
+/// steps rather than lose any distance, and leave room for presses. A lost release would keep the player firing.
+fn keep(waiting: u64, last: Step, step: Step) -> Keep {
+    if waiting < STEPS - SPARE { return .Add }
+    if step.buttons == 0 && last.buttons == 0 { return .Join }
+    if waiting < STEPS { .Add } else { .Lose }
+}
+
 /// Keep one step. A tablet or remote desktop says where it is instead of how far it moved, which is no use for aiming.
 fn note(r: std.ffi.MutPtr<Ring>, raw: Raw, at: i64) needs { Win, std.Unsafe } {
     let absolute = (raw.flags & 1) != 0
@@ -63,14 +75,13 @@ fn note(r: std.ffi.MutPtr<Ring>, raw: Raw, at: i64) needs { Win, std.Unsafe } {
     let state = r.read()
     let wake: u64 = if state.waits != 0 { state.game } else { 0 }
     if state.aiming != 0 {
-        if state.written - state.read == STEPS {
-            // The game has stood still for half a second. Join steps rather than lose any distance.
-            let last = step_at(r, state.written - 1)
-            let old = last.read()
-            if step.buttons == 0 && old.buttons == 0 { step.dx += old.dx; step.dy += old.dy; last.write(step) }
-        } else {
-            step_at(r, state.written).write(step)
-            state.written += 1
+        let waiting = state.written - state.read
+        // An empty list may still have an old step in this place.
+        let last = if waiting > 0 { step_at(r, state.written - 1).read() } else { Step {} }
+        match keep(waiting, last, step) {
+            .Add => { step_at(r, state.written).write(step); state.written += 1 }
+            .Join => step_at(r, state.written - 1).write(Step { at: step.at, dx: last.dx + step.dx, dy: last.dy + step.dy })
+            .Lose => {}
         }
     }
     state.waits = 0

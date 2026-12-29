@@ -212,6 +212,13 @@ fn Game.settle(mut g: Game) needs { Stage, std.sys.Clock, std.sys.Fs } {
 /// How long a menu stands still before we tidy up behind it.
 const STILL_MS: u64 = 500
 
+/// How many milliseconds a menu may sleep, or -1 until something happens.
+priv fn patience(shown: bool, trimmed: bool, size: (u32, u32)) -> i32 {
+    // Windows gives a minimized window no size. It can't be drawn until it has one again, and that wakes us.
+    if size.0 == 0 || size.1 == 0 { return -1 }
+    if !shown { 50 } else if trimmed { -1 } else { STILL_MS.to_i32() }
+}
+
 /// Sleep until something happens.
 fn Game.wait(mut g: Game) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
     loop {
@@ -226,7 +233,7 @@ fn Game.next_event(mut g: Game) -> screen.Event needs { Stage, std.sys.Clock, st
         if g.desk[0].window.next() is .Some(e) { return e }
         if !g.shown { g.show()? }
         g.settle()
-        g.desk[0].pump(if !g.shown { 50 } else if g.trimmed { -1 } else { STILL_MS.to_i32() })?
+        g.desk[0].pump(patience(g.shown, g.trimmed, g.desk[0].window.size()))?
     }
 }
 
