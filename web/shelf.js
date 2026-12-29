@@ -237,7 +237,7 @@ async function pack(name, paths, far = () => {}) {
 const PAGE = 100
 let shown = PAGE
 
-const runsIn = all => all.filter(p => p.startsWith(RUNS) && /\.(aat|breezy)$/.test(p)).sort().reverse()
+const runsIn = all => all.filter(p => p.startsWith(RUNS) && /\.breezy$/.test(p)).sort().reverse()
 
 async function show() {
     const all = await files.list(), names = runsIn(all), rows = []
@@ -277,7 +277,7 @@ by('more').onclick = () => { shown += PAGE; show() }
 
 /** What a restore put aside before it replaced anything. */
 function showCopies(all) {
-    const kept = all.filter(p => p.startsWith(COPIES) || p.startsWith(RUNS) && /\.(aat|breezy)\.damaged/.test(p)).sort().reverse()
+    const kept = all.filter(p => p.startsWith(COPIES) || p.startsWith(RUNS) && /\.breezy\.damaged/.test(p)).sort().reverse()
     by('copies').hidden = !kept.length
     by('copies').querySelector('tbody').replaceChildren(...kept.map(path => {
         const row = document.createElement('tr'), name = last(path), take = async () => new File([await files.read(path)], name)

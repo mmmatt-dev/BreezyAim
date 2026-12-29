@@ -77,7 +77,8 @@ test "a tall page cuts off the sides and keeps the size of the target" {
 
 test "a run from the leaderboards has to match its scenario" {
     provide { std.sys.Host } {
-        let raw = std.sys.Fs.read("tests/runs/${WATCHED[0]}.aat")?
+        let file = std.sys.Fs.read("tests/runs/${WATCHED[0]}.breezy")?
+        let raw = file.view_of()[library_offset(file)?..].to_vec()
         let scene = std.sys.Fs.read("tests/runs/scenarios/72f0a65b878bfc41d309.json")?
         let other = std.bytes.Bytes.new()
         other.push_str(std.text.from_utf8_lossy(scene).replace("60000", "50000"))

@@ -228,7 +228,7 @@ test "an export has the account and each replay, and never leaves half of one" {
             assert o.refusal("export-account", "{}")?.contains("Log in")
             log_in_as(o, "a")?
             let done = o.export("$home/mine")?
-            assert done.replays == 1 && std.sys.Fs.read_text("$home/mine/replays/$run.aat")? == "replay bytes"
+            assert done.replays == 1 && std.sys.Fs.read("$home/mine/replays/$run$SHARED")? == breezy_file(SHARED_FORMAT, [], std.bytes.of_str("replay bytes"))
             assert std.json.Value.parse(std.sys.Fs.read_text("$home/mine/account.json")?)?.get("player")?.get("id")?.as_u64() == .Some(7)
             for _ in 0..2u64 { assert !o.refusal("export-account", "{\"path\":\"$home/half\"}")?.is_empty() && !std.sys.Fs.exists("$home/half")? }
             // Never on top of something else.

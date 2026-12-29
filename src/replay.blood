@@ -1,4 +1,4 @@
-/// The replay payload inside `.breezy`, also used directly by leaderboards and older `.aat` files. All numbers are little-endian.
+/// The replay payload inside `.breezy`, also used directly by leaderboards. All numbers are little-endian.
 ///
 /// | Bytes | |
 /// |---|---|
@@ -166,49 +166,4 @@ fn open_replay(run: str, raw: [u8], h: Head, s: Scene) -> Saved fails { Problem 
     let rules = meta.rules.played(h.elapsed)?
     let events = unpack_inputs(raw[start..end], h.events) ?? { fail damaged() }
     Saved { meta: meta, rules: rules, events: events }
-}
-
-/// Before `FORMAT`, a replay was a line of JSON with the whole scenario in it, then the inputs and some more in zstd.
-fn is_old(raw: [u8]) -> bool { !raw.is_empty() && raw[0] == '{' }
-
-@derive(std.Json, Copy)
-struct OldExtra { bytes: u64 }
-
-@derive(std.Json)
-struct OldMeta {
-    /// Rules and the look at the time, in one object.
-    @std.Json(raw: true) config: str,
-    summary: Summary, kind: str, input_hash: str = "", complete: bool
-    /// When pictures were shown, at the end of the file. Nothing uses them any more.
-    pictures: Option<OldExtra> = .None
-}
-
-fn OldMeta.now(m: OldMeta, run: str) -> Meta fails { Problem } {
-    let rules = std.json.decode<Rules>(m.config) ?? { fail damaged() }
-    let look = Look.defaults()
-    look.read(std.json.Value.parse(m.config) ?? std.json.Value.Null, false)?
-    Meta { run: run.clone(), rules: rules, look: look.saved(), summary: m.summary.clone(), kind: m.kind.clone(), complete: m.complete }
-}
-
-fn open_old(run: str, raw: [u8]) -> Saved fails { Problem } {
-    let (saved, checksum) = unpack_old(run, raw)?
-    if hex(std.crypto.sha256(event_bytes(saved.events))) != checksum { fail Problem { message: "Input checksum mismatch" } }
-    saved
-}
-
-/// Without looking at the checksum of its inputs, which comes with it.
-fn unpack_old(run: str, raw: [u8]) -> (Saved, str) fails { Problem } {
-    let end = std.bytes.find_byte(raw, 0, raw.len(), '\n')
-    if end == raw.len() { fail damaged() }
-    let old = std.json.decode_bytes<OldMeta>(raw[0..end]) ?? { fail damaged() }
-    if old.summary.events > MAX_EVENTS { fail Problem { message: "Invalid event count" } }
-    let size = old.summary.events * EVENT_BYTES
-    let extra = if old.pictures is .Some(x) { x.bytes } else { 0 }
-    if extra >= raw.len() - end - 1 { fail damaged() }
-    let packed = std.compress.zstd.decompress(raw[end + 1..raw.len() - extra], size) ?? { fail damaged() }
-    if packed.len() != size { fail damaged() }
-    let events = unpack_events(packed)
-    let meta = old.now(run)?
-    let rules = meta.rules.played(meta.summary.elapsed_ms)?
-    (Saved { meta: meta, rules: rules, events: events }, old.input_hash.clone())
 }

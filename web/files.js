@@ -1,7 +1,7 @@
 // The player's files, in IndexedDB by path. The game sees the same folders as on a desktop, under /aim.
 export const RUNS = '/aim/runs/'
 const SCENE = /^[0-9a-f]{20}\.json$/
-const NAME = /^\d{8}T\d{12}Z-[0-9a-f]{6}\.(?:aat|breezy)$/
+const NAME = /^\d{8}T\d{12}Z-[0-9a-f]{6}\.breezy$/
 /** The name of a lock that every open game shares, and a restore has to itself. */
 const LOCK = 'breezyaim-library'
 let db, last = new Uint8Array(0)
@@ -37,14 +37,11 @@ const text = bytes => new TextDecoder().decode(bytes)
 // A zero-length scenario reference identifies a private library run.
 const privateRun = bytes => bytes.length >= 8 && text(bytes.subarray(0, 3)) === 'BZY' && bytes[3] === 2 && bytes.subarray(4, 8).every(b => b === 0)
 
-/** What a run says about itself. `src/replay.blood` describes where. `scene` is the ID of its scenario, which older files hold themselves. */
+/** What a run says about itself. `src/replay.blood` describes where. `scene` is the ID of its scenario. */
 export function about(bytes) {
     try {
-        if (privateRun(bytes)) bytes = bytes.subarray(8)
-        if (bytes[0] === 123) {
-            const line = JSON.parse(text(bytes.subarray(0, bytes.indexOf(10))))
-            return { score: line.kind === 'player' ? line.summary.score_pct : null, complete: line.complete, name: line.config.base.name }
-        }
+        if (!privateRun(bytes)) return null
+        bytes = bytes.subarray(8)
         if (text(bytes.subarray(0, 3)) !== 'AAT' || bytes[3] !== 1) return null
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), scene = Array.from(bytes.subarray(4, 14), b => b.toString(16).padStart(2, '0')).join('')
         return { score: bytes[46] & 2 ? view.getFloat64(47, true) : null, complete: !!(bytes[46] & 1), scene }
@@ -58,7 +55,6 @@ export const sceneOf = id => `${RUNS}scenarios/${id}.json`
 
 /** What the scenario of a run is called. */
 export async function titled(meta) {
-    if (!meta.scene) return meta.name
     try { return JSON.parse(text(await read(sceneOf(meta.scene)))).base.name } catch { return 'Missing scenario' }
 }
 
@@ -107,7 +103,6 @@ export async function add(list) {
     // The scenarios first, wherever they are, because the runs need them.
     for await (const { name: path, size, bytes, file } of loose(list)) {
         const name = path.split('/').pop()
-        if (NAME.test(name) && size <= MOST && name.endsWith('.aat')) continue
         if (SCENE.test(name) && size <= MOST) { const id = sceneOf(name.slice(0, 20)); if (!await read(id)) await store(id, await bytes()) }
         else if (/\.json$/i.test(name) && size <= 8 << 20) { await store(`/aim/inbox/${name}`, await bytes()); said.scenarios++ }
         else if (file && /\.(breezybackup|zip)$/i.test(name)) said.later.push(file)
@@ -125,9 +120,8 @@ export async function add(list) {
         const name = path.split('/').pop()
         if (!NAME.test(name) || size > MOST) continue
         const raw = await bytes()
-        if (name.endsWith('.breezy') && !privateRun(raw)) continue
-        const other = name.slice(0, name.lastIndexOf('.')) + (name.endsWith('.aat') ? '.breezy' : '.aat')
-        const about_ = about(raw), mine = about_ && (await read(RUNS + name) ?? await read(RUNS + other))
+        if (!privateRun(raw)) continue
+        const about_ = about(raw), mine = about_ && await read(RUNS + name)
         if (!about_) said.refused.push(name)
         else if (mine) { if (same(mine, raw)) said.had++; else said.differ.push(name) }
         else if (about_.scene && !await read(sceneOf(about_.scene))) said.alone.push(name)

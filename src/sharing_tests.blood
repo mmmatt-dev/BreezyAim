@@ -300,7 +300,7 @@ test "adjusted built-ins travel by ID and tuning and only open with the exact va
     }
 }
 
-test "private breezy files and legacy runs restore together with one copy of a scenario" {
+test "private breezy files restore with one copy of each scenario" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let home = fresh("mixed-replays")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
@@ -313,7 +313,7 @@ test "private breezy files and legacy runs restore together with one copy of a s
             let new = "$home/new"
             assert restore(new, read_backup(backup.path)?, Chosen.portable(), .Keep)?.part("runs").added == 4
             let runs = Runs.open(new)?
-            assert runs.rows.len() == 4 && std.sys.Fs.list("$new/runs/scenarios")?.len() == 1
+            assert runs.rows.len() == 4 && std.sys.Fs.list("$new/runs/scenarios")?.len() == 2
             let s = runs.load(row.run)?
             assert s.meta.summary.digest == row.digest && s.shared()?.byte(3) == SHARED_FORMAT
             let _ = s.replay(0, 0)?

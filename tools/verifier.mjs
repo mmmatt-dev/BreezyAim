@@ -37,8 +37,9 @@ export function verifier(module) {
 
 /** A replay, its scenario if that is a file of its own, and what that is called. */
 function read(file) {
-  const replay = fs.readFileSync(file);
-  if (replay[0] === 123) return { replay, name: JSON.parse(replay.subarray(0, replay.indexOf(10))).config.base.name };
+  const bytes = fs.readFileSync(file);
+  if (bytes.toString("hex", 0, 8) !== "425a590200000000") throw new Error("Expected a private .breezy run");
+  const replay = bytes.subarray(8);
   const scenario = fs.readFileSync(path.join(path.dirname(file), "scenarios", `${replay.toString("hex", 4, 14)}.json`));
   return { replay, scenario, name: JSON.parse(scenario).base.name };
 }
@@ -74,7 +75,7 @@ if (args[0] === "--first") {
 } else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const at = args.indexOf("--against");
   const files = [args[0], ...(at > 0 ? args.splice(at, 2).slice(1) : [])];
-  const replays = args.slice(1).flatMap(f => fs.statSync(f).isDirectory() ? fs.readdirSync(f).filter(n => n.endsWith(".aat")).sort().map(n => path.join(f, n)) : [f]);
+  const replays = args.slice(1).flatMap(f => fs.statSync(f).isDirectory() ? fs.readdirSync(f).filter(n => n.endsWith(".breezy")).sort().map(n => path.join(f, n)) : [f]);
   const modules = files.map(load);
   let failed = 0;
   for (const file of replays) {

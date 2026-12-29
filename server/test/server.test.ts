@@ -669,16 +669,16 @@ test('logging out everywhere ends every login of one player', async () => {
 
 test('files that could not be deleted are deleted later, but not ones that are still being uploaded', async () => {
     await stored(async env => {
-        for (const [key, after] of [['left/behind.aat', 0], ['just/coming.aat', Date.now() + 3_600_000]] as const) {
+        for (const [key, after] of [['left/behind', 0], ['just/coming', Date.now() + 3_600_000]] as const) {
             await env.REPLAYS.put(key, 'x')
             await env.DB.prepare('INSERT INTO trash (key, after) VALUES (?, ?)').bind(key, after).run()
         }
     })
     await call('DELETE', '/api/scores', await logIn('42'))
     await stored(async env => {
-        assert.equal(await env.REPLAYS.head('left/behind.aat'), null)
-        assert.ok(await env.REPLAYS.head('just/coming.aat'))
-        assert.deepEqual((await env.DB.prepare('SELECT key FROM trash').all()).results, [{ key: 'just/coming.aat' }])
+        assert.equal(await env.REPLAYS.head('left/behind'), null)
+        assert.ok(await env.REPLAYS.head('just/coming'))
+        assert.deepEqual((await env.DB.prepare('SELECT key FROM trash').all()).results, [{ key: 'just/coming' }])
     })
 })
 
@@ -733,9 +733,9 @@ test('an upload that is still arriving when its player leaves, deletes the score
     assert.equal(gone.status, 401)
     await stored(async env => {
         assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM runs WHERE player = ?').bind(id).first('n'), 0)
-        assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM trash WHERE key <> 'just/coming.aat'").first('n'), 0)
+        assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM trash WHERE key <> 'just/coming'").first('n'), 0)
         const kept = new Set((await env.DB.prepare('SELECT replay_key FROM runs').all<{ replay_key: string }>()).results.map(r => r.replay_key))
-        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !/^(groups|scenarios)\//.test(key)), ['just/coming.aat'])
+        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !/^(groups|scenarios)\//.test(key)), ['just/coming'])
     })
 })
 

@@ -3,6 +3,6 @@
 .tools/
 .blood/
 *.sce
-*.aat
-!/tests/runs/*.aat
+*.breezy
+!/tests/runs/*.breezy
 .wrangler/

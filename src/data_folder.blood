@@ -165,7 +165,7 @@ fn keep_note(folder: str, copying: bool) needs { std.sys.Fs } fails { std.sys.Io
 
 fn last_run(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let last = ""
-    for path in files_in(home, "runs")? { last = path["runs/".len()..path.len() - 4].clone() }
+    for path in files_in(home, "runs")? { last = run_stem(path["runs/".len()..]) }
     last
 }
 

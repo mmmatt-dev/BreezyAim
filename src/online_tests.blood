@@ -24,8 +24,8 @@ test "a submitted replay keeps the run and nothing about the player's computer" 
     provide { std.sys.Host } {
         let runs = Runs { folder: "tests/runs" }
         for file in std.sys.Fs.list(runs.folder)? {
-            if !file.name.ends_with(".aat") { continue }
-            let mine = runs.load(file.name.replace(".aat", ""))?
+            if !file.name.ends_with(".breezy") { continue }
+            let mine = runs.load(file.name.replace(".breezy", ""))?
             mine.meta.look = "{\"wall_image\":\"/home/someone/wall.png\"}"
             let raw = mine.public_copy()
             let scene = mine.meta.rules.scene()

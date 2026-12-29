@@ -280,47 +280,29 @@ fn write_scene(folder: str, s: Scene) needs { std.sys.Fs } fails { std.sys.IoErr
     std.sys.Fs.write_atomic(path, text)?
 }
 
-fn run_file(path: str) -> bool { path.ends_with(SHARED) || path.ends_with(".aat") }
+fn run_file(path: str) -> bool { path.ends_with(SHARED) }
 
-fn run_stem(name: str) -> str { name[..name.len() - (if name.ends_with(SHARED) { SHARED.len() } else { 4 })].clone() }
+fn run_stem(name: str) -> str { name[..name.len() - SHARED.len()].clone() }
 
-fn run_path(folder: str, run: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = "$folder/$run$SHARED"
-    if std.sys.Fs.exists(path)? { path } else { "$folder/$run.aat" }
-}
-
-/// Legacy files have no envelope. Never treat a shared copy as a private library entry.
+/// Only a private run has no scenario data before the replay payload.
 fn library_offset(raw: [u8]) -> u64 fails { Problem } {
-    if raw.is_empty() || raw[0] != 'B' { return 0 }
-    if raw.len() < SHARED_HEAD || raw[1] != 'Z' || raw[2] != 'Y' || raw[3] != SHARED_FORMAT || std.bytes.load_u32_le(raw, 4) != 0 { fail damaged() }
+    if raw.len() < SHARED_HEAD || raw[0] != 'B' || raw[1] != 'Z' || raw[2] != 'Y' || raw[3] != SHARED_FORMAT || std.bytes.load_u32_le(raw, 4) != 0 { fail damaged() }
     SHARED_HEAD
 }
 
 fn read_meta(folder: str, run: str) -> Meta needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let path = run_path(folder, run)?
+    let path = "$folder/$run$SHARED"
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let head = std.bytes.Bytes.new()
     std.sys.Fs.read_at(fd, 0, 65536, mut head)?
-    if !is_old(head) {
-        let offset = library_offset(head)?
-        let h = read_head(head.view_of()[offset..])?
-        if h.notes > MOST_NOTES { fail damaged() }
-        let need = HEAD_BYTES + h.notes + offset
-        if head.len() < need { head.clear(); std.sys.Fs.read_at(fd, 0, need, mut head)? }
-        return read_notes(run, head.view_of()[offset..], h, read_scene(folder, h.scene)?)?
-    }
-    let end = std.bytes.find_byte(head, 0, head.len(), '\n')
-    // An imported map can make the line much longer than usual.
-    let size: u64 = 65536
-    while end >= head.len() && head.len() >= size && size < 16777216 {
-        size *= 4
-        head.clear()
-        std.sys.Fs.read_at(fd, 0, size, mut head)?
-        end = std.bytes.find_byte(head, 0, head.len(), '\n')
-    }
-    let old = std.json.decode_bytes<OldMeta>(head.view_of()[0..end]) ?? { fail damaged() }
-    old.now(run)?
+    let offset = library_offset(head)?
+    let h = read_head(head.view_of()[offset..])?
+    if h.notes > MOST_NOTES { fail damaged() }
+    let need = HEAD_BYTES + h.notes + offset
+    if head.len() < need { head.clear(); std.sys.Fs.read_at(fd, 0, need, mut head)? }
+    if head.len() < need { fail damaged() }
+    read_notes(run, head.view_of()[offset..], h, read_scene(folder, h.scene)?)?
 }
 
 /// Many rows straight from their runs, on every core. In place of an unreadable one, what is wrong with it.
@@ -350,12 +332,11 @@ fn Runs.open(home: str) -> Runs needs { std.tasks.Tasks, std.sys.Fs, std.sys.Std
         }
     }
     let unread: Vec<str> = []
-    let seen: Set<str> = Set.new()
     for file in std.sys.Fs.list(runs.folder)? {
         if !run_file(file.name) { continue }
         let run = run_stem(file.name)
         // Sync tools keep a second copy under a longer name when they can't decide.
-        if !valid_run_id(run) || !seen.insert(run.clone()) { continue }
+        if !valid_run_id(run) { continue }
         if known.remove(run) is .Some(row) { runs.rows.push(row) } else { unread.push(run) }
     }
     let fresh = !unread.is_empty()
@@ -463,62 +444,10 @@ fn valid_run_id(run: str) -> bool {
 
 fn Runs.load(runs: Runs, run: str) -> Saved needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let id = runs.resolve(run)?
-    let file = std.sys.Fs.read(run_path(runs.folder, id)?)?
+    let file = std.sys.Fs.read("${runs.folder}/$id$SHARED")?
     let raw = file.view_of()[library_offset(file)?..]
-    if is_old(raw) { return open_old(id, raw)? }
     let head = read_head(raw)?
     open_replay(id, raw, head, read_scene(runs.folder, head.scene)?)?
-}
-
-@derive(std.Json)
-struct Compacted { packed: u64 = 0, already_small: u64 = 0, left: Vec<str> = [], bytes_before: u64 = 0, bytes_after: u64 = 0 }
-
-/// A replay in today's format, its scenario, and the size it had. The new one gives back exactly the same run.
-struct Repacked { file: std.bytes.Bytes, scene: Scene, before: u64 }
-
-/// `None` if it is already in today's format, or cannot be read.
-fn repack(folder: str, run: str) -> Result<Option<Repacked>, str> needs { std.sys.Fs } {
-    try {
-        let source = std.sys.Fs.read(run_path(folder, run)?)?
-        let raw = source.view_of()[library_offset(source)?..]
-        if !is_old(raw) { read_head(raw)?; return .Ok(.None) }
-        let s = open_old(run, raw)?
-        let scene = s.meta.rules.scene()
-        if scene.id() != s.meta.rules.variant { return .Err("The scenario's ID doesn't match") }
-        let file = write_replay(s.meta, s.events)
-        let back = open_replay(run, file, read_head(file)?, scene)?
-        let same = std.json.encode(back.rules) == std.json.encode(s.rules) && back.meta.summary == s.meta.summary && back.meta.look == s.meta.look
-            && std.json.encode(back.meta.row()) == std.json.encode(s.meta.row()) && event_bytes(back.events).view_of() == event_bytes(s.events).view_of()
-        if same { .Ok(.Some(Repacked { file: move file, scene: scene, before: raw.len() })) } else { .Err("The new file would differ") }
-    } catch {
-        Problem { message } => .Err(message.clone())
-        std.sys.IoError { kind, .. } => .Err(kind.message())
-    }
-}
-
-/// Bring every older replay to today's format. Nothing about a run changes, so the index stays as it is.
-fn Runs.compact(runs: Runs) -> Compacted needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError } {
-    let out = Compacted {}
-    for part in 0..(runs.rows.len() + 255) / 256 {
-        let from = part * 256
-        // The oldest first, so that a scenario ends up with its latest name.
-        let some = runs.rows.view_of()[from..std.num.min(from + 256, runs.rows.len())]
-        let done = std.tasks.par_map_dynamic(some, 1) { row => repack(runs.folder, row.run) }
-        for i in 0..done.len() {
-            match done[i] {
-                .Ok(.None) => { out.already_small += 1 }
-                .Err(why) => { out.left.push("${some[i].run}: $why") }
-                .Ok(.Some(new)) => {
-                    write_scene(runs.folder, new.scene)?
-                    std.sys.Fs.write_atomic("${runs.folder}/${some[i].run}.aat", new.file)?
-                    out.packed += 1
-                    out.bytes_before += new.before
-                    out.bytes_after += new.file.len()
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Simulate a saved run again. It must match its recorded result.

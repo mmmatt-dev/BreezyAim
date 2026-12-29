@@ -12,7 +12,7 @@ Replays keep mouse motion at 1000 Hz. A mouse at that rate or below is saved as 
 
 ## The file
 
-A `.breezy` replay begins with `BZY`, a version byte and the length of the scenario data as a little-endian 32-bit integer. The scenario data comes next, then the replay payload. Older binary `.aat` files and leaderboard submissions use the payload directly.
+A `.breezy` replay begins with `BZY`, a version byte and the length of the scenario data as a little-endian 32-bit integer. The scenario data comes next, then the replay payload. Leaderboard submissions use the payload directly.
 
 | Version | Scenario data | Use |
 |---|---|---|
@@ -58,16 +58,6 @@ These come from strangers, so opening one checks more than a saved replay needs:
 - The settings in it are thrown away unread, because some are paths to pictures.
 
 The [replay viewer](development.md#the-replay-viewer) on the website makes the same checks with the same code. It is watched from memory and never saved with the player's runs. Give a new layout its own `SHARED_FORMAT`, and keep reading the old one, because players keep these files.
-
-## Older replays
-
-Files from before this still load. To shrink them too, run:
-
-```sh
-./aim compact
-```
-
-It replaces a file only after unpacking the new one and finding exactly the same inputs, settings and results. Unlike new runs, they are not moved to 1000 Hz. The times at which pictures were shown, which some have, are dropped. Runs it left alone are listed in `left` with the reason. Versions of the game from before this format cannot read the result.
 
 ## Changing it
 

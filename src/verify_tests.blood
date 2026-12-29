@@ -124,31 +124,23 @@ priv fn turned_away(raw: [u8], scene: [u8]) -> bool { (try check_replay(raw, sce
 
 test "a check accepts real replays, and refuses damaged and edited ones" {
     provide { std.sys.Host } {
-        // Two from before replays had a scenario of their own, and one from after.
         for id in ["20261227T173837594795Z-e1b4cd", "20261227T170157814254Z-d446aa", "20261227T170028146720Z-8596c2"] {
-            let raw = std.sys.Fs.read("tests/runs/$id.aat")?
+            let file = std.sys.Fs.read("tests/runs/$id.breezy")?
+            let raw = file.view_of()[library_offset(file)?..].to_vec()
             let saved = Runs { folder: "tests/runs" }.load(id)?
-            let old = is_old(raw)
-            let scene = std.bytes.Bytes.new()
-            if !old { scene.push_bytes(std.sys.Fs.read(scene_path("tests/runs", read_head(raw)?.scene))?) }
+            let scene = std.sys.Fs.read(scene_path("tests/runs", read_head(raw)?.scene))?
             assert check_replay(raw, scene)? == std.json.encode(saved.meta.summary)
-            let start = if old { std.bytes.find_byte(raw, 0, raw.len(), '\n') + 1 } else { HEAD_BYTES + read_head(raw)?.notes }
+            let start = HEAD_BYTES + read_head(raw)?.notes
             assert turned_away(raw[0..start], scene) && turned_away(raw[0..raw.len() - 1], scene) && turned_away([], scene)
-            // One wrong bit in the inputs. Some older replays end with when pictures were shown, which nothing reads.
-            let notes = if old { json(std.text.from_utf8_lossy(raw[..start])) } else { std.json.Value.Null }
-            let unread = if notes.get_view("pictures") is .Some(x) { (number_arg(x, "bytes") ?? 0.0).to_u64() } else { 0 }
             for i in 0..12u64 {
                 let bad = raw.clone()
-                let at = start + i * (raw.len() - unread - start) / 12
+                let at = start + i * (raw.len() - start) / 12
                 bad[at] = bad[at] ^ 4
                 assert turned_away(bad, scene)
             }
-            if !old {
-                // Another scenario than the one that was played, or none.
-                let text = std.text.from_utf8(scene.view_of().to_vec()) ?? { fail Problem { message: "Not text" } }
-                let easier = text.replace("\"size\":100.0", "\"size\":300.0")
-                assert easier != text && turned_away(raw, std.bytes.of_str(easier)) && turned_away(raw, [])
-            }
+            let easier = saved.meta.rules.scene()
+            easier.size += 1.0
+            assert turned_away(raw, std.bytes.of_str(std.json.encode(easier))) && turned_away(raw, [])
             // A better score than the run had, with everything else in order.
             let better = Meta { summary: Summary { score_pct: 99.5, ..saved.meta.summary.clone() }, ..saved.meta.clone() }
             let whole = saved.meta.rules.scene()
