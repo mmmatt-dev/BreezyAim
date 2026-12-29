@@ -17,5 +17,7 @@ test "a link to a group only names one on our own server" {
         "https://breezy.test.other/g/$id", "https://other/g/$id", "$site/g/../${id[3..]}", "$site/g/$id?x"] {
         assert linked_group_id(bad, site).is_none()
     }
+    for host in [SERVER, OLD_SERVER] { assert linked_group_id("$host/g/$id", SERVER) == .Some(id.clone()) && linked_group_id("$host/g/$id", site).is_none() }
+    assert linked_group_id("$OLD_SERVER/g/$id/", SERVER).is_none()
     assert linked_group_id("/g/$id", "").is_none() && linked_group_id("$site/g/$id", "").is_none()
 }

@@ -5,6 +5,8 @@ namespace aim
 
 /// Where the leaderboards are. `AIM_SERVER` names another.
 const SERVER: str = "https://breezyaim.com"
+/// Still serves the same site. Games from before the move use it.
+const OLD_SERVER: str = "https://breezyaim.mmmattaus.workers.dev"
 const LOGIN_WAIT_MS: u64 = 600000
 const LOGIN_ASK_MS: u64 = 2000
 
@@ -28,7 +30,7 @@ fn is_local(server: str) -> bool {
 
 /// Both official addresses serve the same Worker. Keep the original key for logins and pending uploads.
 fn Online.token_path(o: Online) -> str {
-    let key = if o.server == "https://breezyaim.com" { "https://breezyaim.mmmattaus.workers.dev" } else { o.server.clone() }
+    let key = if o.server == SERVER { OLD_SERVER.clone() } else { o.server.clone() }
     "${o.home}/online/${sha(key)[0..16]}.header"
 }
 

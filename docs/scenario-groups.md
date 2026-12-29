@@ -42,7 +42,7 @@ To send just one scenario of your own, select it, click **Save or share** and ch
 | --- | --- |
 | A scenario you have | Nothing. You keep your own name for it. |
 | A scenario you have, but one of you changed how it plays | The game asks. **Keep mine** leaves yours alone. **Use theirs** replaces it and keeps your name. Your old runs stay, but belong to the version you played. |
-| Another scenario with the same name as one of yours | You have both, each with its own scores. The list shows the last four characters of the ID beside each, such as `Warm up drill #4b5c`. In the CLI and MCP, use the whole ID. |
+| Another scenario with the same name as one of yours | You have both, each with its own scores. The list shows the last four characters of the ID beside each, such as `Warm up drill #4b5c`. In the CLI and MCP, use the whole ID. If the other one is built in, it has the **Breezy** label instead, and its name alone means the built-in one. |
 | A group you got before, or one with the same name and scenarios | New scenarios join the end of your group. Nothing leaves it, and it keeps your name and order. |
 | Another group with the same name as one of yours | Theirs gets a number, such as `Warm up (2)`, because groups are found by name. |
 | A built-in scenario that only a newer version of the game has | It shows up in the group once you update. |
@@ -58,7 +58,7 @@ To send just one scenario of your own, select it, click **Save or share** and ch
 ./aim group move "Warm up" --scenario NAME --position 1
 ./aim share-group "Warm up"                      # prints a link, and updates it the next time
 ./aim share-group "Warm up" --stop
-./aim import-group https://breezyaim.mmmattaus.workers.dev/g/ID
+./aim import-group https://breezyaim.com/g/ID
 ```
 
 The MCP tools are `export_scenario_group`, `import_scenario_group`, `share_scenario_group` and `edit_scenario_group`. Without `--update`, scenarios that differ are listed in `changed` and stay as they are. Exporting lists tuning that isn't in the file in `tuning_left_out`.

@@ -180,10 +180,10 @@ fn catalogue(home: str, launch: Option<(str, Setup)>) -> Catalogue needs { std.s
         }
     }
     for i in 0..out.entries.len() { if out.entries[i].level == OWN_LEVEL { out.entries[i].kind = parent_kind(out.entries, i) } }
-    // Two can share a name. The end of the ID, which is random, tells them apart.
+    // Two can share a name. The end of the ID, which is random, tells them apart. Built-in ones have their label instead.
     for i in 0..out.entries.len() {
         let name = std.text.lower(out.entries[i].base.name)
-        if out.entries[i].base.id is .Some(id) && out.entries.any({ e => e.key != out.entries[i].key && std.text.lower(e.base.name) == name }) {
+        if !out.entries[i].base.builtin() && out.entries[i].base.id is .Some(id) && out.entries.any({ e => e.key != out.entries[i].key && std.text.lower(e.base.name) == name }) {
             out.entries[i].name = "${cut(out.entries[i].name, 30)} #${ascii(id[id.floor_char_boundary(id.len().saturating_sub(4))..])}"
         }
     }

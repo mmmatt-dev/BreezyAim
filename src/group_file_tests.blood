@@ -93,6 +93,23 @@ test "a group keeps its order, and nothing like a playlist gets in" {
     }
 }
 
+test "a scenario named like a built-in one keeps its name, and only the built-in one has the label" {
+    provide { std.sys.Host } {
+        let home = fresh("built-in name")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let copy = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+        let own = Scenario { name: "Snapglide", ..copy.clone() }
+        keep_scenario(home, own)?
+        assert lookup(home, "snapglide")?.builtin() && !lookup(home, own.id ?? "")?.builtin()
+        let shown = catalogue(home, .None)?.entries.filter { e => e.base.name == "Snapglide" }
+        assert shown.len() == 2
+        for e in shown {
+            assert e.base.builtin() == (e.base.verified == .Some(true))
+            assert if e.base.builtin() { e.name == "Snapglide" } else { e.name.starts_with("Snapglide #") }
+        }
+    }
+}
+
 test "scenarios can share a name, and the player's own scenarios and groups stay" {
     provide { std.sys.Host } {
         let home = fresh("group names")?

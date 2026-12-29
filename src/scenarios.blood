@@ -69,7 +69,8 @@ fn library(home: str) -> Vec<Scenario> needs { std.sys.Fs } fails { Problem, std
         // Older versions could import scenarios from another game, and kept them here.
         if !local.builtin() && local.source != "custom" { continue }
         local.verified = .None
-        if all[..shipped].any({ b => std.text.lower(b.name) == std.text.lower(local.name) }) {
+        // Only old files have no ID. Their name is what tells them from a built-in one.
+        if local.id.is_none() && all[..shipped].any({ b => std.text.lower(b.name) == std.text.lower(local.name) }) {
             local.name = "${local.name} (local)"
         }
         all.push(move local)
@@ -77,12 +78,13 @@ fn library(home: str) -> Vec<Scenario> needs { std.sys.Fs } fails { Problem, std
     all
 }
 
-/// A scenario by its ID or its name.
+/// A scenario by its ID or its name. A built-in one comes first, so its name always means the same scenario.
 fn lookup(home: str, name: str) -> Scenario needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let want = std.text.lower(name)
     let all = library(home)?
     if all.find_index({ s => s.id == .Some(name.clone()) }) is .Some(i) { return all[i].clone() }
     let found = all.filter { s => std.text.lower(s.name) == want }
+    if found.find_index({ s => s.builtin() }) is .Some(i) { return found[i].clone() }
     if found.is_empty() { refuse("Unknown scenario '$name'. Use list or import first.")? }
     if found.len() > 1 {
         let ids: Vec<str> = []
