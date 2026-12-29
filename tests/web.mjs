@@ -360,9 +360,9 @@ try {
             await mouse('mousePressed', w / 2, h / 2, { button: 'left', buttons: 1, clickCount: 1 })
             await sleep(1500)
             await mouse('mouseReleased', w / 2, h / 2, { button: 'left', clickCount: 1 })
-            await until('the own run is saved', `import('/play/files.js').then(f => f.list()).then(l => l.filter(p => p.endsWith('.aat')).length === ${had.filter(p => p.endsWith('.aat')).length + 1})`)
-            const [path] = (await library()).filter(p => p.endsWith('.aat') && !had.includes(p))
-            const [scene, seed] = await run(`import('/play/files.js').then(f => f.read('${path}')).then(b => [Array.from(b.subarray(4, 14), x => x.toString(16).padStart(2, '0')).join(''), String(new DataView(b.buffer, b.byteOffset).getBigUint64(14, true))])`)
+            await until('the own run is saved', `import('/play/files.js').then(f => f.list()).then(l => l.filter(p => p.endsWith('.breezy')).length === ${had.filter(p => p.endsWith('.breezy')).length + 1})`)
+            const [path] = (await library()).filter(p => p.endsWith('.breezy') && !had.includes(p))
+            const [scene, seed] = await run(`import('/play/files.js').then(f => f.read('${path}')).then(raw => raw.subarray(8)).then(b => [Array.from(b.subarray(4, 14), x => x.toString(16).padStart(2, '0')).join(''), String(new DataView(b.buffer, b.byteOffset).getBigUint64(14, true))])`)
             assert.equal(scene, sent.variant)
             assert.equal(seed === '77', same)
         }

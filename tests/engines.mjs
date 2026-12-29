@@ -96,7 +96,7 @@ async function play(name) {
         await sleep(300)
         await shoot('results')
         const { file, text, id, scene, work } = await page.evaluate(async () => {
-            const files = await import('./files.js'), path = (await files.list()).find(p => p.endsWith('.aat')), bytes = await files.read(path)
+            const files = await import('./files.js'), path = (await files.list()).find(p => p.endsWith('.breezy')), bytes = await files.read(path)
             const { scene } = files.about(bytes), work = window.work.sort((a, b) => a - b)
             return { file: path.split('/').pop(), text: btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')), id: scene, scene: new TextDecoder().decode(await files.read(files.sceneOf(scene))), work: [0.5, 0.99].map(p => work[Math.floor(work.length * p)]) }
         })
@@ -104,7 +104,7 @@ async function play(name) {
         mkdirSync(join(home, 'runs/scenarios'), { recursive: true })
         writeFileSync(join(home, 'runs/scenarios', `${id}.json`), scene)
         writeFileSync(join(home, 'runs', file), Buffer.from(text, 'base64'))
-        const replayed = JSON.parse(execFileSync(join(root, 'aim'), ['summary', file.replace('.aat', '')], { env: { ...process.env, AIM_HOME: home }, encoding: 'utf8' }))
+        const replayed = JSON.parse(execFileSync(join(root, 'aim'), ['summary', file.replace('.breezy', '')], { env: { ...process.env, AIM_HOME: home }, encoding: 'utf8' }))
         assert.equal(replayed.verified, true)
         assert.equal(replayed.complete, true)
         assert.equal(replayed.elapsed_ms, 6000)
