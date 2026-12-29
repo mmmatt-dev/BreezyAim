@@ -1,10 +1,12 @@
-"""Build the browser version into build/web and serve it on this computer.
+"""Build the browser version into build/web and the replay viewer into build/replay, and serve them on this computer.
 
-Pass --no-serve to only build it. The folder is a plain static site that any host can serve. Two headers make the browser's
-clock finer, and `serve` sends them: Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.
+Pass --no-serve to only build them, and --replay to build only the viewer. Both folders are plain static sites that any host can serve.
+Two headers make the browser's clock finer for the game, and `serve` sends them: Cross-Origin-Opener-Policy: same-origin and
+Cross-Origin-Embedder-Policy: require-corp. The viewer needs neither. Here it is at /replay/ and opens files, but there are no leaderboards.
 """
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +15,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT/"build/web"
+VIEWER = ROOT/"build/replay"
+SHADERS = {"scene": "scene.vert", "room": "room.vert", "paint": "scene.frag"}
 
 
 def wasm_linker():
@@ -32,21 +36,42 @@ def link_env(linker):
     return dict(os.environ, BLOOD_WASM_LD=str(link))
 
 
-def build():
+def compile_wasm(entry, out):
     blood = shutil.which("blood") or sys.exit("Put Blood on PATH")
     linker = wasm_linker() or sys.exit("Install LLD, which has the wasm-ld that WebAssembly builds need")
-    OUT.mkdir(parents=True, exist_ok=True)
-    # Never leave an old game behind when a build fails.
-    (OUT/"aim.wasm").unlink(missing_ok=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Never leave an old one behind when a build fails.
+    out.unlink(missing_ok=True)
     env = link_env(linker)
-    for args in ["pkg", "fetch"], ["build", "aim.web_run", "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", str(OUT/"aim.wasm")]:
+    for args in ["pkg", "fetch"], ["build", entry, "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", str(out)]:
         if subprocess.run([blood, *args], cwd=ROOT, env=env).returncode:
-            sys.exit("Could not build the game")
+            sys.exit(f"Could not build {out.name}")
+
+
+def build():
+    compile_wasm("aim.web.run", OUT/"aim.wasm")
     for path in [*(ROOT/"web").iterdir(), *(ROOT/"assets/shaders").glob("*.vert"), *(ROOT/"assets/shaders").glob("*.frag"), ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
         shutil.copy(path, OUT/path.name)
 
 
+def build_viewer():
+    compile_wasm("aim.embed.open", VIEWER/"replay.wasm")
+    for path in [*(ROOT/"replay").iterdir(), ROOT/"web/painter.js", ROOT/"web/keys.js", ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
+        shutil.copy(path, VIEWER/path.name)
+    # One file instead of three to wait for.
+    text = {name: (ROOT/"assets/shaders"/file).read_text() for name, file in SHADERS.items()}
+    (VIEWER/"shaders.js").write_text("// The game's shaders, from assets/shaders.\n" + "".join(f"export const {name} = {json.dumps(source)}\n" for name, source in text.items()))
+
+
 class Page(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        if path.split("?")[0].startswith("/replay/"):
+            self.directory = str(VIEWER)
+            path = path.removeprefix("/replay")
+        else:
+            self.directory = str(OUT)
+        return super().translate_path(path)
+
     def end_headers(self):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
@@ -63,7 +88,7 @@ def serve():
         server = ThreadingHTTPServer(("127.0.0.1", 8017), partial(Page, directory=OUT))
     except OSError:
         sys.exit("Port 8017 is taken, probably by this page in another terminal: http://localhost:8017")
-    print("BreezyAim is at http://localhost:8017. Press Ctrl+C to stop.", flush=True)
+    print("BreezyAim is at http://localhost:8017, and the replay viewer at http://localhost:8017/replay/. Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -71,6 +96,8 @@ def serve():
 
 
 if __name__ == "__main__":
-    build()
+    build_viewer()
+    if "--replay" not in sys.argv:
+        build()
     if "--no-serve" not in sys.argv:
         serve()

@@ -23,7 +23,7 @@ Unless you have joined, nothing is submitted. If you logged in before joining be
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the browser, and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. The browser version can only watch a replay that the website links to, as `/play/?replay=RUN_ID`. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
 
 A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord or Steam ID and display name, and nothing else from there.
 

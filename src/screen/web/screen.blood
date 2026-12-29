@@ -1,4 +1,4 @@
-/// Drawing on the page's canvas. The WebGL calls are in `web/window.js`.
+/// Drawing on the page's canvas. The WebGL calls are in `web/painter.js`.
 namespace screen.web
 
 @derive(Copy) pub struct Screen {

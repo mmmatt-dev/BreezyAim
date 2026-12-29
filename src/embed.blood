@@ -1,0 +1,162 @@
+/// A replay on a web page: the game's own checks, simulation, playback and drawing, one picture at a time.
+///
+/// The page around it makes the calls, so nothing here waits. That's why it needs no JSPI, unlike the game itself in `web.blood`.
+/// `src/embed/exports.blood` is what the page can call, and `replay/engine.js` is the other side of that.
+namespace aim
+
+/// Steps along the timeline, each with its share on target.
+const STRIP: u64 = 480
+
+struct Embed {
+    s: Saved, c: Config, index: ReplayIndex, run: Run, trail: Trail = Trail {}, v: Viewer, g: Game, whole: Overview
+    strip: Strip
+}
+
+/// How much of each step of the run was on target, and how far off the crosshair was on average, in degrees.
+struct Strip { on: Vec<f64> = [], error: Vec<f64> = [] }
+
+fn Strip.new(c: Config, events: [Input]) -> Strip {
+    let out = Strip {}
+    let run = Run.new(c)
+    let steps = std.num.min(STRIP, c.duration)
+    for i in 0..steps {
+        let before = run.score.clone()
+        run.progress.clear()
+        run.advance(c, events, c.duration * (i + 1) / steps)
+        let ns = ((run.score.elapsed - before.elapsed) * MS).to_f64()
+        out.on.push((run.score.tracked - before.tracked).to_f64() / ns)
+        out.error.push((run.score.error_sum - before.error_sum) / ns)
+    }
+    out
+}
+
+/// A file that a player shared. `open_shared` checks it.
+fn Embed.shared(file: [u8]) -> Embed fails { Problem } { Embed.new(open_shared("", file)?) }
+
+/// A run as the leaderboards send it, and the scenario it names.
+fn Embed.online(raw: [u8], scene: [u8]) -> Embed fails { Problem } { Embed.new(read_online("", raw, read_head(raw)?, scene)?) }
+
+fn Embed.new(move s: Saved) -> Embed {
+    let c = s.rules.engine()
+    let look = Look.defaults()
+    let g = Game { look: look.clone(), defaults: look, desk: [], canvas: Canvas.new(), sound: Sound {}, pace: Pace {}, images: ["", "", ""] }
+    g.prepare(c, MODE_WATCH)
+    let whole = Overview.new(c, s.events, g.look.numbers[GRAPH_SD].to_u64())
+    let strip = Strip.new(c, s.events)
+    let index = ReplayIndex.new(c, s.events)
+    let run = Run.new(c)
+    let v = Viewer { end: c.duration * MS }
+    Embed { index: move index, run: move run, v: move v, g: move g, whole: move whole, strip: move strip, s: move s, c: move c }
+}
+
+/// What the page says about a run, and its graphs. Whole, because a run never changes. A seed is text, since it doesn't fit in one of
+/// JavaScript's numbers.
+@derive(std.Json)
+struct Facts {
+    scenario: str, scene: str, kind: str, complete: bool, duration_ms: u64, inputs: u64, seed: str, digest: str, sensitivity: f64, fov: f64
+    /// What to call its file, without an ending.
+    file: str
+    /// `counted` runs are scored in points, and others in per cent.
+    counted: bool, score: f64, on_target_pct: f64, accuracy_pct: Option<f64>, mean_error_deg: f64
+    /// Along the timeline: the share on target, and degrees off target.
+    on_target: Vec<f64>, off_by: Vec<f64>
+    /// The score if the whole run went like each moment, the top of its graph, and where it is highest and lowest.
+    curve: Vec<f64>, top: f64, best_ms: Option<u64>, weakest_ms: Option<u64>
+    slow_presets: Vec<u64>, zoom_presets: Vec<u64>
+}
+
+fn Embed.facts(e: Embed) -> Facts {
+    let m = e.s.meta
+    let r = m.row()
+    let presets = e.v.chosen_presets()
+    let moments = if e.whole.run.assisted { Option<(u64, u64)>.None } else { e.whole.chart.moments(e.c.duration) }
+    let out = Facts {
+        scenario: r.scenario.clone(), scene: r.variant.clone(), kind: r.kind.clone(), complete: r.complete, duration_ms: r.elapsed_ms, inputs: r.events, seed: "${r.seed}", digest: r.digest.clone()
+        sensitivity: e.c.sensitivity, fov: e.c.fov, file: e.s.file_stem(), counted: e.whole.run.score.counted, score: r.score(), on_target_pct: r.on_target_pct, accuracy_pct: r.accuracy_pct
+        mean_error_deg: r.mean_error_deg, on_target: [], off_by: [], curve: [], top: e.whole.chart.top, best_ms: .None, weakest_ms: .None, slow_presets: presets.slow.clone(), zoom_presets: presets.zoom.clone()
+    }
+    for x in e.strip.on { out.on_target.push(round_to(x, 3)) }
+    for x in e.strip.error { out.off_by.push(round_to(x, 3)) }
+    if !e.whole.run.assisted { for x in e.whole.chart.curve { out.curve.push(round_to(x, 3)) } }
+    if moments is .Some(at) {
+        out.best_ms = .Some(at.0 * e.c.duration / CURVE_STEPS)
+        out.weakest_ms = .Some(at.1 * e.c.duration / CURVE_STEPS)
+    }
+    out
+}
+
+/// The score if the whole run went like the moment at `ms`, as its graph has it.
+fn Embed.pace(e: Embed, ms: u64) -> f64 { projected_score(e.whole.run.score_samples, e.c.duration, std.num.min(ms, e.c.duration), e.whole.chart.sd) }
+
+/// What the page's own controls do. `replay/engine.js` has the same numbers.
+fn Embed.act(mut e: Embed, what: u32, value: f64) {
+    let whole = std.f64.clamp(value, 0.0, 1000000000.0).to_u64()
+    match what {
+        1 => e.v.toggle()
+        2 => e.v.pause()
+        3 => e.v.jump(whole * MS)
+        4 => { e.v.rate = whole % RATES.len() }
+        5 => { e.v.slow_on = value != 0.0 }
+        6 => { e.v.slow_rate = whole % SLOW_PRESETS.len() }
+        7 => { e.v.zoom_on = value != 0.0 }
+        8 => { e.v.zoom_rate = whole % ZOOM_PRESETS.len() }
+        9 => { e.v.show_mouse = value != 0.0 }
+        10 => { e.v.graph = value != 0.0 }
+        11 => { e.v.hidden = value != 0.0 }
+        _ => {}
+    }
+}
+
+/// The game's own shortcuts, down or up. `mods` is as `web/window.js` has it: 1 for Control, 2 for Shift and 4 for a repeat. False for a key
+/// that does nothing here, which stays the browser's.
+fn Embed.key(mut e: Embed, sym: u32, mods: u32, down: bool) -> bool {
+    // Escape would leave the replay. Only the page knows where to.
+    if sym == ESCAPE { return false }
+    let code = sym | (if mods & 2 != 0 { REVIEW_SHIFT } else { 0 }) | (if mods & 1 != 0 { REVIEW_CTRL } else { 0 })
+    let ours = false
+    for k in e.v.keys { if k == code { ours = true } }
+    if down && !ours { return false }
+    let event = if down { screen.Event.Key { sym: sym, text: 0, ctrl: mods & 1 != 0, shift: mods & 2 != 0, repeat: mods & 4 != 0, at: 0 } } else { screen.Event.KeyUp { sym: sym, at: 0 } }
+    let _ = e.v.input(event, Place { x: 0.0, y: 0.0, s: 1.0 })
+    ours
+}
+
+/// The page lost the keyboard, so nothing is held any more. Unlike the game's window, a page goes on playing without it.
+fn Embed.let_go(mut e: Embed) {
+    e.v.step_key = .None
+    e.v.slow_key = false
+    e.v.zoom_key = false
+}
+
+/// Go on by this many nanoseconds, then draw a picture into `g.canvas`. `d` is how many pixels make one of the page's.
+fn Embed.frame(mut e: Embed, elapsed: u64, w: u32, h: u32, d: f64) {
+    e.v.tick(elapsed)
+    let fov = e.index.seek(mut e.run, e.c, e.s.events, e.v.ns)
+    e.g.look.fov = filled_fov(e.v.fov(fov), w.to_f64(), h.to_f64())
+    e.index.trace(mut e.trail, e.v, e.run, e.c, e.s.events)
+    e.g.canvas.d = d
+    e.g.canvas.start(w, h)
+    e.g.draw_arena(e.run, true, e.trail)
+    if e.run.score.movement { e.g.canvas.footing(e.run, 100) }
+    if e.run.magazine > 0.0 { e.g.canvas.magazine(e.run) }
+}
+
+/// The field of view across a page that is narrower than the player's screen. It cuts off the sides, where showing all of them would
+/// make the target tiny on a phone.
+fn filled_fov(fov: f64, w: f64, h: f64) -> f64 {
+    let wide = h * 16.0 / 9.0
+    if w >= wide { return fov }
+    2.0 * std.f64.atan(std.f64.tan(fov * RAD / 2.0) * w / wide) / RAD
+}
+
+/// Everything around the picture that changes with it, in the order that `replay/engine.js` reads it.
+fn Embed.state(e: Embed, mut out: [f64]) {
+    let v: view Viewer = e.v
+    let c: view Canvas = e.g.canvas
+    let s: view Score = e.run.score
+    let all: [f64; 17] = [v.ns.to_f64() / MS.to_f64(), bit(v.running() || v.step_key.is_some()).to_f64(), bit(v.playing).to_f64(), v.rate.to_f64(), bit(v.slow()).to_f64(), v.slow_rate.to_f64()
+        bit(v.zoomed()).to_f64(), v.zoom_rate.to_f64(), bit(v.show_mouse).to_f64(), bit(v.graph).to_f64(), bit(v.hidden).to_f64()
+        if e.run.assisted { std.f64.NAN } else { s.value() }, bit(e.run.on_target()).to_f64(), e.pace(v.ns / MS)
+        c.out.len().to_f64(), c.back.to_f64(), if c.eye is .Some(eye) { eye.shown.to_f64() } else { 0.0 }]
+    for i in 0..std.num.min(out.len(), all.len()) { out[i] = all[i] }
+}

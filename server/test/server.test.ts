@@ -16,6 +16,8 @@ const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146
 const boardId = sample.toString('hex', 4, 14)
 const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest()
+/** Players choose their own names. */
+const AWKWARD = '"><script>x</script>&'
 let nameless = false, discord: Server, steam: Server, worker: ChildProcess, base = '', steamBase = '', folder = ''
 
 /** The sample as another play of the same scenario, with its own seed. */
@@ -102,7 +104,7 @@ before(async () => {
             return send(right && form.get('code') !== 'bad' ? 200 : 400, { access_token: form.get('code') })
         }
         const id = request.headers.authorization!.slice('Bearer '.length)
-        send(200, { id, username: `user${id}`, global_name: `Player ${id}` })
+        send(200, { id, username: `user${id}`, global_name: id === '77' ? AWKWARD : `Player ${id}` })
     })
     const fake = `http://127.0.0.1:${await listen(discord)}`
     steam = createServer(async (request, answer) => {
@@ -134,8 +136,9 @@ before(async () => {
     const migrate = spawn(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', folder], options)
     for (const stream of [migrate.stdout, migrate.stderr]) stream.on('data', d => said.push(String(d)))
     assert.equal(await new Promise(done => migrate.on('close', done)), 0, said.join(''))
+    const viewer = fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8')
     await stored(env => Promise.all(['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json',
-        'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md'].map(name => env.RELEASES.put(name, 'MZ pretend'))))
+        'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md', 'replay/index.html', 'replay/replay.wasm'].map(name => env.RELEASES.put(name, name === 'replay/index.html' ? viewer : 'MZ pretend'))))
     worker = spawn(process.execPath, [wrangler, 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', folder, '--env-file', secrets, '--show-interactive-dev-session=false'], options)
     for (const stream of [worker.stdout!, worker.stderr!]) stream.on('data', d => said.push(String(d)))
     for (let i = 0; ; i++) {
@@ -278,6 +281,38 @@ test('only groups get in, and only so many', async () => {
     assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
 })
 
+test('a link to a run says what it is, and old links lead to it', async () => {
+    await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
+    const token = await join('77')
+    const { run: id } = (await call('POST', '/api/runs', token, run(99.5, 770))).body
+    const get = async (query: string) => { const answer = await fetch(`${base}/replay/${query}`); assert.equal(answer.status, 200); return answer.text() }
+    const said = (html: string, name: string) => html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))![1]!.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+    const plain = await get(''), linked = await get(`?run=${id}&t=3`)
+    assert.equal(said(linked, 'og:title'), `${AWKWARD}: 99.50% on Snapglide`)
+    assert.equal(said(linked, 'og:description'), '#1 on the leaderboard. Watch the replay in your browser.')
+    assert.ok(!linked.replaceAll(/content="[^"]*"/g, '').includes('<script>x'), 'a name is only text')
+    // The small kind of preview.
+    assert.equal(said(linked, 'twitter:card'), 'summary')
+    // It says no more about a player than the leaderboard does.
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.equal(said(await get(`?run=${id}`), 'og:title'), `Player ${await idOf(token)}: 99.50% on Snapglide`)
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    assert.equal(await get(`?run=${id}`), plain, 'someone who left')
+    await call('PATCH', '/api/me', token, { leaderboards: true, anonymous: false })
+    assert.equal(await get(`?run=${id}`), linked)
+    // Everything else gets the page as it is, and never anything from the other site.
+    const admin = await logIn('1')
+    await call('POST', `/api/runs/${id}/hide`, admin, { hidden: true })
+    for (const query of [`?run=${id}`, `?run=${'0'.repeat(32)}`, '?run=x', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.equal(await get(query), plain, query)
+
+    for (const where of ['/play/?replay=', '/play/index.html?replay=']) {
+        const old = await fetch(`${base}${where}${id}`, { redirect: 'manual' })
+        assert.deepEqual([old.status, old.headers.get('location')], [301, `${base}/replay/?run=${id}`])
+    }
+    assert.equal((await fetch(`${base}/play/?replay=a%26b%0d%0a`, { redirect: 'manual' })).headers.get('location'), `${base}/replay/?run=a%26b%0D%0A`)
+    assert.equal((await fetch(`${base}/play/?group=0123456789abcdef`, { redirect: 'manual' })).status, 200)
+})
+
 test('only finished replays get in', async () => {
     const token = await join('4')
     await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
@@ -336,6 +371,20 @@ test('the browser version is served with the headers it needs', async () => {
     const bare = await fetch(`${base}/play`, { redirect: 'manual' })
     assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/play/`])
     for (const name of ['main.js', 'notes.md', '..%2fnotes.txt', '../releases/notes.txt']) assert.equal((await fetch(`${base}/play/${name}`)).status, 404, name)
+})
+
+test('the replay viewer is served too, without the headers of the game', async () => {
+    for (const [name, type] of [['', 'text/html; charset=utf-8'], ['replay.wasm', 'application/wasm']]) {
+        const file = await fetch(`${base}/replay/${name}`)
+        assert.equal(await file.text(), name ? 'MZ pretend' : fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8'))
+        assert.equal(file.headers.get('content-type'), type)
+        assert.equal(file.headers.get('cross-origin-opener-policy'), null)
+        assert.equal(file.headers.get('cross-origin-embedder-policy'), null)
+    }
+    const bare = await fetch(`${base}/replay?run=12&t=3`, { redirect: 'manual' })
+    assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/replay/?run=12&t=3`])
+    // Each folder only has its own.
+    for (const name of ['aim.wasm', 'viewer.js', '..%2fplay%2faim.wasm']) assert.equal((await fetch(`${base}/replay/${name}`)).status, 404, name)
 })
 
 test('the pages share a nav, and unknown paths are not served', async () => {

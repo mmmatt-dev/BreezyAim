@@ -1,0 +1,97 @@
+/// The replay viewer for web pages. `tests/replay.mjs` covers the page around it.
+namespace aim
+
+priv const WATCHED: [str; 2] = ["20261227T170028146720Z-8596c2", "20261227T173837594795Z-e1b4cd"]
+
+priv fn watched(id: str) -> (Saved, Embed) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let mine = Runs { folder: "tests/runs" }.load(id)?
+    let e = Embed.shared(mine.shared()?)?
+    (move mine, move e)
+}
+
+priv fn shapes_of(e: Embed) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for v in e.g.canvas.out { out.push_u32_le(std.f32.to_bits(v.x)); out.push_u32_le(std.f32.to_bits(v.y)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "a web page shows the same results as the game" {
+    provide { std.sys.Host } {
+        for id in WATCHED {
+            let (mine, e) = watched(id)?
+            let said = e.facts()
+            let row = mine.meta.row()
+            assert said.digest == row.digest && said.score == row.score() && said.on_target_pct == row.on_target_pct && said.duration_ms == row.elapsed_ms
+            assert said.on_target.len() == STRIP && said.off_by.len() == STRIP && said.curve.len() == CURVE_STEPS + 1
+            let sum = 0.0
+            for x in e.strip.on { sum += x }
+            assert std.f64.abs(sum / STRIP.to_f64() * 100.0 - row.on_target_pct) < 0.001
+            // The end of the replay has the score that the file claims.
+            e.act(3, 1000000000.0)
+            e.frame(0, 1280, 720, 1.0)
+            let state: [f64; 17] = [0.0; 17]
+            e.state(mut state)
+            assert state[0] == row.elapsed_ms.to_f64() && state[1] == 0.0
+            assert std.f64.abs(state[11] - row.score()) < 0.001
+        }
+    }
+}
+
+test "a moment looks the same however the page got there" {
+    provide { std.sys.Host } {
+        let (_, played) = watched(WATCHED[0])?
+        let (_, jumped) = watched(WATCHED[0])?
+        played.act(9, 1.0)
+        jumped.act(9, 1.0)
+        played.act(1, 0.0)
+        for _ in 0..300 { played.frame(10000000, 800, 450, 1.0) }
+        played.act(2, 0.0)
+        for ms in [59000.0f64, 10.0, 3000.0] { jumped.act(3, ms); jumped.frame(0, 800, 450, 1.0) }
+        assert played.v.ns == 3000 * MS && jumped.v.ns == played.v.ns
+        played.frame(0, 800, 450, 1.0)
+        assert shapes_of(played).view_of() == shapes_of(jumped).view_of() && !played.g.canvas.out.is_empty()
+    }
+}
+
+test "the game's shortcuts work on a web page, and the rest stay the browser's" {
+    provide { std.sys.Host } {
+        let (_, e) = watched(WATCHED[0])?
+        assert e.key(SPACE, 0, true) && e.v.playing
+        assert e.key(SPACE, 0, true) && !e.v.playing
+        assert e.key(0xff53, 2, true) && e.v.ns == 1000 * MS
+        assert e.key(0xff53, 2, false)
+        assert e.key('f', 0, true) && e.v.slow()
+        e.let_go()
+        assert !e.v.slow()
+        for sym in [ESCAPE, 0xff09u32, 'l'] { assert !e.key(sym, 0, true) }
+        assert !e.key('r', 1, true) && !e.v.graph
+    }
+}
+
+test "a tall page cuts off the sides and keeps the size of the target" {
+    assert filled_fov(103.0, 1920.0, 1080.0) == 103.0 && filled_fov(103.0, 2560.0, 1080.0) == 103.0
+    let near = camera(0.0, 0.0, filled_fov(103.0, 390.0, 600.0), 390.0, 600.0)
+    let wide = camera(0.0, 0.0, 103.0, 600.0 * 16.0 / 9.0, 600.0)
+    assert std.f64.abs(near.fy - wide.fy) < 0.0001
+}
+
+test "a run from the leaderboards has to match its scenario" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("tests/runs/${WATCHED[0]}.aat")?
+        let scene = std.sys.Fs.read("tests/runs/scenarios/72f0a65b878bfc41d309.json")?
+        let other = std.bytes.Bytes.new()
+        other.push_str(std.text.from_utf8_lossy(scene).replace("60000", "50000"))
+        assert other.view_of() != scene.view_of()
+        assert Embed.online(raw, scene)?.facts().score == 936.397
+        for bad in [other.view_of(), raw.view_of(), scene[..scene.len() - 9]] {
+            let refused = try { let _ = Embed.online(raw, bad)?; false } catch { Problem { .. } => true }
+            assert refused
+        }
+        for i in [60u64, raw.len() / 2, raw.len() - 1] {
+            let hurt = raw.clone()
+            hurt[i] ^= 1
+            let refused = try { let _ = Embed.online(hurt, scene)?; false } catch { Problem { .. } => true }
+            assert refused
+        }
+    }
+}

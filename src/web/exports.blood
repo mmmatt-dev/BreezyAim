@@ -1,0 +1,18 @@
+/// What `web/main.js` calls. `src/web.blood` does the work.
+namespace aim.web
+
+/// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
+@export("aim_web_run") pub fn run() -> i32 {
+    provide { std.Unsafe } {
+        provide { aim.Browser, std.sys.Net.Live, std.sys.MemFs, std.tasks.PoolTasks, aim.PageClock, aim.PageRandom, aim.PageEnv, aim.PageStdio, aim.PageProcess, screen.System, speaker.System, meter.System, updater.System } {
+            try {
+                aim.unpack_home()?
+                provide { aim.PageFs } { aim.web_session()? }
+                1
+            } catch {
+                aim.Problem { message } => { std.sys.Stdio.eprintln(message); 0 }
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 0 }
+            }
+        }
+    }
+}

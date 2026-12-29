@@ -51,7 +51,7 @@ Want another shot at exactly the same turns? Replace NAME with a scenario from `
 
 **Watch back** jumps to your best and weakest moments. Use the cog to change how much the curve is smoothed. **History** shows your last 100 previous scores for this setup. Click a History point to open its replay. Under **Your runs**, click a row to see its graph or its play button to watch the replay.
 
-BreezyAim saves every mouse event the system delivers during play. Choose **Watch replay** on a scorecard or run `./aim watch latest`. **Share replay** saves the run as a [file to send to a friend](docs/playing.md#sharing-a-replay), who can double-click it to watch it in their game. You can also [connect an agent](docs/agents.md) and ask it to dig into the timing.
+BreezyAim saves every mouse event the system delivers during play. Choose **Watch replay** on a scorecard or run `./aim watch latest`. **Share replay** saves the run as a [file to send to a friend](docs/playing.md#sharing-a-replay), who can [open it in a browser](https://breezyaim.mmmattaus.workers.dev/replay/) with nothing to install, or double-click it to watch it in their game. You can also [connect an agent](docs/agents.md) and ask it to dig into the timing.
 
 Click the **0.5s** buttons beside Play to step back or forward half a second per click. Drag the timeline to move through the run. Choose **Run graph** or press **R** to expand it into the score graph, where you can click or drag to jump to a moment.
 
