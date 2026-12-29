@@ -1,0 +1,74 @@
+/// The racing line shows exactly what the target will do, and never changes what it does.
+namespace aim
+
+fn lined(name: str, setup: Setup) -> Rules fails { Problem } {
+    let base = breezy_bench().find({ s => s.name == name }) ?? { fail Problem { message: "No $name" } }
+    make_rules(base, setup, 42, Look.defaults())?
+}
+
+fn RacingLine.shows(l: RacingLine, run: Run, c: Config) -> bool {
+    // Compare every place with the same run played on.
+    let bot = run.foes[0].bot.clone()
+    for i in 0..l.ring.len() {
+        let a = l.at(i)
+        if a.yaw != wrap(bot.yaw + run.foes[0].home) || a.away != bot.distance || a.rise != bot.height + c.height + bot.offset { return false }
+        step(mut bot, c)
+    }
+    true
+}
+
+test "the line is the path the target goes on to take, however the run gets there" {
+    for speed in [52.0f64, 100.0, 250.0] {
+        let c = lined("Swiftglide", Setup { speed: speed, racing_line: .Some(0.6) })?.engine()
+        let run = Run.new(c)
+        let l = RacingLine {}
+        for ms in [0u64, 1, 2, 9, 250, 251, 3000, 3016, 9000] {
+            run.advance(c, [], ms)
+            l.follow(run.foes[0].bot, c, run.foes[0].home)
+            assert l.ring.len() == (6.0 * speed).to_u64() && l.shows(run, c)
+        }
+    }
+}
+
+test "arrows stay put after a small step back" {
+    let c = lined("Snapglide", Setup { racing_line: .Some(0.5) })?.engine()
+    let run = Run.new(c)
+    let l = RacingLine {}
+    run.advance(c, [], 1000)
+    let before = run.clone()
+    l.follow(run.foes[0].bot, c, run.foes[0].home)
+    let old = l.at(105).travel
+    run.advance(c, [], 1100)
+    l.follow(run.foes[0].bot, c, run.foes[0].home)
+    assert std.f64.abs(l.at(5).travel - old) < 0.000001
+    l.follow(before.foes[0].bot, c, before.foes[0].home)
+    assert l.shows(before, c) && std.f64.abs(l.at(105).travel - old) < 0.000001
+}
+
+test "a racing line has scores of its own and never changes the run" {
+    let plain = lined("Snapglide", Setup {})?
+    let off = lined("Snapglide", Setup { racing_line: .Some(0.0) })?
+    let on = lined("Snapglide", Setup { racing_line: .Some(0.6) })?
+    let longer = lined("Snapglide", Setup { racing_line: .Some(1.0) })?
+    assert off.variant == plain.variant && !std.json.encode(plain.scene()).contains("\"line\":")
+    assert on.variant != plain.variant && longer.variant != on.variant
+    assert simulate(on, []).score.digest == simulate(plain, []).score.digest
+    // A shared or online scenario brings it along.
+    let sent = std.json.decode<Scene>(std.json.encode(on.scene())) ?? { fail damaged() }
+    let theirs = sent.rules(7, Look.defaults())?
+    assert sent.id() == on.variant && theirs.engine().line == 600
+    sent.line = .Some(2001)
+    assert (try sent.rules(7, Look.defaults())).is_err()
+}
+
+test "only tracking scenarios with a known path have a racing line" {
+    for s in breezy_bench() { assert s.foreseen() }
+    let base = breezy_bench()[0].clone()
+    let dodges = base.clone()
+    dodges.pattern[0].moves[0].dodge = 0.3
+    for s in [dodges, Scenario { weapon: .Some(Weapon { fires: "click" }), ..base.clone() }, Scenario { health: .Some(whole(100)), ..base.clone() },
+        Scenario { targets: .Some(Group { count: 3 }), ..base.clone() }, wall_fixture()] {
+        assert !s.foreseen()
+        assert (try make_rules(s, Setup { racing_line: .Some(0.6) }, 1, Look.defaults())).is_err()
+    }
+}

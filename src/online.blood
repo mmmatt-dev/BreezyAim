@@ -201,7 +201,7 @@ fn Saved.confirm(s: Saved, raw: [u8]) fails { Problem } {
 
 /// The rules of a new run on a leaderboard's scenario.
 fn Scene.rules(s: Scene, seed: u64, look: Look) -> Rules fails { Problem } {
-    let rules = Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: s.id(), seed: seed, rate: s.rate, size: s.size, duration: s.duration, sensitivity: look.sensitivity, fov: look.fov }
+    let rules = Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: s.id(), seed: seed, rate: s.rate, size: s.size, duration: s.duration, line: s.line, sensitivity: look.sensitivity, fov: look.fov }
     rules.played(rules.duration)?
 }
 

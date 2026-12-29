@@ -651,9 +651,10 @@ fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Op
     let size = std.f64.min(1.35, 235.0 / width(LOUD, name, 1.0))
     g.canvas.glyphs(113.0, 5.5, LOUD, name, size, ink(WHITE, GLYPH))
     let elevation = if r.entry.elevation == 0.0 { "" } else { "  /  ${digits(r.entry.elevation, 4)} deg" }
+    let line = if r.entry.line == 0.0 { "" } else { "  /  ${digits(r.entry.line, 4)}s racing line" }
     let far = if r.entry.distance == 100.0 { "" } else { "  /  ${digits(r.entry.distance, 5)}% distance" }
     let turns = if r.entry.acceleration == 100.0 || r.entry.accel == 0.0 { "" } else { "  /  ${r.entry.accel_name()} accel" }
-    g.canvas.fit_note(113.0, 21.0, 370.0, "${stamp(s.elapsed)}  /  ${digits(r.entry.speed, 6)}% speed  /  ${digits(r.entry.size, 6)}% size  /  ${shape_name(r.entry.shape)}$far$turns$elevation", t.muted)
+    g.canvas.fit_note(113.0, 21.0, 370.0, "${stamp(s.elapsed)}  /  ${digits(r.entry.speed, 6)}% speed  /  ${digits(r.entry.size, 6)}% size  /  ${shape_name(r.entry.shape)}$far$turns$elevation$line", t.muted)
     let pb = r.pb()
     let record = !assisted && (r.best is .None || pb)
     let badge = if assisted { "Aimbot, no score" } else if r.best is .None { "First result!" } else if record { "Personal best!" } else { "Run complete" }

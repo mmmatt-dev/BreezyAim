@@ -41,6 +41,26 @@ pub fn bench_frames_plain(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 
 pub fn bench_frames_brick_fine(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 3, 2) }
 pub fn bench_frames_diamonds_fine(mut b: std.perf.Bencher) -> u64 { bench_frames(mut b, 5, 2) }
 
+/// A run played on at 1000 pictures a second, without and with the longest usual racing line.
+fn bench_chase(mut b: std.perf.Bencher, line: Option<f64>) -> u64 {
+    let g = bench_game(1, 0)
+    let c = (make_rules(breezy_bench()[0], Setup { racing_line: line }, 42, g.look) ?? { return 0 }).engine()
+    g.prepare(c, MODE_PLAY)
+    let run = Run.new(c)
+    while b.step() {
+        for _ in 0..BENCH_FRAMES {
+            if run.score.elapsed + 1 >= c.duration { run = Run.new(c) }
+            run.advance(c, [], run.score.elapsed + 1)
+            g.canvas.start(1920, 1080)
+            g.draw_run(run)
+        }
+    }
+    g.canvas.out.len().black_box()
+}
+
+pub fn bench_chase_plain(mut b: std.perf.Bencher) -> u64 { bench_chase(mut b, .None) }
+pub fn bench_chase_racing_line(mut b: std.perf.Bencher) -> u64 { bench_chase(mut b, .Some(1.0)) }
+
 /// The same picture again, as when frames come faster than the mouse and the 1 ms steps.
 pub fn bench_frames_still(mut b: std.perf.Bencher) -> u64 {
     let g = bench_game(1, 0)

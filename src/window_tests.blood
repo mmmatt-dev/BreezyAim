@@ -1519,6 +1519,27 @@ test "the GPU draws every screen" {
             g.keep(mut booth, folder, "preview")?
             g.draw_browser(list, 3, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-version")?
+            let lined = breezy_bench()[0].clone()
+            let ahead = Entry { base: lined.clone(), name: lined.name.clone(), first: 0, shape: 0, speed: 100.0, size: 100.0, line: 0.6, accel: lined.sharpness() }
+            ahead.refresh(g.look)
+            g.draw_browser([ahead.clone()], 0, .Slide { row: SETUP_LINE }, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-racing-line")?
+            let seconds = Editor {}
+            seconds.start(.Line, "0.6")
+            g.draw_browser([ahead.clone()], 0, .None, seconds, "")?
+            g.keep(mut booth, folder, "browser-racing-line-edit")?
+            let race = make_rules(lined, ahead.setup(), 42, g.look)?.engine()
+            let chase = Run.new(race)
+            chase.advance(race, preview_inputs(race), 4660)
+            for size in [100u32, 200] {
+                g.prepare(race, MODE_PLAY)
+                g.look.numbers[LINE_SIZE] = size
+                g.start_canvas()
+                g.draw_run(chase)
+                g.keep(mut booth, folder, "racing-line-$size")?
+            }
+            g.keep_menu(mut booth, folder, "settings-racing-line", Menu { page: page_of(ROW_LINE), row: ROW_LINE })?
+            g.look.numbers[LINE_SIZE] = 100
             let speed = Editor {}
             speed.start(.Speed, "87.5")
             g.draw_browser(list, 0, .None, speed, "")?

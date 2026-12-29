@@ -20,7 +20,7 @@ struct Entry {
     still: Option<Run> = .None, cached: Option<Setup> = .None, problem: str = ""
     name: str, first: u64, shape: u64
     /// The original's own acceleration is `accel`, or 0 if it never strafes.
-    acceleration: f64 = 100.0, accel: f64 = 3200.0, distance: f64 = 100.0, elevation: f64 = 0.0
+    acceleration: f64 = 100.0, accel: f64 = 3200.0, distance: f64 = 100.0, elevation: f64 = 0.0, line: f64 = 0.0
     wall: Option<Wall> = .None, general: bool = false
     speed: f64, size: f64
     /// The built-in type it belongs to, if any, and its place in LEVELS.
@@ -54,14 +54,16 @@ const SLIDER_X: f64 = 466.0
 const SLIDER_W: f64 = 41.0
 /// Rows of the setup, from the top.
 const SETUP_TOP: f64 = 108.5
-const SETUP_STEP: f64 = 20.5
+const SETUP_STEP: f64 = 18.5
 const SETUP_DISTANCE: u64 = 2
 const SETUP_ACCEL: u64 = 3
 const SETUP_DURATION: u64 = 5
 const SETUP_ELEVATION: u64 = 6
+/// Only for scenarios whose path is known ahead.
+const SETUP_LINE: u64 = 7
 
 fn slider_field(row: u64) -> Field {
-    if row == SETUP_ELEVATION { .Elevation } else if row == SETUP_ACCEL { .Accel } else { .Distance }
+    if row == SETUP_ELEVATION { .Elevation } else if row == SETUP_LINE { .Line } else if row == SETUP_ACCEL { .Accel } else { .Distance }
 }
 
 fn setup_top(row: u64) -> f64 { SETUP_TOP + SETUP_STEP * row.to_f64() }
@@ -88,6 +90,11 @@ fn Entry.slide(mut e: Entry, row: u64, x: f64) -> bool {
         e.elevation = stop_at(ELEVATION_STOPS, x)
         return old != e.elevation
     }
+    if row == SETUP_LINE {
+        let old = e.line
+        e.line = stop_at(LINE_STOPS, x)
+        return old != e.line
+    }
     let old = if row == SETUP_ACCEL { e.acceleration } else { e.distance }
     let to = if row == SETUP_ACCEL { stop_at(ACCEL_STOPS, x) } else { stop_at(DISTANCE_STOPS, x) }
     if row == SETUP_ACCEL { e.acceleration = to } else { e.distance = to }
@@ -96,14 +103,14 @@ fn Entry.slide(mut e: Entry, row: u64, x: f64) -> bool {
 
 fn Canvas.setup_slider(mut c: Canvas, top: f64, along: f64, original: f64, shown: str, focus: SliderFocus) {
     let at = std.f64.floor(along * SLIDER_W)
-    c.box(SLIDER_X - 2.0, top + 8.5, SLIDER_W + 4.0, 5.0, 2.5, c.t.well)
-    c.box(SLIDER_X - 2.0, top + 8.5, at + 4.0, 5.0, 2.5, c.t.main)
+    c.box(SLIDER_X - 2.0, top + 7.5, SLIDER_W + 4.0, 5.0, 2.5, c.t.well)
+    c.box(SLIDER_X - 2.0, top + 7.5, at + 4.0, 5.0, 2.5, c.t.main)
     // A notch at the original.
-    c.box(SLIDER_X + std.f64.floor(original * SLIDER_W) - 0.5, top + 5.0, 2.0, 12.0, 1.0, c.t.muted)
-    c.box(SLIDER_X + at - 6.5, top + 4.5, 14.5, 14.5, 7.25, DARK)
-    c.box(SLIDER_X + at - 5.5, top + 5.5, 11.0, 11.0, 5.5, if focus is .Track { WHITE } else { c.t.second })
-    c.box(517.0, top + 2.0, 51.0, 18.0, 5.0, if focus is .Value { c.t.button } else { c.t.well })
-    c.note_in(542.5, top + 8.0, shown, c.t.second)
+    c.box(SLIDER_X + std.f64.floor(original * SLIDER_W) - 0.5, top + 4.0, 2.0, 12.0, 1.0, c.t.muted)
+    c.box(SLIDER_X + at - 6.5, top + 3.0, 14.5, 14.5, 7.25, DARK)
+    c.box(SLIDER_X + at - 5.5, top + 4.0, 11.0, 11.0, 5.5, if focus is .Track { WHITE } else { c.t.second })
+    c.box(517.0, top + 2.0, 51.0, SETUP_STEP - 3.0, 5.0, if focus is .Value { c.t.button } else { c.t.well })
+    c.note_in(542.5, top + 7.0, shown, c.t.second)
 }
 
 fn Entry.accel_name(e: Entry) -> str {
@@ -176,7 +183,8 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
         out.push(area(.Wobble, 456.0, setup_top(4), 114.0, SETUP_STEP))
     } else {
         out.push(area(.Edit { field: .Speed }, 477.0, setup_top(0), 72.0, SETUP_STEP))
-        for row in [SETUP_DISTANCE, SETUP_ACCEL, SETUP_ELEVATION] {
+        for row in [SETUP_DISTANCE, SETUP_ACCEL, SETUP_ELEVATION, SETUP_LINE] {
+            if row == SETUP_LINE && !entries[at].base.foreseen() { continue }
             if row == SETUP_ACCEL && entries[at].accel == 0.0 { continue }
             out.push(area(.Slide { row: row }, SLIDER_X - 8.0, setup_top(row), SLIDER_W + 16.0, SETUP_STEP))
             out.push(area(.Edit { field: slider_field(row) }, 516.0, setup_top(row), 53.0, SETUP_STEP))
@@ -401,7 +409,7 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
         c.chip(tuning_tab(true), "General", hot, e.general)
     } else { c.loud(397.0, 96.0, "Tuning", WHITE) }
     c.note_to(567.0, 97.0, "Reset", if hot == .Reset { WHITE } else { t.second })
-    let values: [(str, str); 7] = [("Speed", "${digits(e.speed, 8)}%"), ("Target size", "${digits(e.size, 8)}%"), ("Distance", "${digits(e.distance, 5)}%"), ("Acceleration", e.accel_name()), ("Shape", shape_name(e.shape)), ("Duration", "${digits(e.duration, 6)}s"), ("Elevation", "${digits(e.elevation, 4)} deg")]
+    let values: [(str, str); 8] = [("Speed", "${digits(e.speed, 8)}%"), ("Target size", "${digits(e.size, 8)}%"), ("Distance", "${digits(e.distance, 5)}%"), ("Acceleration", e.accel_name()), ("Shape", shape_name(e.shape)), ("Duration", "${digits(e.duration, 6)}s"), ("Elevation", "${digits(e.elevation, 4)} deg"), ("Racing line", if e.line == 0.0 { "Off" } else { "${digits(e.line, 4)}s" })]
     let wall = e.wall.is_some() && !e.general
     if wall {
         let w = e.wall ?? Wall {}
@@ -410,23 +418,23 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
         values[3] = ("Mode", if w.switching { "Target Switching" } else { "Clicking" })
         values[4] = ("Wobble", if w.wobble { "On" } else { "Off" })
     }
-    let count: u64 = if wall { 6 } else { 7 }
+    let count: u64 = if wall { 6 } else if e.base.foreseen() { 8 } else { 7 }
     for i in 0..count {
         let top = setup_top(i)
         let lit = (i == 0 && hot == Act.Edit { field: .Speed }) || (i == 1 && hot == Act.Edit { field: .Size }) || (i == SETUP_DURATION && hot == Act.Edit { field: .Duration })
-        c.fit_note(397.0, top + 8.0, 56.0, values[i].0, WHITE)
-        c.pane(456.0, top + 1.0, 114.0, 19.5, 5.0, ink(t.tile, see_through(70)))
+        c.fit_note(397.0, top + 7.0, 56.0, values[i].0, WHITE)
+        c.pane(456.0, top + 1.0, 114.0, SETUP_STEP - 1.0, 5.0, ink(t.tile, see_through(70)))
         if wall && (i == 3 || i == 4) {
-            c.chip(area(if i == 3 { Act.FireMode } else { Act.Wobble }, 456.0, top + 1.0, 114.0, 19.5), values[i].1, hot, false)
-        } else if !wall && (i == SETUP_DISTANCE || i == SETUP_ELEVATION || (i == SETUP_ACCEL && e.accel != 0.0)) {
+            c.chip(area(if i == 3 { Act.FireMode } else { Act.Wobble }, 456.0, top + 1.0, 114.0, SETUP_STEP - 1.0), values[i].1, hot, false)
+        } else if !wall && (i == SETUP_DISTANCE || i == SETUP_ELEVATION || i == SETUP_LINE || (i == SETUP_ACCEL && e.accel != 0.0)) {
             let field = slider_field(i)
-            let along = if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, e.elevation) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, e.acceleration) } else { stop_along(DISTANCE_STOPS, e.distance) }
+            let along = if i == SETUP_LINE { stop_along(LINE_STOPS, e.line) } else if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, e.elevation) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, e.acceleration) } else { stop_along(DISTANCE_STOPS, e.distance) }
             let defaults = e.base.defaults()
-            let original = if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, defaults.elevation ?? 0.0) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, defaults.acceleration) } else { stop_along(DISTANCE_STOPS, defaults.distance) }
+            let original = if i == SETUP_LINE { stop_along(LINE_STOPS, defaults.racing_line ?? 0.0) } else if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, defaults.elevation ?? 0.0) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, defaults.acceleration) } else { stop_along(DISTANCE_STOPS, defaults.distance) }
             c.setup_slider(top, along, original, values[i].1, if hot == (Act.Slide { row: i }) { .Track } else if hot == (Act.Edit { field: field }) { .Value } else { .None })
         } else {
-            if (i == 0 && !wall) || i == 1 || i == SETUP_DURATION { c.box(478.0, top + 2.0, 70.0, 18.0, 4.0, if lit { t.button } else { t.well }) }
-            c.note_in(513.0, top + 8.0, values[i].1, t.second)
+            if (i == 0 && !wall) || i == 1 || i == SETUP_DURATION { c.box(478.0, top + 2.0, 70.0, SETUP_STEP - 3.0, 4.0, if lit { t.button } else { t.well }) }
+            c.note_in(513.0, top + 7.0, values[i].1, t.second)
         }
     }
 }
@@ -622,6 +630,10 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                             if angle >= -30.0 && angle <= 30.0 { entries[at].elevation = angle; ed = Editor {} }
                             else { ed.notice = "Enter -30 to 30 degrees" }
                         }
+                        else if field == Field.Line {
+                            if typed >= 0.0 && typed <= LONGEST_LINE { entries[at].line = std.f64.round_ties_even(typed * 1000.0) / 1000.0; ed = Editor {} }
+                            else { ed.notice = "Enter 0 to 2 seconds" }
+                        }
                         else if field == Field.Duration {
                             if typed >= SHORTEST && typed <= LONGEST { entries[at].duration = std.f64.round_ties_even(typed * 1000.0) / 1000.0; ed = Editor {} }
                             else { ed.notice = "Enter 1 to 600 seconds" }
@@ -789,7 +801,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             .Size { up } => { entries[at].size = nudge(entries[at].size, up) }
             .Duration { up } => { entries[at].duration = std.f64.clamp(entries[at].duration + (if up { 5.0 } else { -5.0 }), SHORTEST, LONGEST) }
             .Shape { up } => { entries[at].shape = (entries[at].shape + (if up { 1 } else { 3 })) % 4 }
-            .Edit { field } => { ed.start(field, digits(match field { .Speed => entries[at].speed, .Accel => entries[at].acceleration, .Distance => entries[at].distance, .Elevation => entries[at].elevation, .Duration => entries[at].duration, _ => entries[at].size }, 12)) }
+            .Edit { field } => { ed.start(field, digits(match field { .Speed => entries[at].speed, .Accel => entries[at].acceleration, .Distance => entries[at].distance, .Elevation => entries[at].elevation, .Line => entries[at].line, .Duration => entries[at].duration, _ => entries[at].size }, 12)) }
             _ => {}
         }
     }

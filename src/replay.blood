@@ -31,10 +31,11 @@ struct Scene {
     version: u64, rate: u64, size: f64, shape: str, duration: u64
     /// As played, with `acceleration` and `distance` already applied.
     base: Scenario
+    @std.Json(omit_empty) line: Option<u64> = .None
 }
 
 /// Made from all of it but labels such as the scenario's name, so a file under its ID cannot change unnoticed.
-fn Scene.id(s: Scene) -> str { variant_key(s.version, s.base, s.rate, s.size, s.shape, s.duration) }
+fn Scene.id(s: Scene) -> str { variant_key(s.version, s.base, s.rate, s.size, s.shape, s.duration, s.line) }
 
 fn id_bytes(id: str) -> [u8; 10] {
     let out: [u8; 10] = [0; 10]
@@ -43,7 +44,7 @@ fn id_bytes(id: str) -> [u8; 10] {
     out
 }
 
-fn Rules.scene(r: Rules) -> Scene { Scene { version: r.version, rate: r.rate, size: r.size, shape: r.shape.clone(), duration: r.duration, base: r.base.clone() } }
+fn Rules.scene(r: Rules) -> Scene { Scene { version: r.version, rate: r.rate, size: r.size, shape: r.shape.clone(), duration: r.duration, base: r.base.clone(), line: r.line } }
 
 /// How a run was played, which never changes its score. Runs from before this have none.
 @derive(std.Json, Eq)
@@ -129,7 +130,7 @@ fn read_head(raw: [u8]) -> Head fails { Problem } {
 /// The rules of a run on `s`. `check` them before any simulation.
 fn Head.rules(h: Head, s: Scene) -> Rules {
     Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: h.scene.clone(), seed: h.seed, rate: s.rate, size: s.size,
-        duration: s.duration, sensitivity: h.sensitivity, fov: h.fov }
+        duration: s.duration, line: s.line, sensitivity: h.sensitivity, fov: h.fov }
 }
 
 /// Without the inputs, from at least the first `HEAD_BYTES` and the notes.
