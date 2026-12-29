@@ -1,0 +1,141 @@
+/// The racing line: arrows along the path that the target is about to take. It is only drawn, so it never changes a run.
+namespace aim
+
+/// Tiny targets at high speed would otherwise fill the screen's buffer.
+const MOST_ARROWS: u64 = 64
+
+/// Whether the path ahead is known: one target to track that neither dies nor answers the player's aim.
+fn Scenario.foreseen(s: Scenario) -> bool {
+    let a = s.arms()
+    if a.count > 1 || a.timed || a.health > 0.0 || a.fires != BEAM || s.switch_ms.is_some() { return false }
+    for t in s.pattern { for m in t.moves { if m.dodge > 0.0 { return false } } }
+    s.sharpness() > 0.0
+}
+
+/// The most cm a second that a target reaches in scenario time, for the colours.
+fn Config.fastest(c: Config) -> f64 {
+    if c.tracks == 0 { return c.speed }
+    let sum: f64 = 0.0
+    for i in 0..c.tracks {
+        let most: f64 = 0.0
+        for j in 0..c.lanes[i].count { most = std.f64.max(most, c.lanes[i].steps[j].speed.hi) }
+        sum += most * most
+    }
+    std.f64.sqrt(sum)
+}
+
+/// Where the target is on one tick. `travel` is how many cm it has covered, and `pace` its cm on this tick, or -1 for a blink.
+@derive(Copy, Eq) struct Ahead { yaw: f64 = 0.0, away: f64 = 0.0, rise: f64 = 0.0, travel: f64 = 0.0, pace: f64 = 0.0 }
+
+/// The path from `tick` on, kept in a ring so that each tick only adds one place to the end.
+struct RacingLine { ring: Vec<Ahead> = [], head: u64 = 0, tick: u64 = 0, scout: Option<Bot> = .None }
+
+fn RacingLine.at(l: RacingLine, i: u64) -> Ahead { l.ring[(l.head + i) % l.ring.len()] }
+
+fn Ahead.next(before: Ahead, b: Bot, c: Config, home: f64) -> Ahead {
+    let yaw = wrap(b.yaw + home)
+    let rise = b.height + c.height + b.offset
+    let moved = length(before.away * wrap(yaw - before.yaw), rise - before.rise)
+    let blinks = moved > 10.0 + c.fastest() * 0.002
+    Ahead { yaw: yaw, away: b.distance, rise: rise, travel: if blinks { before.travel } else { before.travel + moved }, pace: if blinks { -1.0 } else { moved } }
+}
+
+/// Start from where the target is now, or carry on from the last picture. `ahead` is in ms.
+fn RacingLine.follow(mut l: RacingLine, b: Bot, c: Config, home: f64, ahead: u64) {
+    let count = std.num.max(2u64, ahead * c.rate / MS)
+    if l.ring.len() == count && b.tick >= l.tick && b.tick - l.tick < count {
+        let .Some(scout) = std.mem.replace(mut l.scout, .None) else { return }
+        while l.tick < b.tick {
+            let last = l.at(count - 1)
+            step(mut scout, c)
+            l.ring[l.head] = last.next(scout, c, home)
+            l.head = (l.head + 1) % count
+            l.tick += 1
+        }
+        l.scout = .Some(move scout)
+        return
+    }
+    // After a small step back in a replay, the arrows stay where they were.
+    let old: Option<(u64, f64)> = if l.ring.len() == count && l.tick > b.tick && l.tick - b.tick < count { .Some((l.tick - b.tick, l.at(0).travel)) } else { .None }
+    let scout = b.clone()
+    let place = Ahead { yaw: wrap(b.yaw + home), away: b.distance, rise: b.height + c.height + b.offset }
+    l.ring.clear()
+    l.ring.push(place)
+    for _ in 1..count {
+        step(mut scout, c)
+        place = place.next(scout, c, home)
+        l.ring.push(place)
+    }
+    if old is .Some(o) {
+        let shift = o.1 - l.ring[o.0].travel
+        for i in 0..count { l.ring[i].travel += shift }
+    }
+    l.head = 0
+    l.tick = b.tick
+    l.scout = .Some(move scout)
+}
+
+/// Green at full speed, through gold to red as the target slows down.
+fn line_colour(v: f64) -> u32 {
+    if v > 0.75 { mix(0xffcf4c, 0x3df27a, (std.f64.min(1.0, (v - 0.75) * 4.0) * 100.0).to_u32()) }
+    else { mix(0xff5548, 0xffcf4c, (std.f64.max(0.0, (v - 0.12) / 0.63) * 100.0).to_u32()) }
+}
+
+/// An arrow that points along `ux`, `uy`, about as big as a ball of radius `r`.
+fn Canvas.arrow(mut c: Canvas, x: f64, y: f64, ux: f64, uy: f64, r: f64, rgb: u32) {
+    let tip = (x + 0.48 * r * ux, y + 0.48 * r * uy)
+    for side in [-0.95f64, 0.95] {
+        c.smooth_line(x - 0.48 * r * ux - side * r * uy, y - 0.48 * r * uy + side * r * ux, tip.0, tip.1, 0.5 * r, rgb)
+    }
+}
+
+/// Where a place ahead is on screen, and the radius a target has there. `None` behind the camera.
+fn Game.sees(g: Game, view: Camera, run: Run, c: Config, a: Ahead) -> Option<(f64, f64, f64)> {
+    let x = a.away * std.f64.sin(a.yaw) - run.player.x
+    let z = a.away * std.f64.cos(a.yaw) - run.player.z
+    let flat = length(x, z)
+    let (dx, dy, dz) = view.direction(run.aim, std.f64.atan2(x, z), std.f64.atan2(a.rise, flat))
+    if dz <= 0.05 { return .None }
+    let f = g.canvas.w / 2.0 * view.fx / dz
+    .Some((g.canvas.w / 2.0 + f * dx, g.canvas.h / 2.0 + f * dy, f * std.f64.min(1.0, c.radius / length(flat, a.rise))))
+}
+
+/// Behind the target, with the nearest arrow on top.
+fn Game.draw_racing_line(mut g: Game, view: Camera, run: Run) {
+    let .Some(c) = g.course else { return }
+    let ahead = g.look.numbers[LINE_AHEAD].to_u64()
+    if run.foes.is_empty() { g.racing.follow(run.bot, c, 0.0, ahead) } else { g.racing.follow(run.foes[0].bot, c, run.foes[0].home, ahead) }
+    let count = g.racing.ring.len()
+    let scale = g.look.numbers[LINE_SIZE].to_f64() / 100.0
+    // Evenly spaced on the path itself, so they stay put and never pile up in a turn.
+    let gap = 1.7 * c.radius * scale
+    let marks: [u64; 64] = [0; 64]
+    let found: u64 = 0
+    let cell = std.f64.floor(g.racing.at(0).travel / gap)
+    for i in 1..count {
+        let next = std.f64.floor(g.racing.at(i).travel / gap)
+        if next != cell && found < MOST_ARROWS { marks[found] = i; found += 1 }
+        cell = next
+    }
+    let apart = std.num.max(1u64, 6 * c.rate / MS)
+    let top = std.f64.max(TINY, c.fastest() * 0.001)
+    let wall = g.look.palette().wall
+    while found > 0 {
+        found -= 1
+        let i = marks[found]
+        // Too close to the end to have a direction, or about to blink.
+        let clear = i + apart < count
+        for k in i + 1..std.num.min(count, i + apart + 1) { if g.racing.at(k).pace < 0.0 { clear = false } }
+        if !clear { continue }
+        let a = g.racing.at(i)
+        let b = g.racing.at(i + apart)
+        let v = (b.travel - a.travel) / apart.to_f64() / top
+        if v < 0.12 { continue }
+        let .Some(from) = g.sees(view, run, c, a) else { continue }
+        let .Some(to) = g.sees(view, run, c, b) else { continue }
+        let len = length(to.0 - from.0, to.1 - from.1)
+        if len < 0.01 { continue }
+        let part = i.to_f64() / count.to_f64()
+        g.canvas.arrow(from.0, from.1, (to.0 - from.0) / len, (to.1 - from.1) / len, from.2 * scale, mix(line_colour(v), wall, (100.0 * part * part).to_u32()))
+    }
+}

@@ -168,7 +168,7 @@ fn catalogue(home: str, launch: Option<(str, Setup)>) -> Catalogue needs { std.s
         for base in group {
             let setup = if launch is .Some(l) && l.0 == base.name { l.1.clone() } else { read_tuning(home, base)? }
             let entry = Entry { base: base.clone(), key: base.member_key(), name: ascii(base.name), first: first, shape: option_index(SHAPES, setup.shape) ?? 0, speed: setup.speed, size: setup.size,
-                wall: setup.wall, elevation: setup.elevation ?? 0.0, acceleration: setup.acceleration, distance: setup.distance, duration: setup.duration ?? base.seconds.value, accel: base.sharpness() }
+                wall: setup.wall, elevation: setup.elevation ?? 0.0, line: setup.racing_line ?? false, acceleration: setup.acceleration, distance: setup.distance, duration: setup.duration ?? base.seconds.value, accel: base.sharpness() }
             let rung = base.rung()
             entry.kind = rung.0.clone()
             entry.level = rung.1
