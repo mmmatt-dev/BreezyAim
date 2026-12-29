@@ -35,10 +35,12 @@ The whole top 100 comes in one request, so scrolling sends none. The game keeps 
 
 Anyone can write a program that talks to a public server, and any key hidden in the game could be taken out of it. So the server doesn't try to recognise the game. It only does things that are no use for anything else:
 
-- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour.
+- One address can make about 300 requests a minute in each of Cloudflare's locations. A home's IPv6 addresses count as one. Past that, the server answers without touching the database or the bucket.
+- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour. Past that, an upload writes nothing.
 - A file must be a whole, undamaged replay of at most 256 KB, from a finished run that the aimbot didn't touch.
 - It must be of a scenario that an admin published, with the same settings.
 - It must beat any score that the player deleted there.
+- It must not be on the server already.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
 - A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
