@@ -2,7 +2,11 @@
 namespace aim
 
 @derive(std.Json)
-struct Collection { name: str, members: Vec<str> = [] }
+struct Collection {
+    /// Made when it is first exported, so that a later version of it finds the same group.
+    @std.Json(omit_empty) id: Option<str> = .None
+    name: str, members: Vec<str> = []
+}
 
 fn Scenario.member_key(s: Scenario) -> str {
     if s.id is .Some(id) { "id $id" } else { "name ${std.text.lower(s.name)}" }
@@ -46,7 +50,7 @@ fn Collection.toggle(mut group: Collection, key: str) {
 
 fn add_group(mut groups: Vec<Collection>, name: str, key: str) fails { Problem } {
     let title = name.trim()
-    if title.is_empty() || title.len() > 32 { refuse("Use 1 to 32 characters")? }
+    if title.is_empty() || title.len() > GROUP_NAME || !printable(title) { refuse("Use 1 to $GROUP_NAME characters")? }
     if groups.find_index({ g => std.text.lower(g.name) == std.text.lower(title) }).is_some() { refuse("That group already exists")? }
     groups.push(Collection { name: title, members: [key.clone()] })
 }
@@ -108,6 +112,8 @@ struct Shelf {
     update: Option<Update> = .None, looking: bool = false
     home: str = "", groups: Vec<Collection> = [], group: u64 = 0, page: u64 = 0
     query: str = "", searching: bool = false, overlay: Overlay = .List, typed: str = ""
+    /// Good news, where an error would be, until the player does something else.
+    note: str = ""
     index: Map<str, u64> = Map.new(), records: Vec<Record> = []
     /// Only one section is open at a time, unless a search or group has already narrowed the list. `top` is the first line in view.
     by_level: bool = false, open: str = "", top: u64 = 0

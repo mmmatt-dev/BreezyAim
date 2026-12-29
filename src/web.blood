@@ -100,7 +100,7 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     ..
 }
 
-/// Bring what the browser has kept into memory, and import the scenarios left in the inbox by the files page.
+/// Bring what the browser has kept into memory, and import the scenarios and groups left in the inbox by the files page.
 fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$WEB_HOME/runs")?
     let bytes = Vec.filled<u8>(Browser.paths().to_u64(), 0)
@@ -151,11 +151,12 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
         return
     }
     let inbox = "$WEB_HOME/inbox"
+    let groups: Vec<GroupFile> = []
     if std.sys.Fs.exists(inbox)? {
         for file in std.sys.Fs.list(inbox)? {
             let path = "$inbox/${file.name}"
             // One bad file must not keep the game from starting.
-            try { let _ = import_scenario(WEB_HOME, path)? } catch {
+            try { if is_shared(path) { groups.push(read_group(path)?) } else { let _ = import_scenario(WEB_HOME, path)? } } catch {
                 Problem { message } => { std.sys.Stdio.eprintln(message) }
                 _ => ?
             }
@@ -164,7 +165,7 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     }
     let look = read_settings(WEB_HOME)?
     let g = Game.open(look)?
-    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look })?
+    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups })?
     Game.close(move g)?
 }
 

@@ -90,6 +90,15 @@ def try_game(game, folder, site, asked):
     broken = folder / 'broken.breezy'
     broken.write_bytes(shared.read_bytes()[:-1])
     check('a damaged one is explained', 'Damaged replay' in play(game, 'open', broken, home=friend, right=False))
+    # A scenario group opens too, and asks before it saves anything. Without a window nobody says yes.
+    group = folder / 'from a friend' / 'Größe 2.breezy'
+    play(game, 'export-group', 'Breezy', f'--path={group}', home=folder / 'home')
+    group.write_text(group.read_text().replace('"name": "Breezy"', '"name": "From a friend"').replace('"id": "', '"id": "x-'), encoding='utf-8')
+    play(game, 'open', group, home=friend)
+    check('a group is not added without asking', not (friend / 'groups.json').exists())
+    check('a group is added', json.loads(play(game, 'import-group', group, home=friend))['group'] == 'From a friend')
+    group.write_bytes(group.read_bytes()[:-20])
+    check('a damaged group is explained', 'not a BreezyAim group' in play(game, 'open', group, home=friend, right=False))
     # Links, and what a hostile page could send.
     play(game, 'open', f'breezyaim://replay/{GOOD}', home=folder / 'new home', AIM_SERVER=site)
     check('the link fetched the run and its scenario', len(asked) == 2 and asked[0] == f'/api/runs/{GOOD}', asked)

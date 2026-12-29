@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
-const TOOLS: [Tool; 40] = [
+const TOOLS: [Tool; 42] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run or a .breezy file that someone shared.", args: "run:string!" },
@@ -21,6 +21,10 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "groups", mcp: "list_scenario_groups", about: "List scenario groups and their members.", args: "" },
     Tool { cli: "group", mcp: "edit_scenario_group", about: "Create a group with a scenario, add or remove a member, or delete just the group.",
         args: "action:string! group:string! scenario:string" },
+    Tool { cli: "export-group", mcp: "export_scenario_group", about: "Write a group to one .breezy file that others can import, with the player's own scenarios in it. Tuning that isn't saved as a scenario stays out.",
+        args: "group:string! path:string" },
+    Tool { cli: "import-group", mcp: "import_scenario_group", about: "Add a group from a .breezy file, with its scenarios. Existing scenarios stay as they are unless update is on. Use check first to see what it would do.",
+        args: "path:string! check:boolean update:boolean" },
     Tool { cli: "tune", mcp: "tune_scenario", about: "Read or update browser tuning for one version.",
         args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
     Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults. Omit all arguments to inspect.", args: SETTING_ARGS },
@@ -64,7 +68,7 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 51] = [
+const DETAILS: [(str, str); 54] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -91,7 +95,8 @@ const DETAILS: [(str, str); 51] = [
     ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
     ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
     ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),
-    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a replay"), ("open", "Show the page in the browser"),
+    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay"), ("group", "Group name from groups")
+    ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
     ("limit", "How many to return"), ("reset", "Restore the defaults first"),
     ("player", "Player ID from a leaderboard"), ("restore", "Undo it"),
     ("raw", "Include original mouse events (100 ms window maximum)")
@@ -257,6 +262,8 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
             }
             std.json.encode(groups)
         }
+        "export-group" => std.json.encode(export_group(home, need_arg(args, "group")?, text_arg(args, "path"))?),
+        "import-group" => std.json.encode(take_group(home, read_group(need_arg(args, "path")?)?, if flag(args, "check") { .Look } else if flag(args, "update") { .Replace } else { .Keep })?),
         "tune" => {
             let base = lookup(home, need_arg(args, "scenario")?)?
             let setup = read_tuning(home, base)?

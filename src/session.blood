@@ -190,7 +190,10 @@ fn results(runs: Runs, row: Row, run: Run, entry: Entry) -> Results {
 }
 
 /// What a named launch overrides for the whole session.
-struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .None, look: Look }
+struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .None, look: Look
+    /// Groups from files that the player opened the game with.
+    groups: Vec<GroupFile> = []
+}
 
 /// Enter follows the launch options. Explicit restarts override them for one attempt.
 @derive(Copy) enum SeedChoice { Default, Random, Fixed { seed: u64 } }
@@ -253,12 +256,29 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let latest: Option<Row> = .None
     let error = ""
     let paused: Option<PausedRun> = .None
+    let incoming = launch.groups.clone()
     while !g.closed {
         let resume = false
         let trial: Option<Reading> = .None
         if !ready {
             // The scorecard has settings of its own.
             save_changes(home, mut look, g.look)?
+            if (try incoming.pop()).ok() is .Some(file) {
+                try {
+                    let .Some(r) = g.add_group_file(home, file)? else { continue }
+                    list = catalogue(home, start)?
+                    g.shelf.groups = collections(home)?
+                    g.shelf.select((g.shelf.groups.find_index({ c => c.name == r.group }) ?? { continue }) + 1)
+                    let visible = g.shelf.visible(list.entries)
+                    selected = if visible.is_empty() { 0 } else { visible[0] }
+                    if launch.name is .Some(kept) { fixed = list.entries.find_index({ b => std.text.lower(b.base.name) == std.text.lower(kept) }) ?? 0 }
+                    g.shelf.note = if r.idle() { "You already have ${r.group}" } else { "Added ${r.group}" }
+                } catch {
+                    Problem { message } => { error = message.clone() }
+                    std.sys.IoError { kind, .. } => { error = "Could not save the group: ${kind.message()}" }
+                }
+                continue
+            }
             let pick = g.browse_with(mut list.entries, selected, error, q)?
             error = ""
             // Someone has seen the window and used it, so this version works.
@@ -314,11 +334,12 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     if list.entries.is_empty() { error = "Import a scenario to try a run"; continue }
                 }
                 .Leave => { break }
-                // A scenario or a shared replay dropped on the list.
+                // A scenario, a group or a shared replay dropped on the list.
                 .Import { at } => {
                     selected = at
                     let path = if g.desk.is_empty() { g.clip.clone() } else { g.desk[0].window.dropped() }
                     try {
+                        if linked_group(path)? is .Some(file) { incoming.push(file); continue }
                         if is_shared(path) { g.watch_online(read_shared(path)?)?; continue }
                         let name = import_scenario(home, path)?.name.clone()
                         g.shelf.select(0)
@@ -334,8 +355,20 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 .Link { at } => {
                     selected = at
                     let link = g.desk[0].window.take_link()
-                    try { g.watch_from(home, link)? } catch {
+                    try {
+                        if linked_group(link)? is .Some(file) { incoming.push(file); continue }
+                        g.watch_from(home, link)?
+                    } catch {
                         Problem { message } => { error = message.clone() }
+                    }
+                    continue
+                }
+                .ExportGroup { at, .. } | .ExportScenario { at } => {
+                    selected = at
+                    let group: Option<str> = if pick is .ExportGroup { n, .. } { .Some(g.shelf.groups[n].name.clone()) } else { .None }
+                    try { g.shelf.note = g.send_file(group, list.entries[at].base.name, list.entries[at].setup() != list.entries[at].base.defaults())? } catch {
+                        Problem { message } => { error = message.clone() }
+                        std.sys.IoError { kind, .. } => { error = "Could not save it: ${kind.message()}" }
                     }
                     continue
                 }

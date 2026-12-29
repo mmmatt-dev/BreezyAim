@@ -154,6 +154,16 @@ fn check_keys(v: std.json.Value, copy: bool) fails { Problem } {
     if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(item) { check_keys(item, copy)? } } }
 }
 
+const MOST_NAME: u64 = 200
+const MOST_ID: u64 = 240
+const MOST_ABOUT: u64 = 4000
+
+/// Without line breaks and other control characters, or ones that turn the text around them. Names go in the window's title and in answers to agents.
+fn printable(text: str) -> bool {
+    for c in text.chars() { if c < 32 || (c >= 127 && c < 160) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false } }
+    true
+}
+
 /// The player's own scenario, as `aim show` prints it. It still needs an ID if it has never been imported.
 fn read_sheet(raw: [u8]) -> Scenario fails { Problem } {
     let v = std.json.Value.parse_bytes(raw) ?? { fail Problem { message: "That file is not valid JSON" } }
@@ -163,6 +173,10 @@ fn read_sheet(raw: [u8]) -> Scenario fails { Problem } {
     }
     s.name = s.name.trim()
     if s.name.is_empty() { refuse("Give the scenario a name")? }
+    if s.name.len() > MOST_NAME || !printable(s.name) { refuse("The scenario's name must be plain text of at most $MOST_NAME bytes")? }
+    if s.id is .Some(id) && (id.is_empty() || id.len() > MOST_ID || !printable(id)) { refuse("The scenario's ID must be plain text of at most $MOST_ID bytes")? }
+    if s.based_on is .Some(parent) && (parent.len() > MOST_NAME || !printable(parent)) { refuse("based_on must be plain text of at most $MOST_NAME bytes")? }
+    if s.about is .Some(a) { if std.num.max(a.description.len(), std.num.max(a.moves.len(), a.technique.len())) > MOST_ABOUT { refuse("Keep each part of about under $MOST_ABOUT bytes")? } }
     if s.setup.is_none() && s.pattern.is_empty() {
         if s.targets.is_none() { refuse("Give the scenario a pattern, or targets that stand still")? }
         s.speed = whole(0)
@@ -192,17 +206,31 @@ fn file_name(name: str) -> str {
 /// Write a scenario to a file that someone else can import. Returns where it is.
 fn export_scenario(home: str, name: str, path: Option<str>) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let s = lookup(home, name)?
-    if s.builtin() { refuse("Use save-as to make your own copy of this built-in scenario before exporting")? }
+    let raw = scenario_file(s)?
     let to = path ?? "${file_name(s.name)}.json"
     if path.is_none() && std.sys.Fs.exists(to)? { refuse("$to already exists. Choose another path")? }
-    std.sys.Fs.write_atomic(to, "${std.json.format_pretty(definition(s)) ?? definition(s)}\n")?
+    std.sys.Fs.write_atomic(to, raw)?
     std.path.resolve(to)?
 }
 
+fn scenario_file(s: Scenario) -> Vec<u8> fails { Problem } {
+    if s.builtin() { refuse("Use save-as to make your own copy of this built-in scenario before exporting")? }
+    std.bytes.of_str("${std.json.format_pretty(definition(s)) ?? definition(s)}\n")
+}
+
+/// A file from outside, as long as it is a real one of at most `most` bytes.
+fn read_outside(path: str, most: u64, what: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_regular_bounded(path, most) catch {
+        std.sys.IoError { kind: .Invalid, .. } => { fail Problem { message: "This $what is too large, or not a file" } }
+        std.sys.IoError { kind, .. } => { fail Problem { message: "Could not read the $what: ${kind.message()}" } }
+    }
+}
+
 fn import_scenario(home: str, path: str) -> Scenario needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
-    if !std.text.lower(path).ends_with(".json") { fail Problem { message: "Expected a .json path" } }
-    let raw = std.sys.Fs.read(path)?
-    if raw.len() > 1048576 { fail Problem { message: "Scenario exceeds 1 MiB" } }
+    if !std.text.lower(path).ends_with(".json") {
+        fail Problem { message: if is_shared(path) { "Use import-group for a group, or watch for a replay" } else { "Expected a .json path" } }
+    }
+    let raw = read_outside(path, MOST_SCENE, "scenario")?
     let own = read_sheet(raw)?
     // The same name means a newer version of it. Otherwise the ID ends at random, so that two players' never clash.
     for other in library(home)? {

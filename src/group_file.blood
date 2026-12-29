@@ -1,0 +1,323 @@
+/// One scenario group in one file, for a player to send to others. It has the player's own scenarios in it, so everything in the group
+/// plays on a computer that has never seen them. `docs/scenario-groups.md` has the format.
+///
+/// It is JSON, so a website can read it and no file unpacks to more than its size. It ends in `.breezy` like a shared replay, and
+/// what is inside says which of the two it is.
+///
+/// A group is a collection and never a playlist. The order of `members` means nothing, and there is nowhere to put an order, a number
+/// of runs or what comes next. The player decides those.
+///
+/// These come from strangers. All of a file is checked before any of it is saved, and it never replaces a scenario unless asked.
+namespace aim
+
+const GROUP_FORMAT: u64 = 1
+const MOST_GROUP: u64 = 2097152
+const MOST_MEMBERS: u64 = 200
+/// Bytes in a group's name.
+const GROUP_NAME: u64 = 32
+
+/// A scenario that comes with the game has only its key and its name. The game that opens the file has its own copy.
+struct Member { key: str, name: str, own: Option<Scenario> = .None }
+struct GroupFile { id: str, name: str, members: Vec<Member> }
+
+/// Which file this is, by how it starts. Only for files that end in `SHARED`.
+fn holds_group(raw: [u8]) -> bool {
+    for b in raw { if b != ' ' && b != '\n' && b != '\r' && b != '\t' { return b == '{' } }
+    false
+}
+
+/// Refuse a scenario that another player couldn't import, or would get different scores on.
+fn check_sendable(s: Scenario) fails { Problem } {
+    if s.builtin() || s.id.is_none() { refuse("Use save-as to make your own copy of ${s.name} before exporting")? }
+    let back = try { read_sheet(std.bytes.of_str(definition(s)))? } catch {
+        Problem { message } => { fail Problem { message: "${s.name} can't be shared: $message" } }
+    }
+    if back.id != s.id || back.text() != s.text() { refuse("${s.name} can't be shared: it is from an older version. Use save-as to make a copy")? }
+}
+
+/// The file for a group. `all` is the player's library.
+fn write_group(all: Vec<Scenario>, group: Collection, id: str) -> Vec<u8> fails { Problem } {
+    let some = all.filter { s => group.members.contains(s.member_key()) }
+    if some.is_empty() { refuse("There are no scenarios in this group")? }
+    // Always the same file for the same group, however it came together.
+    some.sort_by { a, b => std.text.cmp(a.member_key(), b.member_key()) }
+    let members: Vec<str> = []
+    for s in some {
+        if s.verified ?? false { members.push("{\"builtin\":${std.json.encode(s.id ?? "")},\"name\":${std.json.encode(s.name)}}") }
+        else { check_sendable(s)?; members.push("{\"scenario\":${definition(s)}}") }
+    }
+    let text = "{\"breezy\":\"group\",\"version\":$GROUP_FORMAT,\"id\":${std.json.encode(id)},\"name\":${std.json.encode(group.name)},\"members\":[${std.text.join(members, ",")}]}"
+    let raw = std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n")
+    // Better to hear now that nobody could open it.
+    open_group(raw)?
+    raw
+}
+
+fn open_group(raw: [u8]) -> GroupFile fails { Problem } {
+    if raw.len() > MOST_GROUP { refuse("This group is too large")? }
+    let v = std.json.Value.parse_bytes(raw) ?? { fail Problem { message: "This is not a BreezyAim group" } }
+    if text_arg(v, "breezy") != .Some("group") { refuse("This is not a BreezyAim group")? }
+    let version = whole_arg(v, "version") ?? { fail Problem { message: "This is not a BreezyAim group" } }
+    if version > GROUP_FORMAT { refuse("This group is from a newer version of BreezyAim")? }
+    if version == 0 { refuse("This is not a BreezyAim group")? }
+    let id = text_arg(v, "id") ?? ""
+    if !tidy_id(id) { refuse("The group's ID is missing or invalid")? }
+    let name = (text_arg(v, "name") ?? "").trim()
+    if name.is_empty() || name.len() > GROUP_NAME || !printable(name) { refuse("The group's name must have 1 to $GROUP_NAME plain characters")? }
+    let .Some(list) = v.get_view("members") else { fail Problem { message: "The group has no list of members" } }
+    if !list.is_array() || list.len() == 0 { refuse("There are no scenarios in this group")? }
+    if list.len() > MOST_MEMBERS { refuse("A group can have at most $MOST_MEMBERS scenarios")? }
+    let ours = breezy_bench()
+    let file = GroupFile { id: id, name: name, members: [] }
+    let seen: Set<str> = Set.new()
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        let member = try { read_member(item, ours)? } catch { Problem { message } => { fail Problem { message: "Scenario ${i + 1} of the group: $message" } } }
+        if !seen.insert(member.key.clone()) { refuse("The group has ${member.name} twice")? }
+        file.members.push(member)
+    }
+    file
+}
+
+priv fn read_member(item: std.json.Value, ours: Vec<Scenario>) -> Member fails { Problem } {
+    if item.get_view("scenario") is .Some(sheet) {
+        if item.get_view("builtin").is_some() { refuse("expected either builtin or scenario")? }
+        let own = read_sheet(std.bytes.of_str(sheet.encode()))?
+        let .Some(id) = own.id else { fail Problem { message: "${own.name} has no ID" } }
+        if ours.any({ s => s.id == own.id }) { refuse("${own.name} has the ID of a built-in scenario")? }
+        return Member { key: "id $id", name: own.name.clone(), own: .Some(own) }
+    }
+    let id = text_arg(item, "builtin") ?? { fail Problem { message: "expected builtin or scenario" } }
+    if !tidy_id(id) { refuse("invalid built-in ID")? }
+    // Only for saying what is missing, if this version of the game doesn't have it.
+    let name = tidy_name(text_arg(item, "name") ?? id)
+    if ours.find_index({ s => s.id == .Some(id.clone()) }) is .Some(i) { name = ours[i].name.clone() }
+    Member { key: "id $id", name: name }
+}
+
+/// IDs that the game makes: a name and some random digits.
+fn tidy_id(id: str) -> bool {
+    if id.is_empty() || id.len() > MOST_ID { return false }
+    for c in id.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    true
+}
+
+/// The group in a file that a player dropped or opened, or `None` if it holds something else.
+fn linked_group(link: str) -> Option<GroupFile> needs { std.sys.Fs } fails { Problem } {
+    if link.starts_with("breezyaim:") { return .None }
+    let path = screen.path_at(link) ?? link
+    if !is_shared(path) { return .None }
+    let raw = read_outside(path, MOST_SHARED, "file")?
+    if holds_group(raw) { .Some(open_group(raw)?) } else { .None }
+}
+
+fn read_group(path: str) -> GroupFile needs { std.sys.Fs } fails { Problem } {
+    if !is_shared(path) { refuse("Expected a $SHARED group")? }
+    linked_group(path)? ?? { fail Problem { message: "This is a replay, not a group. Use watch to open it" } }
+}
+
+@derive(std.Json, Eq)
+struct Renamed { from: str, to: str }
+
+/// What importing a group does, or would do.
+@derive(std.Json, Eq)
+struct GroupReport {
+    /// What the player's group is called, which can differ from the file.
+    group: str
+    /// Whether that group is new, and whether anything was saved.
+    new_group: bool, saved: bool = false
+    /// Scenarios that the player didn't have, and those they had already.
+    added: Vec<str> = [], already_had: Vec<str> = []
+    /// The player's own scenarios that differ from the ones in the file. They only change if `updated`.
+    changed: Vec<str> = [], updated: bool = false
+    /// New scenarios whose names were taken.
+    renamed: Vec<Renamed> = []
+    /// Built-in scenarios that only a newer version of the game has. They show up in the group once it is updated.
+    missing: Vec<str> = []
+    /// How many scenarios the group itself gains.
+    joined: u64 = 0
+}
+
+/// Nothing in the file is new to this player.
+fn GroupReport.idle(r: GroupReport) -> bool { !r.new_group && r.joined == 0 && r.added.is_empty() && r.changed.is_empty() }
+
+/// `name`, or with a number after it if that is taken. At most `most` bytes.
+fn free_name(name: str, taken: Vec<str>, most: u64) -> str {
+    let out = name.clone()
+    let n: u64 = 1
+    while taken.any({ t => std.text.lower(t) == std.text.lower(out) }) {
+        n += 1
+        let end = " ($n)"
+        out = "${name[..name.floor_char_boundary(std.num.min(name.len(), most - end.len()))].trim()}$end"
+    }
+    out
+}
+
+/// The player's group that a file is a copy of: the one with its ID, or an equal one with its name.
+priv fn counterpart(groups: Vec<Collection>, file: GroupFile) -> Option<u64> {
+    if groups.find_index({ g => g.id == .Some(file.id.clone()) }) is .Some(i) { return .Some(i) }
+    groups.find_index { g => std.text.lower(g.name) == std.text.lower(file.name) && g.members.len() == file.members.len() && file.members.all({ m => g.members.contains(m.key) }) }
+}
+
+/// `Look` only says what would happen. `Keep` leaves the player's scenarios alone where they differ from the file, and `Replace` doesn't.
+@derive(Copy, Eq) enum Taking { Look, Keep, Replace }
+
+/// Add a group and the scenarios it needs. The player's own things stay: a scenario with the same ID only changes with `Replace`,
+/// a taken name gets a number, and nothing leaves a group.
+fn take_group(home: str, file: GroupFile, how: Taking) -> GroupReport needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let all = library(home)?
+    let groups = collections(home)?
+    let names = [s.name.clone() for s in all]
+    let save = how != .Look
+    let r = GroupReport { group: "", new_group: false, saved: save, updated: false }
+    let keep: Vec<Scenario> = []
+    for m in file.members {
+        let mine = all.find_index { s => s.member_key() == m.key }
+        let .Some(own) = m.own else {
+            if mine.is_some() { r.already_had.push(m.name.clone()) } else { r.missing.push(m.name.clone()) }
+            continue
+        }
+        if mine is .Some(i) {
+            // The name and description are the player's to change, and don't affect scores.
+            if all[i].text() == own.text() { r.already_had.push(all[i].name.clone()); continue }
+            r.changed.push(all[i].name.clone())
+            keep.push(Scenario { name: all[i].name.clone(), ..own.clone() })
+            continue
+        }
+        let name = free_name(own.name, names, MOST_NAME)
+        if name != own.name { r.renamed.push(Renamed { from: own.name.clone(), to: name.clone() }) }
+        names.push(name.clone())
+        r.added.push(name.clone())
+        if save { keep_scenario(home, Scenario { name: name, ..own.clone() })? }
+    }
+    r.updated = how == .Replace && !keep.is_empty()
+    if r.updated { for s in keep { keep_scenario(home, s)? } }
+    let at = counterpart(groups, file) ?? {
+        r.new_group = true
+        groups.push(Collection { name: free_name(file.name, [g.name.clone() for g in groups], GROUP_NAME) })
+        groups.len() - 1
+    }
+    groups[at].id = .Some(file.id.clone())
+    r.group = groups[at].name.clone()
+    for m in file.members { if !groups[at].members.contains(m.key) { groups[at].members.push(m.key.clone()); r.joined += 1 } }
+    // The scenarios are there first, so a group never points at one that failed to save.
+    if save { store_groups(home, groups)? }
+    r
+}
+
+/// Where an exported group went, and what isn't in it.
+@derive(std.Json)
+struct SentGroup {
+    path: str
+    /// Members with tuning that only the player's browser remembers. The file has them as they were made.
+    tuning_left_out: Vec<str> = []
+}
+
+fn export_group(home: str, name: str, path: Option<str>) -> SentGroup needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if path is .Some(to) && !is_shared(to) { refuse("Give the file a name that ends in $SHARED")? }
+    let groups = collections(home)?
+    let at = groups.find_index({ g => std.text.lower(g.name) == std.text.lower(name) }) ?? { fail Problem { message: "Unknown group" } }
+    let all = library(home)?
+    let fresh = groups[at].id.is_none()
+    let id = groups[at].id.clone() ?? "${file_name(groups[at].name)}-${random_hex(8)?}"
+    let raw = write_group(all, groups[at], id)?
+    // Its ID stays, so that whoever has it can get a later version of it.
+    if fresh { groups[at].id = .Some(id.clone()); store_groups(home, groups)? }
+    let out = SentGroup { path: "" }
+    for s in all {
+        if groups[at].members.contains(s.member_key()) && read_tuning(home, s)? != s.defaults() { out.tuning_left_out.push(s.name.clone()) }
+    }
+    out.path = if path is .Some(to) { std.sys.Fs.write_atomic(to, raw)?; std.path.resolve(to)? }
+        else { put_shared(share_folder(home, SCENARIO_FOLDER), file_name(groups[at].name), SHARED, raw)? }
+    out
+}
+
+fn random_hex(n: u64) -> str needs { std.sys.Random } fails { Problem } {
+    hex(std.sys.Random.bytes(n) ?? { fail Problem { message: "No random bytes available" } })
+}
+
+/// Write one of the player's scenarios or groups for others and show it in its folder. `tuned` says that
+/// the browser has other settings for the scenario than its own. Returns what to say.
+fn Game.send_file(mut g: Game, group: Option<str>, scenario: str, tuned: bool) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let home = g.shelf.home.clone()
+    let left = group.is_none() && tuned
+    let path = if group is .Some(name) {
+        let sent = export_group(home, name, .None)?
+        left = !sent.tuning_left_out.is_empty()
+        sent.path
+    } else {
+        let s = lookup(home, scenario)?
+        put_shared(share_folder(home, SCENARIO_FOLDER), file_name(s.name), ".json", scenario_file(s)?)?
+    }
+    let folder = std.path.parent(path) ?? ""
+    // Without a file manager the note still says where it is.
+    if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
+    let place = if folder.ends_with(SCENARIO_FOLDER) { "Downloads/$SCENARIO_FOLDER" } else { folder }
+    if left && group.is_none() { "Saved without your unsaved tuning" } else if left { "Saved in $place without your unsaved tuning" } else { "Saved in $place" }
+}
+
+fn named_list(names: Vec<str>) -> str {
+    let some = [short_name(n) for n in names[..std.num.min(names.len(), 3)]]
+    "${std.text.join(some, ", ")}${if names.len() > 3 { " and ${names.len() - 3} more" } else { "" }}"
+}
+
+priv fn short_name(name: str) -> str { let plain = ascii(name); if plain.len() > 36 { "${cut(plain, 33)}..." } else { plain } }
+
+/// What the player reads before a group is added. What they have to decide comes first.
+fn GroupReport.lines(r: GroupReport, file: GroupFile) -> Vec<str> {
+    let out: Vec<str> = []
+    if !r.changed.is_empty() {
+        out.push("Different from yours: ${named_list(r.changed)}")
+        out.push("Keep yours, or replace them with theirs? Your runs stay either way.")
+    }
+    if !r.new_group { out.push("Adds ${r.joined} to your group ${ascii(r.group)}.") }
+    else if r.group != file.name { out.push("You have another group with that name, so this one will be ${ascii(r.group)}.") }
+    if !r.added.is_empty() { out.push("New: ${named_list(r.added)}") }
+    if !r.renamed.is_empty() { out.push("You have others called ${named_list([x.from.clone() for x in r.renamed])}, so theirs get a number.") }
+    if !r.already_had.is_empty() { out.push("You have: ${named_list(r.already_had)}") }
+    if !r.missing.is_empty() { out.push("Needs a newer version of the game: ${named_list(r.missing)}") }
+    let lines: Vec<str> = []
+    for text in out { for line in broken(text, 88) { lines.push(line.clone()) } }
+    lines
+}
+
+/// Lines of the page between its title and its buttons.
+const GROUP_LINES: u64 = 15
+
+fn Game.group_page(mut g: Game, file: GroupFile, r: GroupReport, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_page()
+    g.canvas.heading(24.0, 24.0, "Scenario group", 1.6, g.canvas.t.main)
+    g.canvas.label_in(288.0, 70.0, "Add ${ascii(file.name)}, with ${file.members.len()} scenario${if file.members.len() == 1 { "" } else { "s" }}?", WHITE)
+    let y: f64 = 92.0
+    for line in r.lines(file) { g.canvas.note_in(288.0, y, line, g.canvas.t.second); y += 12.0 }
+    g.canvas.buttons(group_buttons(!r.changed.is_empty()), hot, .None)
+    g.show()?
+}
+
+fn group_buttons(differs: bool) -> Vec<Button> {
+    if !differs { return [Button { act: .Back, x: 163.0, y: 285.0, w: 108.0, label: "Cancel" }, Button { act: .Apply, x: 279.0, y: 285.0, w: 134.0, label: "Add group" }] }
+    [Button { act: .Back, x: 113.0, y: 285.0, w: 96.0, label: "Cancel" }, Button { act: .Apply, x: 217.0, y: 285.0, w: 118.0, label: "Keep mine" }
+        Button { act: .Confirm, x: 343.0, y: 285.0, w: 118.0, label: "Use theirs" }]
+}
+
+/// Ask before anything from a file is saved, then add it. `None` if the player would rather not.
+fn Game.add_group_file(mut g: Game, home: str, file: GroupFile) -> Option<GroupReport> needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let r = take_group(home, file, .Look)?
+    if r.idle() { return .Some(r) }
+    g.title("BreezyAim")
+    let buttons = group_buttons(!r.changed.is_empty())
+    let hot = Act.None
+    loop {
+        g.group_page(file, r, hot)?
+        let act = match g.wait()? {
+            .Close => { g.closed = true; return .None }
+            .Key { sym: ESCAPE, .. } => Act.Back
+            .Key { sym: RETURN, repeat: false, .. } => Act.Apply
+            .Button { button: 1, down: true, x, y, .. } => hit(buttons, page_place(g.canvas), x, y)
+            .Point { x, y } => { hot = hit(buttons, page_place(g.canvas), x, y); Act.None }
+            _ => Act.None
+        }
+        if act == .Back { return .None }
+        if act == .Apply || act == .Confirm { return .Some(take_group(home, file, if act == .Confirm { .Replace } else { .Keep })?) }
+    }
+}

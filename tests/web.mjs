@@ -282,6 +282,21 @@ try {
     assert.equal(more.filter(p => p.startsWith('/aim/scenarios/')).length, 2, more.join(' '))
     assert.ok(!more.some(p => p.startsWith('/aim/inbox/')), more.join(' '))
 
+    // A dropped group asks first, then comes with its scenario.
+    const group = { breezy: 'group', version: 1, id: 'from-a-friend-1', name: 'From a friend', members: [{ builtin: 'snapglide', name: 'Snapglide' }, { scenario: { ...drill, name: 'Zigzag', id: 'zigzag-1' } }] }
+    await drop('friend.breezy', Buffer.from(JSON.stringify(group)).toString('base64'), 0, 0)
+    await until('the game asks about the group', `document.title === 'BreezyAim'`)
+    await sleep(500)
+    await shoot('group')
+    assert.ok(!await saved('/aim/groups.json'))
+    await key('Enter', 'Enter', 13, '\r')
+    await sleep(500)
+    await shoot('group-added')
+    assert.deepEqual(JSON.parse(await saved('/aim/groups.json')).at(-1), { id: 'from-a-friend-1', name: 'From a friend', members: ['id snapglide', 'id zigzag-1'] })
+    const all = await run(`import('./files.js').then(f => f.list())`)
+    assert.equal(all.filter(p => p.startsWith('/aim/scenarios/')).length, 3, all.join(' '))
+    assert.ok(!all.some(p => p.startsWith('/aim/inbox/')), all.join(' '))
+
     // A picture dropped on Walls becomes the wall.
     await click(...at(520, 14))
     for (let i = 0; i < 2; i++) await key('Tab', 'Tab', 9)

@@ -1,7 +1,8 @@
 /// Links and files that open the game. An installed game registers both with the system.
 ///
 /// Links such as `breezyaim://replay/RUN` come from the website's leaderboards. Any page can send one, so they name a run on the
-/// leaderboard server and nothing else. Files are replays that someone shared (`sharing.blood`).
+/// leaderboard server and nothing else. Files are replays (`sharing.blood`) and scenario groups
+/// (`group_file.blood`) that someone shared.
 namespace aim
 
 const REPLAY_LINK: str = "breezyaim://replay/"
@@ -26,7 +27,7 @@ fn Game.watch_from(mut g: Game, home: str, link: str)
     if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
 }
 
-/// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
+/// `aim open LINK`, which the system runs for a link or a shared replay. A group opens the scenario browser instead. The player may never have opened the game, so a problem gets a page.
 fn open_link(home: str, link: str)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
@@ -53,7 +54,7 @@ fn Game.show_broken_link(mut g: Game, problem: str) needs { Stage, std.sys.Clock
     let info = std.text.join(broken(ascii(problem), 76), "\n")
     let hot = Act.None
     loop {
-        g.message_page("Replay", "Can't open this replay", info, buttons, hot)?
+        g.message_page("BreezyAim", "Can't open this", info, buttons, hot)?
         match g.wait()? {
             .Close | .Key { sym: ESCAPE | RETURN, .. } => { return }
             .Button { button: 1, down: true, x, y, .. } => { if hit(buttons, page_place(g.canvas), x, y) == .Back { return } }
