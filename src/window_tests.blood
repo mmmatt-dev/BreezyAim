@@ -424,6 +424,13 @@ test "a window left idle for the benchmark ignores the mouse and keyboard but ca
     } }
 }
 
+test "a menu that stands still or is minimized sleeps until something happens" {
+    assert patience(true, true, (1280, 720)) == -1 && patience(true, false, (1280, 720)) == STILL_MS.to_i32()
+    // It still has to be drawn, so ask again soon. A minimized window has no size on Windows, and can't be drawn at all.
+    assert patience(false, false, (1280, 720)) == 50
+    for trimmed in [true, false] { assert patience(false, trimmed, (0, 0)) == -1 && patience(true, trimmed, (0, 720)) == -1 }
+}
+
 test "the pause menu resumes, cancels, restarts and leaves" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
         provide { std.sys.Env.Fixed(quiet()) } {
