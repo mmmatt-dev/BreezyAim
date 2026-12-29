@@ -35,7 +35,18 @@ This works between Linux, Windows and macOS in any direction. Then log in again 
 
 Restored runs aren't uploaded to the leaderboards by themselves. **Add saved bests** on the Account page does that if you want it.
 
-The version in the browser has [its own way](playing.md#in-a-browser) to save your runs and can't read backups.
+## In a browser
+
+The [browser version](playing.md#in-a-browser) makes and restores the same files, so you can move between it and the desktop game in either direction. Click **Settings**, then **Files**. Your files never leave the browser: no server takes part in it.
+
+- **Back up everything** and **Back up without runs** download a `.breezybackup` file. The browser can delete what it keeps, for example when you clear the site's data, so make one now and then.
+- **Restore a backup** first shows what is new, what you have already and what differs, as on a desktop. You can also drop the file on the page or on the game.
+- Display settings and benchmarks from a desktop backup are left out. They are about that computer. Between two browsers you can tick **Also restore display settings**. Pictures on your walls aren't in a backup, so choose them again.
+- If you choose **Use backup's**, what you had is listed under **Kept from before a restore**, where you can restore, download or delete it.
+- Close other tabs with the game first. A restore doesn't start while one is open, because that game would save its own settings over yours.
+- If the browser runs out of room or the page closes halfway, what was restored so far stays. The page says so, and restoring the same backup again finishes it.
+
+A scenario that you added on the Files page is only in a backup once you have pressed **Play**, because the game imports it then.
 
 ## What is in a backup
 
@@ -144,6 +155,7 @@ A `.breezybackup` file is a ZIP. Its files have the same paths as in the data fo
 
 - `version` only goes up if older games could no longer read the rest. The game refuses a higher one.
 - A path that the game doesn't know is skipped and counted, so a later version can add files.
+- `system` is `linux`, `windows`, `macos` or `browser`. The browser version only offers the `computer` part of a backup from a browser.
 - A backup can be any size, since only its list and one file at a time are in memory. More than 65,535 files or 4 GB uses ZIP64, which current ZIP programs read. The limit is a million files, or about 16,000 hours of one-minute runs. With more than that, copy the folder.
 
 Backups can come from strangers, so nothing in one is trusted:

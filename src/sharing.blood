@@ -113,7 +113,7 @@ fn tidy_name(name: str) -> str {
 }
 
 fn read_shared(path: str) -> Saved needs { std.sys.Fs } fails { Problem } {
-    if std.os.target() is .Wasm { refuse("Open shared replays in the desktop game")? }
+    if std.os.target() is .Wasm { refuse("Open shared replays on the Files page")? }
     if !is_shared(path) { refuse("Expected a $SHARED replay")? }
     let raw = read_outside(path, MOST_SHARED, "replay")?
     if holds_group(raw) {
@@ -200,9 +200,14 @@ fn put_shared(folder: str, stem: str, end: str, file: [u8]) -> str needs { std.s
 /// What became of **Share replay**, for the results screen.
 struct SharedNote { run: str, text: str, failed: bool = false }
 
-/// Write the file and show it in its folder, ready to send.
+/// Write the file and show it in its folder, ready to send. In a browser tab, download it.
 fn Game.share_replay(mut g: Game, runs: Runs, run: str) -> SharedNote needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
+        if std.os.target() is .Wasm {
+            let s = runs.load(run)?
+            if !g.desk.is_empty() { g.desk[0].window.download("${s.file_stem()}$SHARED", s.shared()?) }
+            return SharedNote { run: run.clone(), text: "Downloaded" }
+        }
         let folder = folder_of(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
         // Without a file manager the note still says where it is.
         if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }

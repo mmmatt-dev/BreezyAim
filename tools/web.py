@@ -50,6 +50,7 @@ def compile_wasm(entry, out):
 
 def build():
     compile_wasm("aim.web.run", OUT/"aim.wasm")
+    compile_wasm("aim.files.act", OUT/"files.wasm")
     for path in [*(ROOT/"web").iterdir(), *(ROOT/"assets/shaders").glob("*.vert"), *(ROOT/"assets/shaders").glob("*.frag"), ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
         shutil.copy(path, OUT/path.name)
 

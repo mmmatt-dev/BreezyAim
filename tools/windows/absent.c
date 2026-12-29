@@ -4,4 +4,5 @@ void aim_absent(void) { __builtin_trap(); }
 #define ABSENT(name) __pragma(comment(linker, "/alternatename:" #name "=aim_absent"))
 ABSENT(aim_web_erase) ABSENT(aim_web_fetch) ABSENT(aim_web_find) ABSENT(aim_web_linked) ABSENT(aim_web_log) ABSENT(aim_web_now)
 ABSENT(aim_web_paths) ABSENT(aim_web_random) ABSENT(aim_web_report) ABSENT(aim_web_sleep) ABSENT(aim_web_store) ABSENT(aim_web_take) ABSENT(aim_web_wall) ABSENT(aim_web_zone)
+ABSENT(aim_web_answer) ABSENT(aim_web_close) ABSENT(aim_web_create) ABSENT(aim_web_length) ABSENT(aim_web_move) ABSENT(aim_web_open) ABSENT(aim_web_read) ABSENT(aim_web_write)
 ABSENT(object_getIndexedIvars) ABSENT(OSAtomicAdd64Barrier)

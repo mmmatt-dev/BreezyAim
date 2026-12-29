@@ -1,0 +1,32 @@
+/// What `web/shelf.js` calls. `src/web_files.blood` does the work.
+///
+/// A module of its own, so that the files page doesn't have to load the whole game.
+namespace aim.files
+
+/// Do one thing with what the browser has kept, and end with `Browser.answer`: JSON, with an `error` if it didn't work. `web/shelf.js` has
+/// the same numbers for `what`. `name` is a run to share, or the file with the backup. `display` also takes its display settings.
+@export("aim_files_do") pub fn act(what: u32, name: [u8], display: u32) {
+    provide { std.Unsafe } {
+        provide { aim.Browser, std.sys.MemFs, std.tasks.PoolTasks, aim.PageClock, aim.PageEnv, aim.PageStdio } {
+            let said = try {
+                let named = std.text.from_utf8_lossy(name)
+                // One run needs no more than its own scenario.
+                if what != 2 { aim.unpack_home()? }
+                provide { aim.PageFs } {
+                    match what {
+                        0 => aim.web_back_up(true)?
+                        1 => aim.web_back_up(false)?
+                        2 => aim.web_share(named)?
+                        3 => aim.web_restore(named, display != 0, .Look)?
+                        4 => aim.web_restore(named, display != 0, .Keep)?
+                        _ => aim.web_restore(named, display != 0, .Replace)?
+                    }
+                }
+            } catch {
+                aim.Problem { message } => aim.web_problem(message)
+                std.sys.IoError { kind, .. } => aim.web_problem(kind.message())
+            }
+            aim.Browser.answer(std.bytes.of_str(said))
+        }
+    }
+}

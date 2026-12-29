@@ -157,6 +157,16 @@ try {
     assert.ok(replayed.events > 50, `only ${replayed.events} events`)
     console.log(`the desktop game replays the run exactly: ${replayed.scenario}, ${replayed.events} events, ${replayed.score_pct}%, digest ${replayed.digest}`)
 
+    // Share replay downloads the same file that the desktop game would write.
+    await run(`(() => { const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { HTMLAnchorElement.prototype.click = click; const { download } = this; window.shared = fetch(this.href).then(r => r.bytes()).then(b => [download, b.toBase64()]) } })()`)
+    await click(...card(305, 321))
+    await until('the replay is downloaded', `!!window.shared`)
+    await shoot('shared-replay')
+    const [sharedName, sharedText] = await run('shared')
+    execFileSync(join(root, 'aim'), ['share', name.replace('.aat', ''), '--path', join(temp, 'own.breezy')], { env: { ...process.env, AIM_HOME: join(temp, 'home') } })
+    assert.ok(sharedName.startsWith(`${replayed.scenario.toLowerCase().replaceAll(' ', '-')}-`) && sharedName.endsWith('.breezy'), sharedName)
+    assert.deepEqual(Buffer.from(sharedText, 'base64'), readFileSync(join(temp, 'own.breezy')))
+
     // Watch it back. Escape returns to the results.
     await click(...card(442, 321))
     await sleep(300)
