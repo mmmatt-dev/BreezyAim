@@ -9,7 +9,8 @@ import { loginHash, whoSent, type Player } from './login'
 import { emptyTrash, pickBest } from './runs'
 
 const about = (player: Player) => ({
-    player_id: player.id, player: player.name, admin: player.admin, banned: player.banned, providers: player.providers,
+    player_id: player.id, player: player.name, admin: player.admin, banned: player.banned, providers: player.logins.map(login => login.provider),
+    logins: player.logins.map(({ provider, name }) => ({ provider, name })), name_from: player.nameFrom,
     leaderboards: player.leaderboards, chosen: player.chosen, anonymous: player.anonymous, shown_as: player.anonymous ? `Player ${player.id}` : player.name,
 })
 
@@ -17,14 +18,17 @@ export const me = async (request: Request, env: Env) => json(about(await whoSent
 
 export async function change(request: Request, env: Env) {
     const player = await whoSent(request, env, true)
-    const { leaderboards = null, anonymous = null, ...rest } = await readJson(request)
+    const { leaderboards = null, anonymous = null, name_from = null, ...rest } = await readJson(request)
     const fits = (value: unknown) => value === null || typeof value === 'boolean'
-    if (!fits(leaderboards) || !fits(anonymous) || Object.keys(rest).length || leaderboards === null && anonymous === null)
+    if (!fits(leaderboards) || !fits(anonymous) || Object.keys(rest).length || leaderboards === null && anonymous === null && name_from === null)
         throw new Refused(400, 'leaderboards and anonymous must be true or false')
+    const named = player.logins.find(login => login.provider === name_from)
+    if (name_from !== null && !named) throw new Refused(400, 'You have no such login')
     // `chosen` tells the player's other computers that this is a new choice, so only a real change moves it.
     await env.DB.batch([
         env.DB.prepare(`UPDATE players SET anonymous = coalesce(?2, anonymous), chosen = CASE WHEN ?3 IS NULL OR leaderboards IS ?3 THEN chosen ELSE ?4 END,
             leaderboards = coalesce(?3, leaderboards) WHERE id = ?1`).bind(player.id, anonymous === null ? null : +anonymous!, leaderboards === null ? null : +leaderboards!, Date.now()),
+        ...named ? [env.DB.prepare('UPDATE players SET name_from = ?, name = ? WHERE id = ?').bind(named.provider, named.name, player.id)] : [],
         ...pickBest(env, player.id),
     ])
     return me(new Request(request.url, { headers: request.headers }), env)
@@ -72,10 +76,10 @@ export async function restoreScore(request: Request, env: Env, board: string) {
 export async function exportAccount(request: Request, env: Env) {
     const { id } = await whoSent(request, env, true)
     const [player, identities, tokens, logins, runs, deleted] = await env.DB.batch([
-        env.DB.prepare('SELECT id, name, created, leaderboards, chosen, anonymous, banned, hour AS upload_hour, uploads AS uploads_in_hour FROM players WHERE id = ?').bind(id),
-        env.DB.prepare('SELECT provider, account FROM identities WHERE player = ?').bind(id),
+        env.DB.prepare('SELECT id, name, name_from, created, leaderboards, chosen, anonymous, banned, hour AS upload_hour, uploads AS uploads_in_hour FROM players WHERE id = ?').bind(id),
+        env.DB.prepare('SELECT provider, account, name FROM identities WHERE player = ?').bind(id),
         env.DB.prepare('SELECT created FROM tokens WHERE player = ? ORDER BY created').bind(id),
-        env.DB.prepare('SELECT expires FROM logins WHERE player = ?').bind(id),
+        env.DB.prepare('SELECT expires, provider, account, name FROM logins WHERE player = ?').bind(id),
         env.DB.prepare(`SELECT r.id AS run, r.board, b.name AS scenario, b.unit, r.score, r.format, r.created, r.best AS listed, r.hidden FROM runs r JOIN boards b ON b.id = r.board
             WHERE r.player = ? ORDER BY r.created`).bind(id),
         env.DB.prepare('SELECT board, score, deleted FROM deleted_scores WHERE player = ?').bind(id),

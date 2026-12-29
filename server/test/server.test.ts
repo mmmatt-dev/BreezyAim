@@ -16,7 +16,7 @@ const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146
 const boardId = sample.toString('hex', 4, 14)
 const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest()
-let discord: Server, worker: ChildProcess, base = '', folder = ''
+let nameless = false, discord: Server, steam: Server, worker: ChildProcess, base = '', steamBase = '', folder = ''
 
 /** The sample as another play of the same scenario, with its own seed. */
 function run(percent: number, seed: number, change: (raw: Buffer) => void = () => {}) {
@@ -35,13 +35,33 @@ async function call(method: string, where: string, token = '', body?: Buffer | o
     return { status: answer.status, body: await answer.json() as any }
 }
 
+const steamSignature = (answer: URLSearchParams) => sha(answer.get('openid.signed')!.split(',').map(key => `${key}:${answer.get(`openid.${key}`)}`).join('\n')).toString('base64')
+/** Where Steam sends the browser after a login. */
+function steamAnswer(away: URL, account: string) {
+    const back = new URL(away.searchParams.get('openid.return_to')!), id = `${steamBase}/openid/id/${account}`
+    assert.equal(back.origin, away.searchParams.get('openid.realm'))
+    const answer: Record<string, string> = {
+        ns: 'http://specs.openid.net/auth/2.0', mode: 'id_res', op_endpoint: `${steamBase}/openid/login`, claimed_id: id, identity: id, return_to: back.href,
+        response_nonce: `${new Date().toISOString().slice(0, 19)}Z${randomBytes(6).toString('hex')}`, assoc_handle: '1234567890', signed: 'signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle',
+    }
+    for (const [key, value] of Object.entries(answer)) back.searchParams.set(`openid.${key}`, value)
+    back.searchParams.set('openid.sig', steamSignature(back.searchParams))
+    return back.href
+}
+
+/** Log in with a provider in a browser. Returns the page it ends on. */
+async function inBrowser(provider: string, account: string, code: string, more = '') {
+    // Games from before Steam don't say which one.
+    const begun = await fetch(`${base}/login?code=${code}${provider === 'discord' ? '' : `&with=${provider}`}${more}`, { redirect: 'manual' })
+    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!, away = new URL(begun.headers.get('location')!)
+    const back = provider === 'steam' ? steamAnswer(away, account) : `${base}/login/discord?code=${account}&state=${away.searchParams.get('state')}`
+    return (await fetch(back, { headers: { cookie } })).text()
+}
+
 /** What a browser and the game do between them. The account's name is its ID. */
-async function logIn(account: string) {
+async function logIn(account: string, provider = 'discord') {
     const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
-    const begun = await fetch(`${base}/login?code=${code}`, { redirect: 'manual' })
-    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!
-    const state = new URL(begun.headers.get('location')!).searchParams.get('state')!
-    const page = await (await fetch(`${base}/login/discord?code=${account}&state=${state}`, { headers: { cookie } })).text()
+    const page = await inBrowser(provider, account, code)
     assert.ok(page.includes(`${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()), page)
     assert.match(page, /Logging in makes nothing public.*separate choice/, 'says what logging in does')
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true })
@@ -49,7 +69,7 @@ async function logIn(account: string) {
     const confirmed = await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
     assert.equal(confirmed.status, 200)
     const { body } = await call('POST', '/login/token', '', { secret })
-    assert.equal(body.player, `Player ${account}`)
+    assert.ok(body.player)
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true }, 'a login gives one token')
     return body.token as string
 }
@@ -85,12 +105,29 @@ before(async () => {
         send(200, { id, username: `user${id}`, global_name: `Player ${id}` })
     })
     const fake = `http://127.0.0.1:${await listen(discord)}`
+    steam = createServer(async (request, answer) => {
+        let body = ''
+        for await (const part of request) body += part
+        const url = new URL(request.url!, steamBase)
+        if (url.pathname === '/openid/login') {
+            const said = new URLSearchParams(body)
+            const right = request.method === 'POST' && said.get('openid.mode') === 'check_authentication'
+            // Steam signs the mode it answered with.
+            said.set('openid.mode', 'id_res')
+            return answer.end(`ns:http://specs.openid.net/auth/2.0\nis_valid:${right && steamSignature(said) === said.get('openid.sig')}\n`)
+        }
+        const id = url.searchParams.get('steamids')!
+        if (url.pathname !== '/ISteamUser/GetPlayerSummaries/v2/' || url.searchParams.get('key') !== 'steamkey') return answer.writeHead(403).end()
+        answer.setHeader('content-type', 'application/json')
+        answer.end(JSON.stringify({ response: { players: nameless ? [] : [{ steamid: id, personaname: `Gamer ${Number(id.slice(-6))}` }] } }))
+    })
+    steamBase = `http://127.0.0.1:${await listen(steam)}`
     const spare = createServer(), port = await listen(spare)
     await new Promise(done => spare.close(done))
     base = `http://127.0.0.1:${port}`
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'breezyaim-server-'))
     const secrets = path.join(folder, 'env')
-    fs.writeFileSync(secrets, `DISCORD_CLIENT_SECRET=hush\nDISCORD_CLIENT_ID=app\nADMINS=1\nDISCORD_URL=${fake}\n`)
+    fs.writeFileSync(secrets, `DISCORD_CLIENT_SECRET=hush\nDISCORD_CLIENT_ID=app\nADMINS=1\nDISCORD_URL=${fake}\nSTEAM_URL=${steamBase}\nSTEAM_API_URL=${steamBase}\nSTEAM_API_KEY=steamkey\n`)
     const wrangler = path.join(here, 'node_modules/wrangler/bin/wrangler.js')
     const options = { cwd: here, env: { ...process.env, CI: '1' } }
     const said: string[] = []
@@ -110,6 +147,7 @@ before(async () => {
 
 after(async () => {
     discord?.close()
+    steam?.close()
     if (worker && worker.exitCode === null) { worker.kill('SIGINT'); await new Promise(done => worker.on('close', done)) }
     if (folder) fs.rmSync(folder, { recursive: true, force: true })
 })
@@ -118,7 +156,7 @@ test('from login to a moderated leaderboard', async () => {
     const [admin, ann, bob] = [await logIn('1'), await join('2'), await join('3')]
     const annId = await idOf(ann)
     const { player_id, ...me } = (await call('GET', '/api/me', admin)).body
-    assert.deepEqual(me, { player: 'Player 1', admin: true, banned: false, providers: ['discord'], leaderboards: null, chosen: null, anonymous: false, shown_as: 'Player 1' })
+    assert.deepEqual(me, { player: 'Player 1', admin: true, banned: false, providers: ['discord'], logins: [{ provider: 'discord', name: 'Player 1' }], name_from: 'discord', leaderboards: null, chosen: null, anonymous: false, shown_as: 'Player 1' })
     assert.ok(player_id >= 1e9)
     assert.equal(await idOf(await logIn('2')), annId, 'logging in again is the same player')
 
@@ -373,7 +411,7 @@ test('an export has everything about its player, and only that', async () => {
     await call('PATCH', '/api/me', token, { leaderboards: false })
     assert.equal((await call('GET', '/api/account')).status, 401)
     const { body } = await call('GET', '/api/account', token)
-    assert.deepEqual(body.login_accounts, [{ provider: 'discord', account: '35' }])
+    assert.deepEqual(body.login_accounts, [{ provider: 'discord', account: '35', name: 'Player 35' }])
     assert.equal(body.player.name, 'Player 35')
     assert.equal(body.logged_in_since.length, 1)
     assert.deepEqual(body.runs.map((r: any) => [r.run, r.score]), [[id, 35]])
@@ -518,4 +556,152 @@ test('an upload that is still arriving when its player leaves, deletes the score
         const kept = new Set((await env.DB.prepare('SELECT replay_key FROM runs').all<{ replay_key: string }>()).results.map(r => r.replay_key))
         assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key)), ['just/coming.aat'])
     })
+})
+
+/** What the game does to add a login. Ends with the answer to redeeming it. */
+async function startLink(token: string, provider: string, account: string) {
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    const asked = await call('POST', '/api/link', token, { code, provider })
+    if (asked.status !== 200) return { secret, asked, page: '', redeem: async () => asked }
+    const page = await inBrowser(provider, account, code, '&link=1')
+    const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)?.[1] ?? ''
+    if (ticket) await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
+    return { secret, asked, page, redeem: (merge?: number, who = token) => call('POST', '/api/links', who, { secret, ...merge && { merge } }) }
+}
+
+test('Steam logs players in by itself, and its answers are checked', async () => {
+    const token = await logIn('76561190000000001', 'steam')
+    const { body } = await call('GET', '/api/me', token)
+    assert.deepEqual([body.player, body.providers, body.name_from, body.leaderboards, body.admin], ['Gamer 1', ['steam'], 'steam', null, false])
+    assert.equal(await idOf(await logIn('76561190000000001', 'steam')), body.player_id)
+    // The admin's Discord ID means nothing as a Steam ID, and the two kinds of account never meet by themselves.
+    assert.notEqual(await idOf(await logIn('76561190000000002', 'steam')), body.player_id)
+
+    const forge = async (change: (answer: URLSearchParams) => void) => {
+        const code = sha(randomBytes(32)).toString('hex')
+        const begun = await fetch(`${base}/login?with=steam&code=${code}`, { redirect: 'manual' })
+        const away = new URL(begun.headers.get('location')!)
+        const back = new URL(steamAnswer(away, '76561190000000001'))
+        change(back.searchParams)
+        return (await fetch(back, { headers: { cookie: begun.headers.get('set-cookie')!.split(';')[0]! } })).status
+    }
+    assert.equal(await forge(() => {}), 200)
+    const id = `${steamBase}/openid/id/76561190000000003`
+    const bad: Record<string, (a: URLSearchParams) => void> = {
+        'someone else': a => { a.set('openid.claimed_id', id); a.set('openid.identity', id) },
+        'only the claimed ID': a => a.set('openid.claimed_id', id),
+        'another provider': a => a.set('openid.op_endpoint', 'https://example.org/openid/login'),
+        'an ID elsewhere': a => { a.set('openid.claimed_id', 'https://example.org/openid/id/76561190000000001'); a.set('openid.identity', 'https://example.org/openid/id/76561190000000001') },
+        'made for another site': a => a.set('openid.return_to', 'https://example.org/login/steam'),
+        'an unsigned ID': a => a.set('openid.signed', 'op_endpoint,return_to,response_nonce'),
+        'two IDs': a => a.append('openid.claimed_id', id),
+        'an old answer': a => a.set('openid.response_nonce', '2020-01-01T00:00:00Zabc'),
+        'a cancelled login': a => a.set('openid.mode', 'cancel'),
+        'a wrong signature': a => a.set('openid.sig', 'forged'),
+    }
+    for (const [what, change] of Object.entries(bad)) assert.equal(await forge(change), 502, what)
+    nameless = true
+    assert.equal(await forge(() => {}), 502, 'no name')
+    nameless = false
+    assert.equal((await fetch(`${base}/login?with=myspace&code=${'a'.repeat(64)}`)).status, 400)
+})
+
+test('a login can be added, named after, used and removed, but never the last one', async () => {
+    const token = await logIn('60'), id = await idOf(token), steamId = '76561190000000060'
+    const link = await startLink(token, 'steam', steamId)
+    assert.match(link.page, /Gamer 60<\/strong>, will be added to the BreezyAim account <strong>Player 60</)
+    assert.deepEqual((await call('POST', '/login/token', '', { secret: link.secret })).body, { waiting: true }, 'it is no login of its own')
+    assert.deepEqual((await link.redeem(undefined, await logIn('61'))).body, { waiting: true }, 'only for the player who asked')
+    const added = (await link.redeem()).body
+    assert.deepEqual(added.logins, [{ provider: 'discord', name: 'Player 60' }, { provider: 'steam', name: 'Gamer 60' }])
+    assert.deepEqual((await link.redeem()).body, { waiting: true }, 'once')
+    assert.equal(added.player, 'Player 60')
+    assert.equal(await idOf(await logIn(steamId, 'steam')), id)
+    assert.equal((await call('GET', '/api/me', token)).body.player, 'Player 60', 'logging in with the other one keeps the chosen name')
+    assert.equal((await startLink(token, 'steam', '76561190000000069')).asked.status, 409, 'one of each')
+
+    assert.equal((await call('PATCH', '/api/me', token, { name_from: 'steam' })).body.shown_as, 'Gamer 60')
+    await logIn('60')
+    assert.equal((await call('GET', '/api/me', token)).body.player, 'Gamer 60')
+    assert.equal((await call('PATCH', '/api/me', await logIn('61'), { name_from: 'steam' })).status, 400)
+    assert.deepEqual((await call('GET', '/api/account', token)).body.login_accounts, [{ provider: 'discord', account: '60', name: 'Player 60' }, { provider: 'steam', account: steamId, name: 'Gamer 60' }])
+
+    const alone = (await call('DELETE', '/api/links', token, { provider: 'steam' })).body
+    assert.deepEqual([alone.providers, alone.player], [['discord'], 'Player 60'], 'the name goes with it')
+    assert.equal((await call('DELETE', '/api/links', token, { provider: 'steam' })).status, 404)
+    assert.equal((await call('DELETE', '/api/links', token, { provider: 'discord' })).status, 409)
+    assert.equal((await call('DELETE', '/api/links', '', { provider: 'discord' })).status, 401)
+    assert.notEqual(await idOf(await logIn(steamId, 'steam')), id, 'a removed login starts over')
+})
+
+test('a browser can’t be tricked into adding a login', async () => {
+    const token = await logIn('62')
+    // No game asked for this link.
+    assert.match(await inBrowser('steam', '76561190000000062', sha(randomBytes(32)).toString('hex'), '&link=1'), /expired/)
+    // Asked for, but opened as a plain login: it logs in as Steam's own player and adds nothing.
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    await call('POST', '/api/link', token, { code, provider: 'steam' })
+    await inBrowser('steam', '76561190000000062', code)
+    assert.deepEqual((await call('POST', '/api/links', token, { secret })).body, { waiting: true })
+    // Another provider than the one asked for.
+    const other = randomBytes(32).toString('hex')
+    await call('POST', '/api/link', token, { code: sha(other).toString('hex'), provider: 'steam' })
+    assert.match(await inBrowser('discord', '63', sha(other).toString('hex'), '&link=1'), /expired/)
+    assert.deepEqual((await call('GET', '/api/me', token)).body.providers, ['discord'])
+    assert.equal((await call('POST', '/api/link', '', { code, provider: 'steam' })).status, 401)
+})
+
+test('two accounts become one only when the player says so, and nothing private becomes public', async () => {
+    await publish()
+    const [mine, id] = [await join('64'), '76561190000000064'], theirs = await logIn(id, 'steam')
+    await call('PATCH', '/api/me', theirs, { leaderboards: true, anonymous: true })
+    const sent: string[] = []
+    for (const [who, score, seed] of [[mine, 10.1, 6400], [mine, 10.3, 6401], [theirs, 10.2, 6402], [theirs, 10.4, 6403]] as const)
+        sent.push((await call('POST', '/api/runs', who, run(score, seed))).body.run)
+    const otherId = await idOf(theirs)
+    const link = await startLink(mine, 'steam', id)
+    assert.deepEqual((await link.redeem()).body, { merge: { player_id: otherId, player: 'Gamer 64', scores: 1 } })
+    assert.deepEqual((await link.redeem(otherId + 1)).body.merge.player_id, otherId, 'only the one they were shown')
+    assert.equal(await idOf(theirs), otherId, 'nothing has happened yet')
+    const one = (await link.redeem(otherId)).body
+    assert.deepEqual([one.providers, one.player, one.leaderboards, one.anonymous], [['discord', 'steam'], 'Player 64', true, true])
+    assert.equal((await call('GET', '/api/me', theirs)).status, 401)
+    assert.equal(await idOf(await logIn(id, 'steam')), one.player_id)
+    assert.deepEqual((await call('GET', '/api/scores', mine)).body.scores.map((s: any) => [s.score, s.listed]), [[10.4, true], [10.3, false], [10.2, false]], 'the best three')
+    const files = await stored(async env => (await env.REPLAYS.list()).objects.map(file => file.key.split('/')[0]))
+    assert.deepEqual(sent.map(id => files.includes(id)), [false, true, true, true], 'the fourth best is gone')
+
+    // An account that hides its scores, and one with a deleted score.
+    const [joined, hides] = [await join('65'), await logIn('76561190000000065', 'steam')]
+    await call('PATCH', '/api/me', hides, { leaderboards: true })
+    await call('POST', '/api/runs', hides, run(12, 6500))
+    await call('DELETE', '/api/scores', hides)
+    await call('POST', '/api/runs', hides, run(13, 6501))
+    await call('PATCH', '/api/me', hides, { leaderboards: false })
+    const second = await startLink(joined, 'steam', '76561190000000065'), before = (await call('GET', '/api/me', joined)).body
+    const after = (await second.redeem(await idOf(hides))).body
+    assert.equal(after.leaderboards, false)
+    assert.ok(after.chosen > before.chosen, 'other computers hear of it')
+    assert.ok(!(await shown()).some(([, score]: [string, number]) => score === 13))
+
+    const [clean, deleted] = [await join('66'), await logIn('76561190000000066', 'steam')]
+    await call('PATCH', '/api/me', deleted, { leaderboards: true })
+    await call('POST', '/api/runs', deleted, run(14, 6600))
+    await call('DELETE', '/api/scores', deleted)
+    await (await startLink(clean, 'steam', '76561190000000066')).redeem(await idOf(deleted))
+    assert.equal((await call('POST', '/api/runs', clean, run(14, 6600))).body.deleted, true, 'a deleted score stays deleted')
+})
+
+test('linking is no way around a ban', async () => {
+    const admin = await logIn('1'), bannedId = '76561190000000070'
+    const banned = await logIn(bannedId, 'steam'), player = await idOf(banned)
+    await call('POST', `/api/players/${player}/ban`, admin, { banned: true })
+    const clean = await logIn('70')
+    assert.equal((await (await startLink(clean, 'steam', bannedId)).redeem(player)).status, 403)
+    assert.equal((await startLink(banned, 'discord', '71')).asked.status, 403)
+    assert.equal((await call('DELETE', '/api/links', banned, { provider: 'steam' })).status, 403)
+    // Also after deleting the banned account.
+    await call('DELETE', '/api/account', banned, { player_id: player })
+    assert.equal((await (await startLink(clean, 'steam', bannedId)).redeem()).status, 409)
+    assert.equal((await call('GET', '/api/me', await logIn(bannedId, 'steam'))).body.banned, true)
 })

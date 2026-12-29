@@ -1,7 +1,10 @@
 namespace aim
 
 /// Only the browser on this machine gets the ticket. Only this game knows the secret.
-fn Online.desktop_login(o: Online, stop: std.sync.Atomic<bool>) -> Answer
+/// With `link`, the login is added to the account that is logged in.
+@derive(Copy) struct BrowserLogin { steam: bool, link: bool = false }
+
+fn Online.desktop_login(o: Online, l: BrowserLogin, stop: std.sync.Atomic<bool>) -> Answer
         needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let socket = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions { reuse_addr: false })?
     defer std.sys.Net.close_quiet(move socket)
@@ -9,11 +12,12 @@ fn Online.desktop_login(o: Online, stop: std.sync.Atomic<bool>) -> Answer
     let port = std.sys.Net.local_port(socket)?
     let secret = hex(random_bytes(32)?)
     let code = sha(secret)
-    open_page("${o.server}/login/desktop?code=$code&port=$port")?
-    o.await_login(socket, secret, stop)?
+    if l.link { o.begin_link(code, l.steam)? }
+    open_page("${o.server}/login/desktop?code=$code&port=$port${if l.steam { "&with=steam" } else { "" }}${if l.link { "&link=1" } else { "" }}")?
+    o.await_login(socket, secret, l.link, stop)?
 }
 
-fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, stop: std.sync.Atomic<bool>) -> Answer
+fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, link: bool, stop: std.sync.Atomic<bool>) -> Answer
         needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let code = sha(secret)
     let deadline = std.sys.Clock.now() + LOGIN_WAIT_MS * MS
@@ -26,10 +30,16 @@ fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, stop: std.sync.
         defer std.sys.Net.close_quiet(move browser)
         let .Some(ticket) = callback_ticket(browser, code, stop) else { continue }
         if stop.load(.Acquire) { return .Message { text: "Login cancelled" } }
-        let name = o.collect(secret, ticket)? ?? { fail Problem { message: "Login expired. Try again." } }
-        let body = "You're logged in. Return to BreezyAim. You can close this tab."
+        let done = if link {
+            match o.finish_link(secret, ticket, .None)? {
+                .Waiting => { fail Problem { message: "Login expired. Try again." } }
+                .Added => Answer.Message { text: "Login added" }
+                .Merge { offer } => Answer.Merge { offer: offer.clone() }
+            }
+        } else { Answer.Message { text: "Logged in as ${o.collect(secret, ticket)? ?? { fail Problem { message: "Login expired. Try again." } }}" } }
+        let body = "That's done. Return to BreezyAim. You can close this tab."
         let _ = (try std.sys.Net.send(browser, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))).ok()
-        return .Message { text: "Logged in as $name" }
+        return done
     }
     fail Problem { message: "Login timed out. Try again." }
 }

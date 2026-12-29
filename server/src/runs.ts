@@ -1,5 +1,8 @@
 /** What both uploading and account management do to runs and their files. */
 
+/** The best few of each player on each board, so there is another to show if one is hidden. */
+export const KEPT = 3
+
 /** Point `best` at the player's highest run that is still allowed, on one board or on all of them. Statements for a batch. */
 export const pickBest = (env: Env, player: number, board = '') => [
     env.DB.prepare(`UPDATE runs SET best = 0 WHERE player = ?1 AND (?2 = '' OR board = ?2) AND best = 1`).bind(player, board),

@@ -1,0 +1,84 @@
+/// Tools that only the player can allow. The MCP server asks through the player's own app (MCP calls it elicitation), so an agent
+/// can't answer for them. An app that can't ask is refused.
+namespace aim
+
+const NEEDS_APPROVAL: str = "delete_account"
+const APPROVE: str = "Delete account"
+const CANT_ASK: str = "This app can't ask the player for approval, so nothing was deleted. They can delete the account themselves in BreezyAim, under Account."
+
+/// A question that the player hasn't answered yet: whose account, and which call gets the outcome.
+struct Asking { id: str, call: std.json.Value, account: Account }
+
+struct Mcp { forms: bool = false, asked: u64 = 0, asking: Option<Asking> = .None }
+
+/// Whether the app shows forms. Before forms and links were told apart, an empty object meant forms.
+fn shows_forms(params: std.json.Value) -> bool {
+    let .Some(can) = params.get_view("capabilities") else { return false }
+    let .Some(ask) = can.get_view("elicitation") else { return false }
+    ask.is_object() && (ask.get_view("form").is_some() || ask.len() == 0)
+}
+
+fn tool_reply(id: std.json.Value, text: str, failed: bool) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}}"
+}
+
+/// One message from the app, and what to send back.
+fn Mcp.hear(mut m: Mcp, home: str, line: str) -> Option<str>
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let msg = std.json.Value.parse(line) ?? { return answer(home, line) }
+    let params = (try msg.get("params")).ok() ?? std.json.Value.Null
+    let .Some(method) = text_arg(msg, "method") else {
+        let expected = if m.asking is .Some(a) { a.id.clone() } else { "" }
+        if !expected.is_empty() && text_arg(msg, "id") == .Some(expected) { return .Some(m.decide(home, msg)) }
+        return if msg.get_view("id").is_some() && (msg.get_view("result").is_some() || msg.get_view("error").is_some()) { .None } else { answer(home, line) }
+    }
+    if method == "initialize" { m.forms = shows_forms(params) }
+    if method == "notifications/cancelled" {
+        // The call is over, so a late answer must not delete anything.
+        let call = if m.asking is .Some(a) { a.call.encode() } else { "" }
+        if params.get_view("requestId") is .Some(id) && id.encode() == call { m.asking = .None }
+        return .None
+    }
+    if method == "tools/call" && text_arg(params, "name") == .Some(NEEDS_APPROVAL) && msg.get_view("id") is .Some(id) {
+        let call = id.clone()
+        let problem = try { return .Some(m.ask_player(home, call, params)?) } catch {
+            Problem { message } => message.clone()
+            std.sys.IoError { kind, path } => "${kind.message()}: $path"
+        }
+        return .Some(tool_reply(call, problem, true))
+    }
+    answer(home, line)
+}
+
+fn Mcp.ask_player(mut m: Mcp, home: str, call: std.json.Value, params: std.json.Value) -> str
+        needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if !m.forms { fail Problem { message: CANT_ASK.clone() } }
+    if m.asking.is_some() { fail Problem { message: "The player is already being asked. Nothing was deleted yet" } }
+    let args = (try params.get("arguments")).ok() ?? std.json.Value.Null
+    let at = std.slice.find_index(TOOLS) { t => t.mcp == NEEDS_APPROVAL } ?? { fail Problem { message: "Unknown tool" } }
+    check_args(TOOLS[at], args)?
+    let a = Online.open(home)?.named_account(args)?
+    m.asked += 1
+    let id = "approve-${m.asked}"
+    let message = "Delete the BreezyAim account ${a.player}? Its logins, scores and replays are deleted from the server. This can't be undone. Runs on this computer stay."
+    m.asking = .Some(Asking { id: id.clone(), call: call.clone(), account: a })
+    // A form without fields is one that some apps don't show, and an accidental Enter picks what comes first.
+    "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"elicitation/create\",\"params\":{\"message\":${std.json.encode(message)},\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\",\"title\":\"Your answer\",\"enum\":[\"Keep account\",\"$APPROVE\"],\"default\":\"Keep account\"}},\"required\":[\"answer\"]}}}"
+}
+
+/// Only a clear yes deletes anything.
+fn Mcp.decide(mut m: Mcp, home: str, msg: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } {
+    let .Some(a) = m.asking.clone() else { return "" }
+    m.asking = .None
+    let said = (try msg.get("result")).ok() ?? std.json.Value.Null
+    let content = (try said.get("content")).ok() ?? std.json.Value.Null
+    let action = text_arg(said, "action") ?? ""
+    if action == "accept" && text_arg(content, "answer") == .Some(APPROVE) {
+        let problem = try { return tool_reply(a.call, Online.open(home)?.delete_named(a.account)?, false) } catch {
+            Problem { message } => message.clone()
+            std.sys.IoError { kind, path } => "${kind.message()}: $path"
+        }
+        return tool_reply(a.call, problem, true)
+    }
+    tool_reply(a.call, if action == "accept" || action == "decline" { "The player said no. Nothing was deleted." } else { "The player didn't answer, or this app didn't show them the question. Nothing was deleted. They can delete the account themselves in BreezyAim, under Account." }, true)
+}

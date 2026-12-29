@@ -1,7 +1,7 @@
 /// Accounts, against the pretend server of `submission_tests.blood`. The real one has tests of its own in `server/test`.
 namespace aim
 
-fn example_account() -> Account { Account { player_id: 7, player: "Matt", providers: ["discord"], leaderboards: .Some(true), chosen: .Some(5), shown_as: "Matt" } }
+fn example_account() -> Account { Account { player_id: 7, player: "Matt", providers: ["discord"], leaderboards: .Some(true), chosen: .Some(5), shown_as: "Matt", logins: [Linked { provider: "discord", name: "Matt" }], name_from: "discord" } }
 
 fn example_score(board: str, score: f64, listed: bool) -> Submitted {
     Submitted { board: board.clone(), scenario: "Snapglide ${std.text.upper(board)}", unit: "percent", run: "", score: score, at: 0, listed: listed }
@@ -247,4 +247,95 @@ test "one click on the leaderboard joins with the saved bests, and a failed one 
             assert asked.len() == 2
         }
     } }
+}
+
+/// What the player's app sends, with a call that would delete the account.
+const FORMS: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{},"url":{}}}}}"#
+const DELETE_IT: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"delete_account","arguments":{"confirm":"Matt"}}}"#
+
+test "an agent can't delete an account without the player's yes in their own app" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("approval")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let me = TAKES_PART.clone()
+        let answers: Vec<str> = []
+        for _ in 0..7u64 { answers.push(me.clone()) }
+        answers.push("{\"deleted\":true}")
+        let yes = r#"{"jsonrpc":"2.0","id":"approve-ID","result":{"action":"accept","content":{"answer":"Delete account"}}}"#
+        let asked = with_server(listening()?, home, "", answers) { o =>
+            join_as(o, "a", "")?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_SERVER", o.server.clone())]) ?? quiet()) } {
+                // Apps that can't ask, and one that only opens links.
+                for can in ["{}", "{\"elicitation\":{\"url\":{}}}", "{\"elicitation\":null}"] {
+                    let m = Mcp {}
+                    let _ = m.hear(home, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"capabilities\":$can}}")
+                    let said = m.hear(home, DELETE_IT) ?? ""
+                    assert said.contains("can't ask the player") && said.contains("\"isError\":true") && said.contains("\"id\":7")
+                }
+                assert (answer(home, DELETE_IT) ?? "").contains("can't ask the player")
+                let m = Mcp {}
+                assert (m.hear(home, FORMS) ?? "").contains("BreezyAim")
+                assert (m.hear(home, DELETE_IT.replace("Matt", "Mat")) ?? "").contains("confirm with its name")
+                // Every answer but a clear yes.
+                let n: u64 = 0
+                for reply in [r#""result":{"action":"decline"}"#, r#""result":{"action":"cancel"}"#, r#""result":{"action":"accept"}"#, r#""result":{"action":"accept","content":{"answer":"Keep account"}}"#, r#""error":{"code":-32601,"message":"No"}"#] {
+                    let question = json(m.hear(home, DELETE_IT) ?? "")
+                    n += 1
+                    assert text_arg(question, "method") == .Some("elicitation/create") && text_arg(question, "id") == .Some("approve-$n")
+                    if n == 1 {
+                        // One question at a time, other calls go on, and an answer to nothing is ignored.
+                        assert (m.hear(home, DELETE_IT) ?? "").contains("already being asked")
+                        assert (m.hear(home, r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#) ?? "").contains("\"id\":8")
+                        assert m.hear(home, yes.replace("ID", "9")).is_none()
+                    }
+                    let said = m.hear(home, "{\"jsonrpc\":\"2.0\",\"id\":\"approve-$n\",$reply}") ?? ""
+                    assert said.contains("Nothing was deleted") && said.contains("\"id\":7") && said.contains("\"isError\":true")
+                }
+                assert o.choice().takes_part()
+            }
+        }
+        assert asked.len() == 6 && !asked.any({ a => a.starts_with("DELETE") })
+        let done = with_server(listening()?, home, "", [me.clone(), me, "{\"deleted\":true}"]) { o =>
+            join_as(o, "a", "")?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_SERVER", o.server.clone())]) ?? quiet()) } {
+                let m = Mcp {}
+                let _ = m.hear(home, FORMS)
+                // A call that was given up can't be approved any more.
+                let _ = m.hear(home, DELETE_IT)
+                assert m.hear(home, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#).is_none()
+                assert m.hear(home, yes.replace("ID", "1")).is_none()
+                let _ = m.hear(home, DELETE_IT)
+                let said = m.hear(home, yes.replace("ID", "2")) ?? ""
+                assert said.contains("still there") && said.contains("\"isError\":false") && o.login_id()?.is_empty()
+            }
+        }
+        assert done.len() == 3 && done[2] == "DELETE /api/account logged in"
+    } }
+}
+
+test "a login is added, or offers a merge that hides what the other account hid" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("links")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let offer = r#"{"merge":{"player_id":9,"player":"Gamer","scores":3}}"#
+        let asked = with_server(listening()?, home, "", ["{\"waiting\":true}", "{\"waiting\":true}", offer, LEFT_OUT.clone(), TAKES_PART.clone()]) { o =>
+            join_as(o, "a", "")?
+            o.begin_link(sha("s"), true)?
+            assert o.finish_link("s", "t", .None)? is .Waiting
+            assert o.finish_link("s", "t", .None)? is .Merge { offer } && offer.player_id == 9 && offer.player == "Gamer" && offer.scores == 3
+            assert o.choice().takes_part()
+            assert o.finish_link("s", "t", .Some(9))? is .Added { .. }
+            assert !o.choice().takes_part()
+            assert o.unlink(true)?.player == "Matt"
+        }
+        assert std.text.join(asked, ", ") == "POST /api/link logged in, POST /api/links logged in, POST /api/links logged in, POST /api/links logged in, DELETE /api/links logged in"
+    } }
+    let a = example_account()
+    let one = logins_form(a, "")
+    assert one.rows.len() == 2 && one.rows[0].label.is_empty() && one.rows[1].act == Act.Link { steam: true }
+    a.logins.push(Linked { provider: "steam", name: "Gamer" })
+    let two = logins_form(a, "")
+    assert two.rows.len() == 3 && two.rows[1].act == Act.Unlink { steam: true } && two.rows[2].act == Act.UseName { steam: true }
+    a.banned = true
+    assert logins_form(a, "").rows[1].label.is_empty()
 }

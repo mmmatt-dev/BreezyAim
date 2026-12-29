@@ -6,13 +6,12 @@
 import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores, sendReplay, type StoredReplay } from './account'
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
+import { beginLink, finishLink, unlink } from './links'
 import { MOST_BYTES, readReplay } from './replay'
-import { emptyTrash, pickBest } from './runs'
+import { emptyTrash, KEPT, pickBest } from './runs'
 
 const MOST_SCENE = 512 * 1024
 const UPLOADS_AN_HOUR = 60
-/** The best few of each player on each board, so there is another to show if one is hidden. */
-const KEPT = 3
 const HOUR = 3_600_000
 
 async function boards(env: Env) {
@@ -212,6 +211,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         // Games from before accounts could be deleted log out with this, so it can never mean more.
         case 'DELETE me': return logout(request, env)
         case 'DELETE logins': return logoutEverywhere(request, env)
+        case 'POST link': return beginLink(request, env)
+        case 'POST links': return finishLink(request, env)
+        case 'DELETE links': return unlink(request, env)
         case 'GET scores': return scores(request, env)
         case 'DELETE scores': return deleteScores(request, env)
         case 'DELETE scores/id': if (isBoard) return deleteScores(request, env, id); break
