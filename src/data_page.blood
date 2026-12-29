@@ -1,0 +1,235 @@
+/// The Your data page: back up, restore, and choose where everything is kept.
+namespace aim
+
+/// Files that a restore can pick from, newest first.
+struct Found { path: str, name: str, bytes: u64, at: u64 }
+
+fn size_text(bytes: u64) -> str {
+    if bytes >= 1073741824 { "${plain(round_to(bytes.to_f64() / 1073741824.0, 1))} GB" } else if bytes >= 1048576 { "${plain(round_to(bytes.to_f64() / 1048576.0, 1))} MB" } else { "${std.num.max(1u64, bytes / 1024)} KB" }
+}
+
+fn count_of(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+/// Backups where the game puts them. Any other can be dropped on the page.
+fn find_backups(home: str) -> Vec<Found> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Found> = []
+    for folder in [backup_folder(home), "$home/backups"] {
+        for file in std.sys.Fs.list(folder) ?? { continue } {
+            let path = "$folder/${file.name}"
+            if !is_backup(file.name) || out.any({ f => f.path == path }) { continue }
+            let s = std.sys.Fs.stat(path) ?? { continue }
+            if s.kind is .File { out.push(Found { path: path, name: file.name.clone(), bytes: s.len, at: std.num.max(0i64, s.modified.ns).to_u64() }) }
+        }
+    }
+    out.sort_by { a, b => b.at.cmp(a.at) }
+    out
+}
+
+fn data_form(home: str, note: str) -> Form needs { std.sys.Env, std.sys.Fs } {
+    let set = std.sys.Env.var_non_empty("AIM_HOME").is_some()
+    let rows: Vec<FormRow> = []
+    if unfinished_restore(home) is .Some(u) {
+        rows.push(FormRow { title: "A restore was cut short", about: if u.backup.is_empty() { "Restore the same backup again to finish it. Nothing is lost." } else { "Finish restoring ${u.backup}" }, label: "Finish", act: .Confirm })
+    }
+    rows.push(FormRow { title: "Back up everything", about: "Runs, scenarios, groups and settings in one file. Logins are never in it.", label: "Back up", act: .Backup })
+    rows.push(FormRow { title: "Back up without runs", about: "A small file with your scenarios, groups, tuning and settings.", label: "Back up", act: .SaveFile })
+    rows.push(FormRow { title: "Restore a backup", about: "Pick one, or drop a $BACKUP file on this page. You see what it does first.", label: "Restore", act: .Restores })
+    rows.push(FormRow { title: "Data folder", about: home.clone(), label: "Open", act: .Open })
+    if !set { rows.push(FormRow { title: "Keep your data somewhere else", about: "Drop a folder on this page to move there, such as one on another drive.", label: if chosen_folder().is_some() { "Use usual" } else { "" }, act: .UsualFolder }) }
+    Form { heading: "Your data", title: "${count_of(count_runs(home), "run")} on this computer", rows: rows, note: note.clone(), buttons: [back_button("Back")], drops: true }
+}
+
+fn backups_form(all: Vec<Found>) -> Form {
+    let rows: Vec<FormRow> = []
+    for i in 0..all.len() { rows.push(FormRow { title: all[i].name.clone(), about: "${size_text(all[i].bytes)} in ${std.path.parent(all[i].path) ?? ""}", label: "Look", act: .Pick { n: i } }) }
+    let s = Form { heading: "Your data", title: "Choose a backup", rows: rows, buttons: [back_button("Back")], drops: true }
+    if all.is_empty() { s.about = ["There are no backups in your downloads yet. Drop a $BACKUP file on this page."] }
+    s
+}
+
+/// One line for each part that the backup has.
+fn PartReport.line(t: PartReport) -> str {
+    let at = std.slice.find_index(PARTS) { p => p.id == t.part } ?? 0
+    let words: Vec<str> = []
+    if t.added > 0 { words.push("${t.added} new") }
+    if t.repaired is .Some(n) { words.push("$n repaired") }
+    if t.different > 0 { words.push("${t.different} different from yours") }
+    if t.already_had > 0 { words.push("${t.already_had} you have already") }
+    if words.is_empty() { words.push("nothing to restore") }
+    "${PARTS[at].name}: ${std.text.join(words, ", ")}"
+}
+
+fn RestoreReport.form(r: RestoreReport, chosen: Chosen, has: Chosen) -> Form {
+    let lines: Vec<str> = []
+    for t in r.parts { lines.push(t.line()) }
+    if r.skipped_count > 0 { lines.push("${count_of(r.skipped_count, "file")} can't be restored. ${r.skipped[0]}") }
+    for n in r.notes { for line in broken(ascii(n), 100) { lines.push(line.clone()) } }
+    if r.clashes() { lines.push("Where the two differ, keep yours or use the backup's? Yours are backed up first. Runs are never replaced.") }
+    let s = Form { heading: "Your data", title: "Restore the backup from ${r.made[..std.num.min(10, r.made.floor_char_boundary(10))]}?", about: lines, chosen: .Apply
+        buttons: [Button { act: .Back, x: 24.0, y: 287.0, w: 80.0, label: "Cancel" }] }
+    if s.about.len() > 14 { s.about.truncate(14) }
+    let machine = has.on[PART_COMPUTER] || has.on[PART_BENCHMARKS]
+    if machine { s.buttons.push(Button { act: .Member { n: 0 }, x: 112.0, y: 287.0, w: 176.0, label: if chosen.on[PART_COMPUTER] { "Leave out display settings" } else { "Add display settings" } }) }
+    if r.idle() { s.title = "You have everything in this backup"; s.chosen = .Back; return s }
+    if r.clashes() {
+        s.buttons.push(Button { act: .Apply, x: 296.0, y: 287.0, w: 118.0, label: "Keep mine" })
+        s.buttons.push(Button { act: .Confirm, x: 422.0, y: 287.0, w: 130.0, label: "Use backup's" })
+    } else { s.buttons.push(Button { act: .Apply, x: 422.0, y: 287.0, w: 130.0, label: "Restore" }) }
+    s
+}
+
+/// Something slow, and what came of it.
+enum DataJob { BackUp { chosen: Chosen }, Restore { chosen: Chosen, how: Taking }, Move { to: str } }
+enum DataDone { BackedUp { b: BackedUp }, Restored { r: RestoreReport }, Moved { folder: str }, Failed { why: str } }
+
+fn DataJob.run(j: DataJob, home: str, from: Option<view Opened>) -> DataDone needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        match j {
+            .BackUp { chosen } => .BackedUp { b: back_up(home, chosen, .None)? }
+            .Restore { chosen, how } => .Restored { r: restore(home, from ?? { return .Failed { why: "No backup" } }, chosen, how)? }
+            .Move { to } => .Moved { folder: use_folder(home, to)?.folder }
+        }
+    } catch {
+        Problem { message } => .Failed { why: message.clone() }
+        std.sys.IoError { kind, path } => .Failed { why: "${kind.message()}: $path" }
+    }
+}
+
+/// Do it while the window stays alive. It can't be cancelled, and closing the window waits for it.
+fn Game.work_on(mut g: Game, title: str, home: str, j: DataJob, from: Option<view Opened>) -> DataDone needs { Stage, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let page = Form { heading: "Your data", title: title.clone(), about: ["With thousands of runs this can take a minute."] }
+    g.draw_form(page, .None)?
+    let done = std.sync.Atomic.new(false)
+    // Another thread can't look at the environment itself.
+    let env = std.sys.EnvMap.from(std.sys.Env.vars()) ?? std.sys.EnvMap.empty()
+    let out = scope {
+        let work = fork {
+            let result = provide { std.sys.Env.Fixed(env.clone()) } { j.run(home, from) }
+            done.store(true, .Release)
+            result
+        }
+        let pumped = try g.pump_work(done, page)
+        let result = std.tasks.Task.join_ok(move work)
+        if pumped is .Err(e) { fail Problem { message: e.message.clone() } }
+        result
+    }
+    if out is .Failed { why } { fail Problem { message: why.clone() } }
+    out
+}
+
+priv fn Game.pump_work(mut g: Game, done: std.sync.Atomic<bool>, page: Form) needs { Stage, std.sys.Clock } fails { Problem } {
+    while !done.load(.Acquire) && !g.desk.is_empty() {
+        g.desk[0].pump(40)?
+        while g.poll() is .Some(e) {
+            if e is .Close { g.closed = true }
+            if e is .Redraw { g.draw_form(page, .None)? }
+        }
+        if !g.shown { g.show()? }
+    }
+}
+
+/// The file or folder that was dropped on the page.
+fn Game.dropped(mut g: Game) -> str needs { Stage } { if g.desk.is_empty() { g.clip.clone() } else { g.desk[0].window.dropped() } }
+
+/// Show what a backup would do, and do it if the player agrees. Returns what to say. `restored` is set if anything changed.
+fn Game.restore_page(mut g: Game, home: str, path: str, mut restored: bool) -> str
+        needs { Stage, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let chosen = Chosen.portable()
+    try {
+        let o = read_backup(path)?
+        let has = o.parts()
+        while !g.closed {
+            let .Restored { r } = g.work_on("Reading the backup...", home, .Restore { chosen: chosen, how: .Look }, .Some(o))? else { break }
+            if g.closed { break }
+            let act = g.form(mut r.form(chosen, has))?
+            if act is .Member { chosen = if chosen == Chosen.all() { Chosen.portable() } else { Chosen.all() }; continue }
+            if act != .Apply && act != .Confirm { return "" }
+            // Even one that fails halfway has added something.
+            restored = true
+            let .Restored { r: done } = g.work_on("Restoring. Keep the game open...", home, .Restore { chosen: chosen, how: if act == .Confirm { .Replace } else { .Keep } }, .Some(o))? else { break }
+            let runs: u64 = 0
+            for t in done.parts { if t.part == PARTS[PART_RUNS].id { runs = t.added + (t.repaired ?? 0) } }
+            return "Restored${if runs > 0 { " with ${count_of(runs, "run")}" } else { "" }}.${if done.copy_of_yours.is_some() { " What you had is in the backups folder of your data." } else { "" }}"
+        }
+        ""
+    } catch { Problem { message } => message.clone() }
+}
+
+/// Copy to a folder that the player dropped, or switch to it if it has a library.
+fn Game.move_page(mut g: Game, home: str, wanted: str) -> str needs { Stage, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        let (to, has) = place_for(home, wanted)?
+        if to == (std.path.resolve(home) ?? home.clone()) { return "Your data is there already" }
+        let about: Vec<str> = if has { ["There is a BreezyAim library in $to.", "The game uses that one from now on. What is here now stays where it is, and isn't added to it.", "To put the two together, back up first and restore that backup afterwards."] }
+            else { ["Everything is copied to $to, and the game uses that from now on.", "The old folder stays as it is. Delete it yourself once you're happy.", "Logins stay on this computer. If the folder syncs, only play on one computer at a time."] }
+        if g.form(mut question(if has { "Use this library?" } else { "Keep your data here?" }, about, if has { "Use it" } else { "Copy and use it" }, .Confirm, false).headed("Your data"))? != .Confirm { return "" }
+        if g.work_on("Copying your data...", home, .Move { to: wanted.clone() }, .None)? is .Moved { folder } { g.moved = folder.clone() }
+        ""
+    } catch {
+        Problem { message } => message.clone()
+        std.sys.IoError { kind, path } => "${kind.message()}: $path"
+    }
+}
+
+/// Returns whether anything that is already loaded may have changed. `g.moved` is the new folder if there is one.
+fn Game.data_page(mut g: Game, home: str, first: Option<str>) -> bool
+        needs { Stage, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+    let restored = false
+    let note = ""
+    if first is .Some(path) { note = g.restore_page(home, path, mut restored) }
+    while !g.closed && g.moved.is_empty() {
+        let act = g.form(mut data_form(home, note))?
+        note = ""
+        match act {
+            .Backup | .SaveFile => {
+                let chosen = Chosen.all()
+                if act == .SaveFile { chosen.on[PART_RUNS] = false }
+                note = try {
+                    let .BackedUp { b } = g.work_on("Backing up...", home, .BackUp { chosen: chosen }, .None)? else { continue }
+                    let folder = std.path.parent(b.path) ?? ""
+                    if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
+                    "Saved ${count_of(b.files, "file")}, ${size_text(b.bytes)}, in $folder${if b.left_out.is_empty() { "" } else { ". ${b.left_out.len()} could not be read" }}"
+                } catch { Problem { message } => message.clone() }
+            }
+            .Confirm => { if unfinished_restore(home) is .Some(u) { note = if u.backup.is_empty() { "Choose the backup under Restore a backup" } else { g.restore_page(home, u.backup, mut restored) } } }
+            .Restores => {
+                let all = find_backups(home)
+                match g.form(mut backups_form(all))? {
+                    .Pick { n } => { note = g.restore_page(home, all[n].path, mut restored) }
+                    .Import => { note = g.restore_page(home, g.dropped(), mut restored) }
+                    _ => {}
+                }
+            }
+            .Import => {
+                let path = g.dropped()
+                let folder = (std.sys.Fs.stat(path) ?? { note = "Could not read what you dropped"; continue }).kind is .Dir
+                note = if folder { g.move_page(home, path) } else { g.restore_page(home, path, mut restored) }
+            }
+            .Open => { if !g.desk.is_empty() { note = if (try open_folder(home)).is_ok() { "" } else { "Could not open it" } } }
+            .UsualFolder => {
+                let about: Vec<str> = ["The game goes back to ${usual_folder()}, with what was in it when you left.", "What is in $home stays there. To take it along, back up first and restore that backup afterwards."]
+                if g.form(mut question("Go back to the usual folder?", about, "Use the usual folder", .Confirm, false).headed("Your data"))? != .Confirm { continue }
+                try { g.moved = use_usual(home)?.folder } catch { Problem { message } => { note = message.clone() }, std.sys.IoError { kind, .. } => { note = kind.message() } }
+            }
+            _ => { break }
+        }
+    }
+    restored
+}
+
+/// The chosen folder is gone, maybe with its drive. Returns the folder to use, or `None` if the player would rather quit.
+fn Game.missing_page(mut g: Game, folder: str) -> Option<str> needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let note = ""
+    while !g.closed {
+        let s = question("Your data folder isn't there", [folder.clone(), "Connect its drive, or wait until it has synced, and try again.", "In the usual folder you'd find what was there before you moved. Nothing gets deleted."], "Try again", .RefreshBoard, false).headed("Your data")
+        s.buttons[0].label = "Quit"
+        s.buttons.push(Button { act: .UsualFolder, x: 328.0, y: 180.0, w: 176.0, label: "Use the usual folder" })
+        s.note = note.clone()
+        match g.form(mut s)? {
+            .RefreshBoard => { if missing_folder().is_none() { return .Some(home_folder()) }; note = "It still isn't there" }
+            .UsualFolder => { return .Some(use_usual(folder)?.folder) }
+            _ => { return .None }
+        }
+    }
+    .None
+}

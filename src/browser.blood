@@ -28,7 +28,7 @@ struct Entry {
 }
 
 /// `Changed` is back from the settings, for them to be saved.
-@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 }, Send { at: u64, act: Act } }
+@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Data { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 }, Send { at: u64, act: Act } }
 
 fn page_place(c: Canvas) -> Place {
     let s = menu_scale(c, PAGE_W + 12.0, PAGE_H + 12.0)
@@ -631,6 +631,7 @@ fn Game.empty_library(mut g: Game, error: str) -> Pick needs { Stage, std.sys.Cl
                     return match g.settings_menu(.None)? {
                         .Closed => Pick.Leave
                         .Performance => Pick.Performance { at: 0 }
+                        .Data => Pick.Data { at: 0 }
                         _ => Pick.Changed { at: 0 }
                     }
                 }
@@ -860,7 +861,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                 }
             }
             .Open => {
-                return match g.settings_menu(.None)? { .Closed => Pick.Leave, .Performance => Pick.Performance { at: at }, _ => Pick.Changed { at: at } }
+                return match g.settings_menu(.None)? { .Closed => Pick.Leave, .Performance => Pick.Performance { at: at }, .Data => Pick.Data { at: at }, _ => Pick.Changed { at: at } }
             }
             .Pick { n } => { at = n }
             .Page { up } => {

@@ -1,0 +1,572 @@
+/// Putting a backup back, or bringing it to another computer.
+///
+/// - What the player has stays, unless they ask for the backup's version. Even then a copy of theirs is kept first.
+/// - A run is never replaced. If the two differ, the player's stays, and one that is damaged moves aside for the good one.
+/// - A backup can come from a stranger. Every file has to match its hash and make sense before it is saved, and it only goes where its
+///   checked name says (`part_of`). Nothing in one can upload a run, open a file or name a folder.
+/// - Every file is written whole, and doing it all again changes nothing. So after a crash or a power cut, restoring the same backup again
+///   finishes it. `restore-unfinished.json` remembers that until then.
+namespace aim
+
+struct Held { path: str, part: u64, size: u64, sha256: str }
+
+/// A backup that has been opened. Its files are only checked as they are read.
+struct Opened { path: str, archive: zip.Archive, note: BackupNote, files: Vec<Held> = [], at: Map<str, u64> = Map.new(), unknown: u64 = 0 }
+
+fn zip_limits() -> zip.Options {
+    zip.Options { max_entries: MOST_BACKUP_FILES + 1, max_archive_bytes: MOST_BACKUP, max_entry_bytes: MOST_RUN_FILE, max_inflated_bytes: 2 * MOST_BACKUP, max_inflate_bytes: 2 * MOST_BACKUP, ..zip.Options.default() }
+}
+
+fn read_backup(path: str) -> Opened needs { std.sys.Fs } fails { Problem } {
+    if std.os.target() is .Wasm { refuse("Restore backups in the desktop game")? }
+    let name = std.text.lower(path)
+    if !name.ends_with(BACKUP) && !name.ends_with(".zip") { refuse("Expected a $BACKUP file")? }
+    open_backup(path, read_outside(path, MOST_BACKUP, "backup")?)?
+}
+
+fn open_backup(path: str, raw: [u8]) -> Opened fails { Problem } {
+    let archive = zip.Archive.from_bytes_with(raw, zip_limits()) catch { _ => { fail Problem { message: "This backup is damaged or incomplete" } } }
+    let at = archive.find(BACKUP_NOTE) ?? { fail Problem { message: "This is not a BreezyAim backup" } }
+    let text = archive.bytes_at(at, zip_limits()) catch { _ => { fail Problem { message: "This backup is damaged" } } }
+    let v = std.json.Value.parse_bytes(text) ?? { fail Problem { message: "This backup is damaged" } }
+    if text_arg(v, "breezyaim") != .Some("backup") { refuse("This is not a BreezyAim backup")? }
+    let version = whole_arg(v, "version") ?? 0
+    if version > BACKUP_FORMAT { refuse("This backup is from a newer version of BreezyAim. Update the game first")? }
+    let note = std.json.decode_bytes<BackupNote>(text) ?? { fail Problem { message: "This backup is damaged" } }
+    if version == 0 || note.files.len() > MOST_BACKUP_FILES { refuse("This backup is damaged")? }
+    note.game = tidy_name(note.game)
+    note.made = tidy_name(note.made)
+    let out = Opened { path: path.clone(), archive: move archive, note: note.clone() }
+    let entries = out.archive.entries()
+    for i in 0..entries.len() { out.at.insert(entries[i].path.clone(), i) }
+    let seen: Set<str> = Set.new()
+    for f in note.files {
+        if !seen.insert(f.path.clone()) { refuse("This backup is damaged")? }
+        // From a newer version, or somebody is up to something.
+        let .Some(part) = part_of(f.path) else { out.unknown += 1; continue }
+        out.files.push(Held { path: f.path.clone(), part: part, size: f.size, sha256: f.sha256.clone() })
+    }
+    out
+}
+
+/// A file exactly as it was backed up.
+fn Opened.read(o: Opened, f: Held) -> Vec<u8> fails { Problem } {
+    let broken = Problem { message: "Damaged in the backup" }
+    if f.size > most_for(f.path) { fail broken }
+    let at = o.at.lookup(f.path) ?? { fail Problem { message: "Missing from the backup" } }
+    let raw = o.archive.bytes_at(at, zip_limits()) catch { _ => { fail broken } }
+    if raw.len() != f.size || hex(std.crypto.sha256(raw)) != f.sha256 { fail broken }
+    raw
+}
+
+fn Opened.file(o: Opened, path: str) -> Option<Held> {
+    let i = o.files.find_index({ f => f.path == path }) ?? { return .None }
+    .Some(o.files[i].clone())
+}
+
+fn Opened.text(o: Opened, f: Held) -> std.json.Value fails { Problem } {
+    std.json.Value.parse_bytes(o.read(f)?) ?? { fail Problem { message: "Not valid JSON" } }
+}
+
+/// The parts that it has something of.
+fn Opened.parts(o: Opened) -> Chosen {
+    let out = Chosen { on: [false; 7] }
+    for f in o.files { out.on[f.part] = true }
+    out
+}
+
+/// What became of one part, or would.
+@derive(std.Json, Eq)
+struct PartReport {
+    part: str, added: u64 = 0, already_had: u64 = 0
+    /// These differ from the player's. They only change if `replaced` in the report, and runs never do.
+    different: u64 = 0, names: Vec<str> = []
+    /// Damaged here, and good in the backup.
+    @std.Json(omit_empty) repaired: Option<u64> = .None
+}
+
+fn PartReport.differs(mut t: PartReport, name: str) { t.different += 1; if t.names.len() < 50 { t.names.push(tidy_name(name)) } }
+
+@derive(std.Json, Eq)
+struct RestoreReport {
+    backup: str, made: str, game: str, parts: Vec<PartReport> = []
+    /// Whether anything was saved, and whether the backup's version won where the two differ.
+    saved: bool = false, replaced: bool = false
+    /// Files that were left out, and why.
+    skipped: Vec<str> = [], skipped_count: u64 = 0
+    /// What the player should know.
+    notes: Vec<str> = []
+    /// What was here before anything was replaced, as a backup of its own.
+    @std.Json(omit_empty) copy_of_yours: Option<str> = .None
+}
+
+fn RestoreReport.skip(mut r: RestoreReport, what: str, why: str) {
+    r.skipped_count += 1
+    if r.skipped.len() < 50 { r.skipped.push("${tidy_name(what)}: $why") }
+}
+
+/// The player has something that the backup has another version of. Runs don't count, since they never change.
+fn RestoreReport.clashes(r: RestoreReport) -> bool { r.parts.any({ t => t.different > 0 && t.part != PARTS[PART_RUNS].id }) }
+fn RestoreReport.idle(r: RestoreReport) -> bool { !r.clashes() && r.parts.all({ t => t.added == 0 && (t.repaired ?? 0) == 0 }) }
+
+@derive(std.Json)
+struct Unfinished { backup: str, parts: Vec<str>, replace: bool }
+
+fn unfinished_path(home: str) -> str { "$home/restore-unfinished.json" }
+
+/// A restore that was cut short.
+fn unfinished_restore(home: str) -> Option<Unfinished> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_regular_bounded(unfinished_path(home), 65536)).ok()?
+    // Even a damaged note means that a restore was cut short.
+    .Some(std.json.decode_bytes<Unfinished>(raw) ?? Unfinished { backup: "", parts: [], replace: false })
+}
+
+/// `Look` only says what would happen. `Keep` adds what is missing, and `Replace` also takes the backup's version where the two differ.
+fn restore(home: str, o: Opened, chosen: Chosen, how: Taking) -> RestoreReport
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let looked = restore_pass(home, o, chosen, .Look)?
+    if how == .Look { return looked }
+    std.sys.Fs.make_dir_all(home)?
+    let lock = std.sys.Fs.try_lock_path("$home/restore")? ?? { fail Problem { message: "Another restore is still running" } }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    let copy: Option<str> = .None
+    if how == .Replace && looked.clashes() {
+        let before = pack_backup(home, Chosen { on: [false, true, true, true, true, true, true] })?
+        // Nothing to keep, as when all of it is damaged.
+        if !before.files.is_empty() {
+            let path = free_path("$home/backups", "before-restore-${run_stamp()[..15]}")?
+            write_kept(path, before.bytes()?)?
+            copy = .Some(path)
+        }
+    }
+    if unfinished_restore(home).is_some() { o.sweep(home)? }
+    let begun = Unfinished { backup: std.path.resolve(o.path) ?? o.path.clone(), parts: chosen.names(), replace: how == .Replace }
+    std.sys.Fs.write_durable(unfinished_path(home), std.bytes.of_str(std.json.encode(begun)), .Stable)?
+    let r = restore_pass(home, o, chosen, how)?
+    r.copy_of_yours = copy
+    std.sys.Fs.remove(unfinished_path(home))?
+    r
+}
+
+/// Remove what a restore was writing when it was cut short. Only halves of files that are in this backup, so nothing that the game itself
+/// is saving.
+priv fn Opened.sweep(o: Opened, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["runs", "runs/scenarios", "scenarios", "tuning"] {
+        if !std.sys.Fs.exists("$home/$folder")? { continue }
+        for file in std.sys.Fs.list("$home/$folder")? {
+            let pair = std.text.split_once(file.name, ".blood-tmp-") ?? { continue }
+            if pair.before.starts_with(".") && o.at.lookup("$folder/${pair.before[1..]}").is_some() { std.sys.Fs.remove("$home/$folder/${file.name}")? }
+        }
+    }
+}
+
+/// The scenarios of runs come before the runs, and groups after what is in them.
+priv fn restore_pass(home: str, o: Opened, chosen: Chosen, how: Taking) -> RestoreReport
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let r = RestoreReport { backup: o.path.clone(), made: o.note.made.clone(), game: o.note.game.clone(), saved: how != .Look, replaced: how == .Replace }
+    if o.unknown > 0 { r.notes.push("${o.unknown} files are from a newer version of the game, or don't belong in a backup. They were left out.") }
+    let has = o.parts()
+    for i in 0..PARTS.len() {
+        if !chosen.on[i] || !has.on[i] { continue }
+        let t = PartReport { part: PARTS[i].id.clone() }
+        match i {
+            0 => o.restore_runs(home, how, mut t, mut r)?
+            1 => o.restore_scenarios(home, how, mut t, mut r)?
+            2 => o.restore_tuning(home, how, mut t, mut r)?
+            3 => o.restore_groups(home, how, mut t, mut r)?
+            4 => o.restore_settings(home, how, mut t, mut r)?
+            5 => o.restore_computer(home, how, mut t, mut r)?
+            _ => o.restore_benchmarks(home, how, mut t, mut r)?
+        }
+        r.parts.push(t)
+    }
+    r
+}
+
+/// All of a file or none of it, on the disk before this returns.
+fn keep_file(home: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent("$home/$path") ?? home)?
+    std.sys.Fs.write_durable("$home/$path", bytes, .Ordered)?
+}
+
+// Runs.
+
+/// `Failed` is a problem with this computer, such as a full disk, which ends the restore.
+enum Fate { Added, Had, Different, Repaired, Skipped { why: str }, Failed { why: str } }
+
+fn Opened.scene(o: Opened, f: Held) -> Scene fails { Problem } {
+    let scene = std.json.decode_bytes<Scene>(o.read(f)?) ?? { fail Problem { message: "Damaged scenario" } }
+    if scene.id() != f.path["runs/scenarios/".len()..f.path.len() - 5] { fail Problem { message: "Damaged scenario" } }
+    scene
+}
+
+fn Opened.restore_runs(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport)
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let scenes: Map<str, Scene> = Map.new()
+    let runs: Vec<Held> = []
+    let last = ""
+    for f in o.files {
+        if f.part != PART_RUNS { continue }
+        if f.path.ends_with(".aat") {
+            runs.push(f.clone())
+            if std.text.cmp(f.path, last) is .Greater { last = f.path.clone() }
+            continue
+        }
+        try {
+            let scene = o.scene(f)?
+            let id = scene.id()
+            // The names in one can differ, and the player's stay.
+            let mine: Option<Scene> = try read_scene("$home/runs", id)
+            if how != .Look && mine.is_none() { keep_file(home, f.path, o.read(f)?)? }
+            scenes.insert(id, scene)
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+    if runs.is_empty() { return }
+    // Before any of them can be found by something that uploads personal bests.
+    if hold_uploads(home, run_of(last), how != .Look)? { r.notes.push("Restored runs aren't uploaded. To put your saved bests on the leaderboards, use Add saved bests on the Account page.") }
+    let moved = false
+    for part in 0..(runs.len() + 255) / 256 {
+        let from = part * 256
+        let some = runs.view_of()[from..std.num.min(from + 256, runs.len())]
+        let done = std.tasks.par_map_dynamic(some, 1) { f => o.restore_run(home, scenes, f, how != .Look) }
+        for i in 0..done.len() {
+            match done[i] {
+                .Added => { t.added += 1 }
+                .Had => { t.already_had += 1 }
+                .Different => { t.differs(run_of(some[i].path)) }
+                .Repaired => { t.repaired = .Some((t.repaired ?? 0) + 1); moved = true }
+                .Skipped { why } => { r.skip(run_of(some[i].path), why) }
+                .Failed { why } => { fail Problem { message: "Could not save ${run_of(some[i].path)}: $why. Restore the same backup again to finish" } }
+            }
+        }
+    }
+    if t.different > 0 { r.notes.push("${t.different} runs differ from yours with the same ID. Yours were kept.") }
+    if moved && how != .Look {
+        r.notes.push("Damaged runs were replaced with good ones. The damaged files are beside them, and end in .damaged.")
+        let index = "$home/runs/index.jsonl"
+        if std.sys.Fs.exists(index)? { std.sys.Fs.remove(index)? }
+    }
+}
+
+priv fn run_of(path: str) -> str { path["runs/".len()..path.len() - 4].clone() }
+
+fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, save: bool) -> Fate needs { std.sys.Fs } {
+    let run = run_of(f.path)
+    let here = "$home/${f.path}"
+    let theirs = try { o.read(f)? } catch { Problem { message } => { return .Skipped { why: message.clone() } } }
+    let there = (try std.sys.Fs.exists(here)).ok() ?? true
+    let mine: Option<std.bytes.Bytes> = .None
+    if there {
+        // Without knowing what is there, leave it alone.
+        mine = try { .Some(std.sys.Fs.read_regular_bounded(here, MOST_RUN_FILE)?) } catch { std.sys.IoError { .. } => { return .Different } }
+        if mine is .Some(raw) && raw.view_of() == theirs.view_of() { return .Had }
+    }
+    let good = try { read_run(home, scenes, run, theirs)? } catch {
+        Problem { message } => { return if there { .Different } else { .Skipped { why: message.clone() } } }
+    }
+    let fate = Fate.Added
+    if mine is .Some(raw) {
+        // One from a newer version of the game only looks damaged.
+        if raw.len() > 3 && raw.byte(0) == 'A' && raw.byte(1) == 'A' && raw.byte(2) == 'T' && raw.byte(3) != FORMAT { return .Different }
+        if (try read_run(home, scenes, run, raw)).ok() is .Some(own) { return if own.same_run(good) { .Had } else { .Different } }
+        fate = .Repaired
+    }
+    if !save { return fate }
+    try {
+        if there {
+            let aside = "$here.damaged"
+            let n: u64 = 1
+            while std.sys.Fs.exists(aside)? { n += 1; aside = "$here.damaged-$n" }
+            std.sys.Fs.rename(here, aside)?
+        }
+        keep_file(home, f.path, theirs)?
+        fate
+    } catch { std.sys.IoError { kind, .. } => .Failed { why: kind.message() } }
+}
+
+/// A run in either format, as `Runs.load` reads it, with its scenario from the backup or from here.
+priv fn read_run(home: str, scenes: Map<str, Scene>, run: str, raw: [u8]) -> Saved needs { std.sys.Fs } fails { Problem } {
+    let saved = if is_old(raw) { open_old(run, raw)? } else {
+        let head = read_head(raw)?
+        let scene = scenes.lookup(head.scene) ?? try { read_scene("$home/runs", head.scene)? } catch {
+            Problem { .. } | std.sys.IoError { .. } => { fail Problem { message: "Its scenario is missing" } }
+        }
+        open_replay(run, raw, head, scene)?
+    }
+    if option_index(SHAPES, saved.rules.shape).is_none() { fail damaged() }
+    bounded(saved.rules.fov, 45.0, 150.0)?
+    for e in saved.events { if !e.sane() { fail damaged() } }
+    saved
+}
+
+/// Played the same, with the same result. The two files can still differ, as after `compact`.
+fn Saved.same_run(a: Saved, b: Saved) -> bool {
+    let x = a.meta.rules
+    let y = b.meta.rules
+    x.scene().id() == y.scene().id() && x.seed == y.seed && x.sensitivity == y.sensitivity && x.fov == y.fov && a.meta.summary == b.meta.summary && a.meta.kind == b.meta.kind
+        && a.meta.complete == b.meta.complete && event_bytes(a.events).view_of() == event_bytes(b.events).view_of()
+}
+
+/// Runs that come from elsewhere were never meant for the leaderboards, so only ones from now on count. True if that changes anything.
+fn hold_uploads(home: str, last: str, save: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let folder = "${private_folder(home)}/online"
+    let held = false
+    if !std.sys.Fs.exists(folder)? { return false }
+    for file in std.sys.Fs.list(folder)? {
+        if !file.name.ends_with(".account") { continue }
+        let c = std.json.decode<Choice>(std.sys.Fs.read_text("$folder/${file.name}") ?? "") ?? { continue }
+        if c.login.is_empty() || !valid_run_id(last) || !c.covers(last) { continue }
+        held = true
+        if !save { continue }
+        c.since = run_stamp()
+        // From a computer whose clock was ahead.
+        if c.covers(last) { c.since = "${last[..22]}+" }
+        write_private("$folder/${file.name}", std.bytes.of_str(std.json.encode(c)))?
+    }
+    held
+}
+
+// Scenarios, tuning and groups.
+
+/// A saved scenario that `library` can read and the game can play. Unlike one from a friend it can be of any age.
+fn read_kept(raw: [u8]) -> Scenario fails { Problem } {
+    let s = std.json.decode_bytes<Scenario>(raw) ?? { fail Problem { message: "Not a scenario" } }
+    // `library` passes over these.
+    if !s.builtin() && s.source != "custom" { return s }
+    if s.name.trim().is_empty() || s.name.len() > MOST_NAME || !printable(s.name) { refuse("Invalid name")? }
+    if s.id is .Some(id) && (id.is_empty() || id.len() > MOST_ID || !printable(id)) { refuse("Invalid ID")? }
+    if s.based_on is .Some(parent) && (parent.len() > MOST_NAME || !printable(parent)) { refuse("Invalid based_on")? }
+    if s.about is .Some(a) && std.num.max(a.description.len(), std.num.max(a.moves.len(), a.technique.len())) > MOST_ABOUT { refuse("Its description is too long")? }
+    if s.id.is_some() && breezy_bench().any({ b => b.id == s.id }) { refuse("It has the ID of a built-in scenario")? }
+    if s.near.value > s.far.value { refuse("near must not be more than far")? }
+    bounded(s.timescale.value, 0.01, 10.0)?
+    bounded(s.seconds.value, 0.001, 600.0)?
+    make_rules(s, s.defaults(), 0, Look.defaults())?.check()?
+    s
+}
+
+fn Opened.restore_scenarios(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in o.files {
+        if f.part != PART_SCENARIOS { continue }
+        try {
+            let raw = o.read(f)?
+            let s = read_kept(raw)?
+            // Under the name that the game would give it, whatever the backup says.
+            if s.builtin() || s.source == "custom" { if scenario_path(s) != f.path { refuse("It isn't the scenario that its file is named after")? } }
+            let here = "$home/${f.path}"
+            if std.sys.Fs.exists(here)? {
+                let mine = std.sys.Fs.read(here)?
+                let same = mine.view_of() == raw.view_of() || (if (try std.json.decode_bytes<Scenario>(mine)).ok() is .Some(m) { std.json.encode(m) == std.json.encode(s) } else { false })
+                if same { t.already_had += 1; continue }
+                t.differs(s.name)
+                if how != .Replace { continue }
+            } else { t.added += 1 }
+            if how != .Look { keep_file(home, f.path, raw)? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+}
+
+fn read_setup(raw: [u8]) -> Setup fails { Problem } {
+    let s = std.json.decode_bytes<Setup>(raw) ?? { fail Problem { message: "Not valid tuning" } }
+    if option_index(SHAPES, s.shape).is_none() { refuse("Not valid tuning")? }
+    bounded(s.speed, 0.0001, 1000.0)?
+    bounded(s.size, 0.0001, 1000.0)?
+    bounded(s.acceleration, 0.0001, INSTANT)?
+    bounded(s.distance, 0.0001, 1000.0)?
+    bounded(s.elevation ?? 0.0, -30.0, 30.0)?
+    bounded(s.duration ?? LONGEST, SHORTEST, LONGEST)?
+    if s.wall is .Some(w) && (w.targets < 1 || w.targets > 12 || w.hits < 1 || w.hits > MAX_HITS) { refuse("Not valid tuning")? }
+    s
+}
+
+fn Opened.restore_tuning(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in o.files {
+        if f.part != PART_TUNING { continue }
+        try {
+            let raw = o.read(f)?
+            let s = read_setup(raw)?
+            let here = "$home/${f.path}"
+            if std.sys.Fs.exists(here)? {
+                if (try std.json.decode_bytes<Setup>(std.sys.Fs.read(here)?)).ok() == .Some(s) { t.already_had += 1; continue }
+                t.different += 1
+                if how != .Replace { continue }
+            } else { t.added += 1 }
+            if how != .Look { keep_file(home, f.path, raw)? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+}
+
+const MOST_GROUPS: u64 = 1000
+
+fn read_groups(raw: [u8]) -> Vec<Collection> fails { Problem } {
+    let bad = Problem { message: "Not valid groups" }
+    let all = std.json.decode_bytes<Vec<Collection>>(raw) ?? { fail bad }
+    if all.len() > MOST_GROUPS { fail bad }
+    for i in 0..all.len() {
+        let g = all[i].clone()
+        if g.name.trim().is_empty() || g.name.len() > MOST_NAME || !printable(g.name) || g.members.len() > MOST_GROUPS { fail bad }
+        for key in g.members { if key.len() > MOST_ID + 5 || !printable(key) { fail bad } }
+        // These end up in addresses.
+        if g.id is .Some(id) && !tidy_id(id) { all[i].id = .None }
+        if g.link is .Some(link) && !is_group_id(link) { all[i].link = .None }
+    }
+    split_old_groups(all)
+}
+
+fn Opened.restore_groups(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let .Some(f) = o.file("groups.json") else { return }
+    let theirs = try { read_groups(o.read(f)?)? } catch { Problem { message } => { r.skip(f.path, message); return } }
+    // Until they change one, a player's groups are only the ones that the game comes with.
+    let untouched = !std.sys.Fs.exists("$home/groups.json")?
+    let mine = collections(home)?
+    if untouched && std.json.encode(mine) != std.json.encode(theirs) {
+        t.added = theirs.len()
+        if how != .Look { store_groups(home, theirs)? }
+        return
+    }
+    let changed = false
+    for g in theirs {
+        let known = mine.find_index { m => g.id.is_some() && m.id == g.id }
+        let at = if known.is_some() { known } else { mine.find_index({ m => std.text.lower(m.name) == std.text.lower(g.name) }) }
+        let .Some(i) = at else { t.added += 1; changed = true; mine.push(g.clone()); continue }
+        if mine[i].name == g.name && mine[i].members == g.members { t.already_had += 1; continue }
+        t.differs(g.name)
+        if how != .Replace { continue }
+        changed = true
+        mine[i] = g.clone()
+    }
+    if changed && how != .Look { store_groups(home, mine)? }
+}
+
+// Settings.
+
+/// Take the settings of one half from a backup. Ones that this version can't use keep their value, and are named.
+fn Look.take_half(mut l: Look, v: std.json.Value, computer: bool) -> Vec<str> fails { Problem } {
+    let .Object { keys, values } = v else { fail Problem { message: "Not valid settings" } }
+    let left: Vec<str> = []
+    for i in 0..keys.len() {
+        if COMPUTER_KEYS.split(" ").contains(keys[i]) != computer { continue }
+        let known = try { l.set(keys[i], values[i])? } catch { Problem { .. } => false }
+        if !known && left.len() < 20 { left.push(tidy_name(keys[i])) }
+    }
+    left
+}
+
+/// A shared folder's address in either way of writing it. Only looking for a file there can send the player's Windows login to it.
+fn on_network(path: str) -> bool { let p = path.replace("\\", "/"); p.starts_with("//") }
+
+/// Settings that can't be read count as the usual ones, and as different from the backup's.
+priv fn own_settings(home: str) -> (Look, bool) needs { std.sys.Fs } {
+    try { (read_settings(home)?, true) } catch { Problem { .. } | std.sys.IoError { .. } => (Look.defaults(), false) }
+}
+
+/// Weigh something that there is only one of. True if the backup's should be saved.
+priv fn PartReport.weigh(mut t: PartReport, name: str, same: bool, usual: bool, how: Taking) -> bool {
+    if same { t.already_had += 1; return false }
+    if usual { t.added += 1; return how != .Look }
+    t.differs(name)
+    how == .Replace
+}
+
+fn Opened.restore_settings(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if o.file("settings.json") is .Some(f) {
+        try {
+            let (mine, sound) = own_settings(home)
+            let new = mine.clone()
+            let v = o.text(f)?
+            let left = new.take_half(v, false)?
+            if !left.is_empty() { r.notes.push("Settings that this version can't use: ${std.text.join(left, ", ")}.") }
+            new.spread_keys(v)
+            for i in 1..KEYS.len() { for j in 0..i { if new.keys[i] == new.keys[j] { refuse("Two actions have the same key")? } } }
+            for i in 0u64..3 {
+                if option_at(CHOICES[WALLS + i].1, new.choices[WALLS + i].to_u64()) != "custom" || !new.images[i].is_empty() { continue }
+                new.choices[WALLS + i] = mine.choices[WALLS + i]
+                r.notes.push("The picture on your ${CHOICES[WALLS + i].0} isn't in the backup. Choose it again under Settings.")
+            }
+            if t.weigh("settings", sound && new.half(false) == mine.half(false), sound && mine.half(false) == Look.defaults().half(false), how) { replace_settings(home, new, sound)? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+    if o.file("replay-bindings.json") is .Some(f) {
+        try {
+            let keys = std.json.decode_bytes<Vec<u32>>(o.read(f)?) ?? { fail Problem { message: "Not valid shortcuts" } }
+            if !sound_replay_keys(keys) { refuse("Not valid shortcuts")? }
+            let mine = saved_replay_keys(home)
+            if t.weigh("replay shortcuts", mine == .Some(keys.clone()), mine.is_none(), how) { keep_file(home, f.path, std.bytes.of_str(std.json.encode(keys)))? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+    if o.file("replay-presets.json") is .Some(f) {
+        try {
+            let presets = std.json.decode_bytes<ReplayPresets>(o.read(f)?) ?? { fail Problem { message: "Not valid presets" } }
+            if !presets.sound() { refuse("Not valid presets")? }
+            let text = std.json.encode(presets)
+            let mine = saved_presets(home)
+            let same = if mine is .Some(m) { std.json.encode(m) == text } else { false }
+            if t.weigh("replay speed and zoom", same, mine.is_none(), how) { keep_file(home, f.path, std.bytes.of_str(text))? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+}
+
+priv fn replace_settings(home: str, look: Look, sound: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !sound && std.sys.Fs.exists(settings_path(home))? { std.sys.Fs.rename(settings_path(home), "${settings_path(home)}.damaged")? }
+    let text = std.json.format_pretty(look.json()) ?? look.json()
+    keep_file(home, "settings.json", std.bytes.of_str("$text\n"))?
+}
+
+fn Opened.restore_computer(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(f) = o.file(COMPUTER_SETTINGS) else { return }
+    try {
+        let (mine, sound) = own_settings(home)
+        let new = mine.clone()
+        new.take_half(o.text(f)?, true)?
+        for i in 0u64..3 {
+            if new.images[i].is_empty() || new.images[i] == mine.images[i] { continue }
+            let found: Option<str> = if on_network(new.images[i]) { .None } else { try resolve_image(new.images[i]) }
+            if found.is_none() {
+                new.images[i] = mine.images[i].clone()
+                r.notes.push("The picture for your ${CHOICES[WALLS + i].0} isn't on this computer.")
+            }
+        }
+        if t.weigh("display settings", sound && new.half(true) == mine.half(true), sound && mine.half(true) == Look.defaults().half(true), how) { replace_settings(home, new, sound)? }
+    } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+}
+
+fn Opened.restore_benchmarks(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in o.files {
+        if f.part != PART_BENCHMARKS { continue }
+        try {
+            let raw = o.read(f)?
+            if f.path == "freezes.jsonl" {
+                let mine = read_freezes(home)?
+                let before = mine.len()
+                for line in std.text.from_utf8_lossy(raw).lines() {
+                    let x = std.json.decode<Freeze>(line) ?? { continue }
+                    if printable(x.scenario) && x.scenario.len() <= MOST_NAME && x.ended.len() == 20 && !mine.contains(x) { mine.push(x) }
+                }
+                if mine.len() == before { t.already_had += 1; continue }
+                t.added += 1
+                if how == .Look { continue }
+                mine.sort_by { a, b => std.text.cmp(a.ended, b.ended) }
+                let text = ""
+                for x in mine.view_of()[mine.len().saturating_sub(FREEZES)..] { text.push("${std.json.encode(x)}\n") }
+                keep_file(home, f.path, std.bytes.of_str(text))?
+                continue
+            }
+            let v = std.json.Value.parse_bytes(raw) ?? { fail Problem { message: "Not valid JSON" } }
+            if f.path == "bench/replay.json" && !valid_run_id(text_arg(v, "run") ?? "") { refuse("Not a run")? }
+            let here = "$home/${f.path}"
+            let there = std.sys.Fs.exists(here)?
+            if t.weigh(f.path[6..], there && std.sys.Fs.read(here)?.view_of() == raw.view_of(), !there, how) { keep_file(home, f.path, raw)? }
+        } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
+    }
+}
+
+/// `aim restore`.
+fn restore_command(home: str, args: std.json.Value) -> str
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let chosen = read_parts(text_arg(args, "include"), Chosen.portable())?
+    let o = read_backup(need_arg(args, "path")?)?
+    let r = restore(home, o, chosen, if flag(args, "check") { .Look } else if flag(args, "replace") { .Replace } else { .Keep })?
+    // Reads the new runs into the index, so that the next start is as quick as ever.
+    if r.saved && chosen.on[PART_RUNS] { let _ = Runs.open(home)? }
+    std.json.encode(r)
+}

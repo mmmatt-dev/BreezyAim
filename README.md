@@ -89,6 +89,7 @@ Use `./aim report` to reopen the page. The [benchmark guide](docs/benchmarks.md)
 - [Scenario groups](docs/scenario-groups.md) covers sharing them and why there are no playlists.
 - [CLI and MCP](docs/agents.md) covers agent setup, replay analysis and simulations.
 - [Online leaderboards](docs/leaderboards.md) covers playing, moderating and hosting them.
+- [Backups and your data](docs/backups.md) covers moving to another computer, choosing the data folder and syncing it yourself.
 - [Accounts and privacy](docs/accounts.md) covers what is uploaded, what others can see and how to delete it.
 - [Development](docs/development.md) covers building, testing and finding your way around the Blood source.
 

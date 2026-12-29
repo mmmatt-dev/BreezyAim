@@ -3,7 +3,7 @@ Package {
     version: "0.2.1"
     entry: "aim.main"
     src: "src"
-    deps: [Dep { name: "image", source: .Blood }]
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "zip", source: .Blood }]
     ffi: Ffi {
         symbols: ["calloc", "free", "memcpy", "poll", "close", "pipe", "read", "write", "mmap", "munmap", "madvise", "malloc_trim", "signal", "setenv", "unsetenv", "getrusage", "socketpair", "aim_*",
             // Linux. "@indirect" is a call to an address, as Vulkan gives for its extensions

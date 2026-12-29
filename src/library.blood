@@ -30,14 +30,17 @@ fn collections(home: str) -> Vec<Collection> needs { std.sys.Fs } fails { Proble
     let path = "$home/groups.json"
     if !std.sys.Fs.exists(path)? { return breezy_groups() }
     let saved = std.json.decode_bytes<Vec<Collection>>(std.sys.Fs.read(path)?) ?? { fail Problem { message: "Invalid group file $path" } }
+    split_old_groups(saved)
+}
 
+fn split_old_groups(saved: Vec<Collection>) -> Vec<Collection> {
     // Split only the untouched former default. Respect edits, deletions and custom names.
-    if saved.is_empty() || saved[0].name != "Breezy Bench" { return saved }
+    if saved.is_empty() || saved[0].name != "Breezy Bench" { return saved.clone() }
     let groups = breezy_groups()
-    if saved[0].members.len() != groups.len() { return saved }
+    if saved[0].members.len() != groups.len() { return saved.clone() }
     for g in groups {
-        if !saved[0].members.contains(g.members[0]) { return saved }
-        if saved.find_index({ old => std.text.lower(old.name) == std.text.lower(g.name) }).is_some() { return saved }
+        if !saved[0].members.contains(g.members[0]) { return saved.clone() }
+        if saved.find_index({ old => std.text.lower(old.name) == std.text.lower(g.name) }).is_some() { return saved.clone() }
     }
     for i in 1..saved.len() { groups.push(saved[i].clone()) }
     groups

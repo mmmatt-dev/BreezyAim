@@ -263,8 +263,10 @@ fn import_scenario(home: str, path: str) -> Scenario needs { std.sys.Fs, std.sys
 fn keep_scenario(home: str, s: Scenario) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$home/scenarios")?
     let text = std.json.format_pretty(std.json.encode(s)) ?? ""
-    std.sys.Fs.write_atomic("$home/scenarios/${sha(python_json(std.json.encode(if s.id is .Some(id) { "id $id" } else { std.text.lower(s.name) })))}.json", text)?
+    std.sys.Fs.write_atomic("$home/${scenario_path(s)}", text)?
 }
+
+fn scenario_path(s: Scenario) -> str { "scenarios/${sha(python_json(std.json.encode(if s.id is .Some(id) { "id $id" } else { std.text.lower(s.name) })))}.json" }
 
 fn Scenario.defaults(s: Scenario) -> Setup { s.setup.clone() ?? Setup {} }
 

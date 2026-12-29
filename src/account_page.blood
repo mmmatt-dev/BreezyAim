@@ -4,7 +4,8 @@ namespace aim
 /// One thing on the page, with what it means and at most one button.
 struct FormRow { title: str, about: str, label: str = "", act: Act = .None }
 
-struct Form { title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", scroll: f64 = 0.0 }
+/// With `drops`, a file or folder dropped on it is `.Import`.
+struct Form { heading: str = "Account", drops: bool = false, title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", scroll: f64 = 0.0 }
 
 const FORM_ROWS: u64 = 5
 const FORM_TOP: f64 = 74.0
@@ -25,7 +26,7 @@ fn Form.all_buttons(s: Form) -> Vec<Button> {
 fn Game.draw_form(mut g: Game, s: Form, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
     g.start_page()
     let t = g.canvas.t
-    g.canvas.heading(24.0, 18.0, "Account", 1.6, t.main)
+    g.canvas.heading(24.0, 18.0, s.heading, 1.6, t.main)
     g.canvas.text(24.0, 49.0, cut(ascii(s.title), 60), WHITE)
     let y: f64 = if s.rows.is_empty() { 82.0 } else { 62.0 }
     for line in s.about { g.canvas.fit_note(24.0, y, 528.0, ascii(line), t.second); y += 14.0 }
@@ -55,6 +56,7 @@ fn Game.form(mut g: Game, mut s: Form) -> Act needs { Stage, std.sys.Clock, std.
                 .Close => { g.closed = true; return .Back }
                 .Key { sym: ESCAPE, .. } => { return .Back }
                 .Redraw => { break }
+                .Drop if s.drops => { return .Import }
                 .Button { button: 1, down: true, x, y, .. } => {
                     let act = hit(s.all_buttons(), p, x, y)
                     if act != .None { return act }
@@ -74,6 +76,8 @@ fn Game.form(mut g: Game, mut s: Form) -> Act needs { Stage, std.sys.Clock, std.
         }
     }
 }
+
+fn Form.headed(s: Form, heading: str) -> Form { Form { heading: heading.clone(), ..s.clone() } }
 
 fn back_button(label: str) -> Button { Button { act: .Back, x: 24.0, y: 287.0, w: 92.0, label: label.clone() } }
 

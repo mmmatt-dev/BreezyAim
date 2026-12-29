@@ -334,7 +334,9 @@ fn Runs.open(home: str) -> Runs needs { std.tasks.Tasks, std.sys.Fs, std.sys.Std
     let unread: Vec<str> = []
     for file in std.sys.Fs.list(runs.folder)? {
         if !file.name.ends_with(".aat") { continue }
-        let run = file.name.replace(".aat", "")
+        let run = file.name[..file.name.len() - 4].clone()
+        // Sync tools keep a second copy under a longer name when they can't decide.
+        if !valid_run_id(run) { continue }
         if known.remove(run) is .Some(row) { runs.rows.push(row) } else { unread.push(run) }
     }
     let fresh = !unread.is_empty()
