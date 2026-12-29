@@ -173,13 +173,14 @@ To watch one that somebody sent you, double-click it. If the game is open, you c
 
 The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
-Double-clicking works once the [installed game](https://breezyaim.mmmattaus.workers.dev/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open these files yet.
+Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open these files yet.
 
 ### In a browser
 
-[Play on the website](https://breezyaim.mmmattaus.workers.dev/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
+[Play on the website](https://breezyaim.com/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
 
 - Runs and settings are saved in that browser, for that address. Clearing the site's data deletes them. Click **Settings** in the scenario browser and choose **Files** to list your runs. To let an agent look at them, download them and unpack them into the desktop game's `runs` folder.
+- Played on the old website? In the same browser profile, open [your old files](https://breezyaim.mmmattaus.workers.dev/play/files.html) and choose **Download all runs**. Open [your new files](https://breezyaim.com/play/files.html), choose **Add files** and select the `.tar`. This copies runs and their scenarios. Settings stay on the old site.
 - Drop a `.json` scenario on the page to add it. Runs work too, as a `.tar` from the files page or as `.aat` files together with their scenarios from `runs/scenarios`.
 - On Linux, browsers don't offer mouse movement without your desktop's acceleration. Turn acceleration off there, or your sensitivity won't match the desktop game.
 - Stuck at 30 FPS on a laptop? Chrome, Edge and other Chromium browsers cap every page at 30 while Energy Saver is on, and a page can't override it. Plug in, or turn it off in the browser's settings under **Performance**.
