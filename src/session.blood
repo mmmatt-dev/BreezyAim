@@ -318,7 +318,6 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             forget_old(home)
             // Settings opened from the list are saved as soon as they close, because a browser tab can go without a word.
             save_changes(home, mut look, g.look)?
-            let preview = false
             let recent: Option<u64> = .None
             match pick {
                 .Resume => { resume = true }
@@ -415,14 +414,12 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 .Changed { at } => { selected = at; continue }
                 .Play { at } => { selected = at }
                 .Info { at } => { selected = at; g.show_guide(list.entries[at].base.guide()?)?; continue }
-                .Preview { at } => { selected = at; preview = true }
             }
             if !resume {
                 let entry = list.entries[selected].clone()
                 let setup = entry.setup()
                 try {
-                    let rules = make_rules(list.entries[selected].base, setup, if preview { random_seed()? } else { 0 }, look)?
-                    if preview { g.show_preview(rules)?; continue }
+                    let rules = make_rules(list.entries[selected].base, setup, 0, look)?
                     if recent is .Some(n) {
                         let .Some(k) = g.shelf.index.lookup(rules.variant) else { fail Problem { message: "No completed runs for this version and setup yet." } }
                         let saved = runs.load(g.shelf.records[k].runs[n].id)?

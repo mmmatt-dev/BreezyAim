@@ -1,12 +1,12 @@
 #!/bin/sh
 # Install or update BreezyAim on Linux, for this user only. It needs no root.
 #
-#   curl -fsSL https://breezyaim.mmmattaus.workers.dev/install.sh | sh
+#   curl -fsSL https://breezyaim.com/install.sh | sh
 #   sh install.sh               from the unpacked download, install that instead
 #   sh install.sh --uninstall   take it off again. Runs and settings stay in ~/.local/share/breezyaim
 set -eu
 
-site=${BREEZYAIM_SITE:-https://breezyaim.mmmattaus.workers.dev}
+site=${BREEZYAIM_SITE:-https://breezyaim.com}
 
 stop() { echo "BreezyAim: $*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }

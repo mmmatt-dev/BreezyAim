@@ -4,7 +4,7 @@ namespace aim
 /// `choices`, `numbers` and `keys` follow the order of CHOICES, NUMBERS and KEYS. A choice is its place among the options,
 /// or for a colour maybe CUSTOM and the colour itself.
 struct Look {
-    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], keys: [u32; 11],
+    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], keys: [u32; 12],
     presets: [Vec<f64>; 4], fov_presets: Vec<f64>, fps_presets: Vec<f64>, images: [str; 3]
 }
 
@@ -89,7 +89,7 @@ const IMAGES: [str; 3] = ["wall_image", "floor_image", "ceiling_image"]
 fn Look.defaults() -> Look {
     let numbers: [u32; 11] = [0; 11]
     for i in 0..NUMBERS.len() { numbers[i] = NUMBERS[i].3 }
-    let keys: [u32; 11] = [0; 11]
+    let keys: [u32; 12] = [0; 12]
     for i in 0..KEYS.len() { keys[i] = KEYS[i].1 }
     // Full screen on a Mac goes straight to the display, and tears without this. A window is the same either way.
     let vsync: u32 = if std.os.target() is .MacOs { 1 } else { 0 }

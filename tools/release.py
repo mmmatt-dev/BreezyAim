@@ -19,7 +19,7 @@ OUT = ROOT / 'build/release'
 KEY = pathlib.Path(os.environ.get('AIM_UPDATE_KEY') or pathlib.Path.home() / '.config/breezyaim/update-key.pem')
 SOURCE = ROOT / 'src/update.blood'
 BUCKET = 'breezyaim-releases'
-SITE = 'https://breezyaim.mmmattaus.workers.dev'
+SITE = 'https://breezyaim.com'
 # What the program is made from. Tests are left out.
 GAME = ['src', 'assets', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'package.blood', 'package.lock', 'tools/windows', 'tools/windows.py', 'tools/package.py', 'server/public/install.sh', 'web', 'tools/web.py', ':!src/**_tests.blood']
 # The note about each build, the system in there, what the server calls the file, and its type. The first is the game by itself, which

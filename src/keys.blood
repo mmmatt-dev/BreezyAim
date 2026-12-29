@@ -18,8 +18,9 @@ const AIMBOT: u64 = 4
 const RELOAD: u64 = 5
 const FORWARD: u64 = 6
 const SAME_SEED: u64 = 10
-const KEYS: [(str, u32); 11] = [("key_fire", 0x80000001), ("key_start", SPACE), ("key_pause", 'p'), ("key_restart", 'r'), ("key_aimbot", 'b'), ("key_reload", 'e'),
-    ("key_forward", 'w'), ("key_left", 'a'), ("key_back", 's'), ("key_right", 'd'), ("key_same_seed", 't')]
+const PREVIEW: u64 = 11
+const KEYS: [(str, u32); 12] = [("key_fire", 0x80000001), ("key_start", SPACE), ("key_pause", 'p'), ("key_restart", 'r'), ("key_aimbot", 'b'), ("key_reload", 'e'),
+    ("key_forward", 'w'), ("key_left", 'a'), ("key_back", 's'), ("key_right", 'd'), ("key_same_seed", 't'), ("key_preview", 'v')]
 
 /// Letters and signs go by their character, the rest by these.
 const KEY_NAMES: [(str, u32, str); 23] = [

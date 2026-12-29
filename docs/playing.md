@@ -80,7 +80,9 @@ The **(i)** works the same way on every **Swiftglide** and **Slowglide** level, 
 
 ![Swiftglide shows the crosshair gliding at the ball's speed with a smooth trail behind it](images/swiftglide-guide.png)
 
-**Preview** shows an aimbot playing the scenario with your current tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the list. Previews don’t save a run or change your scores.
+A scenario opens on its ready screen, which waits for you. Press **Space** to start without firing, or hold the fire button to start with a shot. **Preview**, or **V**, shows an aimbot playing the run you are about to start, with the same seed and tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the ready screen. Previews don’t save a run or change your scores.
+
+![The ready screen with its start, aimbot and preview keys, while the aimbot key is held](images/ready.png)
 
 ![Aimbot preview with replay controls](images/preview.png)
 
@@ -133,7 +135,7 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
 
 - **Aim** shows sensitivity as degrees per count, Overwatch, Valorant or cm/360. A count is one step of mouse motion. At 800 DPI, one inch of movement produces roughly 800 counts. Changing units preserves the turn rate. Enter the actual mouse DPI for cm/360 (default 600). The [hip-fire conversions](https://yuvalgg.com/tools/overwatch-to-valorant-sensitivity) use 0.0066 degrees per count per Overwatch unit and 0.07 per Valorant unit. For cm/360 the distance is 914.4 divided by DPI and degrees per count. Mouse acceleration or OS scaling can affect physical results.
 - Use the preset button under sensitivity or FOV to edit up to eight comma-separated values. Use the mouse or Shift and arrows to select text. Each game or unit keeps its own sensitivity presets.
-- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
+- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, preview, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
 - Click a colour to open the **colour box**, which has every preset at once. For any other colour, drag in the square and along the hues, or type or paste six hex digits. The change shows at once. **Enter** keeps it and **Esc** puts the old one back. It works for the room, target, crosshair, outline and menus.
 - **Theme** covers what you see and hear in a run.
   - **Arena** offers grid, tiles, plain, brick, stripes and diamonds. Drop a PNG or BMP up to 2048 × 2048 onto the **Walls**, **Floor** or **Ceiling** row to tile it there. The trainer saves the path, so keep the file in place for replays.
@@ -169,13 +171,14 @@ To watch one that somebody sent you, double-click it. If the game is open, you c
 
 The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
-Double-clicking works once the [installed game](https://breezyaim.mmmattaus.workers.dev/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open replays yet.
+Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open replays yet.
 
 ### In a browser
 
-[Play on the website](https://breezyaim.mmmattaus.workers.dev/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
+[Play on the website](https://breezyaim.com/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
 
 - Runs and settings are saved in that browser, for that address. Clearing the site's data deletes them. Click **Settings** in the scenario browser and choose **Files** to list your runs. To let an agent look at them, download them and unpack them into the desktop game's `runs` folder.
+- Played on the old website? In the same browser profile, open [your old files](https://breezyaim.mmmattaus.workers.dev/play/files.html) and choose **Download all runs**. Open [your new files](https://breezyaim.com/play/files.html), choose **Add files** and select the `.tar`. This copies runs and their scenarios. Settings stay on the old site.
 - Drop a `.json` scenario or a `.breezy` scenario group on the page to add it. Runs work too, as a `.tar` from the files page or as `.aat` files together with their scenarios from `runs/scenarios`.
 - On Linux, browsers don't offer mouse movement without your desktop's acceleration. Turn acceleration off there, or your sensitivity won't match the desktop game.
 - Stuck at 30 FPS on a laptop? Chrome, Edge and other Chromium browsers cap every page at 30 while Energy Saver is on, and a page can't override it. Plug in, or turn it off in the browser's settings under **Performance**.
@@ -185,7 +188,7 @@ Double-clicking works once the [installed game](https://breezyaim.mmmattaus.work
 
 ### Aimbot
 
-Hold the aimbot key to keep the crosshair on the centre of the target. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
+Hold the aimbot key (**B** unless you change it) to keep the crosshair on the centre of the target. You can already hold it on the ready screen. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run, and a message at the top says so. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
 
 ## Your own scenarios
 
