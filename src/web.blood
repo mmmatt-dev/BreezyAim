@@ -19,7 +19,7 @@ shareable extern service Browser {
     fn erase(path: [u8]) = "aim_web_erase"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
-    /// The run that the page's address asks to watch, or `group/ID`, for `take`. How many bytes, or 0 to play as usual.
+    /// The run that the page's address asks to watch, or a link as `breezyaim://` has it, such as `group/ID`, for `take`. How many bytes, or 0 to play as usual.
     fn linked() -> u32 = "aim_web_linked"
     /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
     fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
@@ -146,14 +146,18 @@ fn watch_linked(run: str) needs { Browser, Stage, std.sys.Env, std.sys.Fs, std.s
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
     let groups: Vec<GroupFile> = []
+    let scenarios: Vec<SharedScenario> = []
     let problem = ""
     if !link.is_empty() {
         Browser.take(mut link)
         let what = std.text.from_utf8_lossy(link)
-        if !what.starts_with("group/") { watch_linked(what)?; return }
+        if !what.contains("/") { watch_linked(what)?; return }
+        let link = "breezyaim://$what"
         try {
-            if !is_group_id(what["group/".len()..]) { refuse("This link doesn't lead to a group")? }
-            groups.push(open_group(fetched("/api/groups/${what["group/".len()..]}")?)?)
+            if scenario_link(link, "")? is .Some(l) {
+                scenarios.push(l.open(if is_group_id(l.what) { .Some(read_own(fetched("/api/scenarios/${l.what}")?, breezy_bench())?) } else { .None })?)
+            } else if builtin_group(link, "")? is .Some(file) { groups.push(file) }
+            else { groups.push(open_group(fetched("/api/groups/${linked_group_id(link, "") ?? { fail damaged_link() }}")?)?) }
         } catch { Problem { message } => { problem = message.clone() } }
     }
     let inbox = "$WEB_HOME/inbox"
@@ -171,7 +175,7 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     let look = read_settings(WEB_HOME)?
     let g = Game.open(look)?
     if !problem.is_empty() { g.show_broken_link(problem)? }
-    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups })?
+    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups, scenarios: scenarios })?
     Game.close(move g)?
 }
 

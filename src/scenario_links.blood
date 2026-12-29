@@ -1,0 +1,342 @@
+/// Links to one scenario, with its tuning and a seed if the player likes, and to groups of built-in ones.
+///
+/// | Link | |
+/// |---|---|
+/// | `/s/snapglide?speed=80&seed=42` | One that comes with the game. The link says it all, so nothing is uploaded and nobody logs in |
+/// | `/s/0123456789abcdef?seed=42` | One of a player's own, whose file is on our server |
+/// | `/g/snapglide,swiftglide?name=Warm%20up` | A group of nothing but built-in ones, again without an upload |
+///
+/// `breezyaim://scenario/` and `breezyaim://group/` say the same. Any web page can send those, so they only ever name scenarios of ours,
+/// files on our own server and numbers that go through every check of the command line. Nothing is saved until the player agrees.
+namespace aim
+
+const SCENARIO_LINK: str = "breezyaim://scenario/"
+/// What a link can say about a scenario, in the words of the CLI.
+const LINK_KEYS: str = "speed size shape acceleration distance elevation racing_line duration targets hits mode wobble seed"
+const LONGEST_LINK: u64 = 2000
+/// The server's limit too. A longer group goes up as a file.
+const MOST_LISTED: u64 = 24
+/// What the server takes for one scenario.
+const MOST_LINKED_SCENARIO: u64 = 65536
+
+struct ScenarioLink { what: str, args: std.json.Value }
+
+/// A scenario that someone sent, before the player has agreed to anything. `own` is a file of a player's, with a stranger's words in it.
+struct SharedScenario { base: Scenario, own: bool, setup: Setup, seed: Option<u64> = .None }
+
+@derive(Copy) enum LinkKind { Scenario, Group }
+
+/// What follows the start of a link to a `kind`, in the app's form or as a page of our own site. Both official addresses serve the same pages.
+fn after_link(link: str, kind: LinkKind, server: str) -> Option<str> {
+    let (app, where) = match kind { .Scenario => (SCENARIO_LINK, "/s/"), .Group => (GROUP_LINK, "/g/") }
+    if link.starts_with(app) { return .Some(link[app.len()..].clone()) }
+    if server.is_empty() { return .None }
+    let sites: Vec<str> = if server == SERVER { [server.clone(), OLD_SERVER.clone()] } else { [server.clone()] }
+    for site in sites {
+        let page = "$site$where"
+        if link.starts_with(page) { return .Some(link[page.len()..].clone()) }
+    }
+    .None
+}
+
+fn damaged_link() -> Problem { Problem { message: "This link is damaged, or needs a newer version of BreezyAim" } }
+
+/// The scenario, tuning and seed that a link names, or `None` if it is about something else.
+fn scenario_link(link: str, server: str) -> Option<ScenarioLink> fails { Problem } {
+    let rest = after_link(link, .Scenario, server) ?? { return .None }
+    if rest.len() > LONGEST_LINK { fail damaged_link() }
+    let parts = std.text.split_once(rest, "?") ?? std.text.Pair { before: rest.clone(), after: "" }
+    if !tidy_id(parts.before) || parts.before.starts_with("-") { fail damaged_link() }
+    let words: Vec<str> = ["--scenario=${parts.before}"]
+    for pair in parts.after.split("&") {
+        if pair.is_empty() { continue }
+        let set = std.text.split_once(pair, "=") ?? { fail damaged_link() }
+        if !LINK_KEYS.split(" ").contains(set.before) || set.after.is_empty() { fail damaged_link() }
+        for c in set.after.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { fail damaged_link() } }
+        words.push("--$pair")
+    }
+    let at = std.slice.find_index(TOOLS) { t => t.cli == "share-scenario" } ?? { fail damaged_link() }
+    let args = read_cli(TOOLS[at], words) catch { Problem { .. } => { fail damaged_link() } }
+    .Some(ScenarioLink { what: parts.before, args: args })
+}
+
+/// With the player's file if it is one, which `theirs` has.
+fn ScenarioLink.open(l: ScenarioLink, move theirs: Option<Scenario>) -> SharedScenario fails { Problem } {
+    let own = theirs.is_some()
+    let base = theirs ?? {
+        let ours = breezy_bench()
+        ours[ours.find_index({ s => s.id == .Some(l.what.clone()) }) ?? { fail Problem { message: "This scenario needs a newer version of BreezyAim" } }].clone()
+    }
+    let setup = setup_args(l.args, base.defaults())
+    make_rules(base, setup, 0, Look.defaults())?.check()?
+    SharedScenario { base: base, own: own, setup: setup, seed: whole_arg(l.args, "seed") }
+}
+
+/// A player's own scenario in the file `raw`. It can't pass for one of ours.
+fn read_own(raw: [u8], ours: Vec<Scenario>) -> Scenario fails { Problem } {
+    let own = read_sheet(raw)?
+    if own.id.is_none() { refuse("${own.name} has no ID")? }
+    if ours.any({ s => s.id == own.id }) { refuse("${own.name} has the ID of a built-in scenario")? }
+    own
+}
+
+/// The part of a link that says how `setup` differs from the scenario's own, and the seed.
+fn link_query(base: Scenario, setup: Setup, seed: Option<u64>) -> str {
+    let usual = base.defaults()
+    let out: Vec<str> = []
+    for n in [("speed", setup.speed, usual.speed), ("size", setup.size, usual.size), ("acceleration", setup.acceleration, usual.acceleration), ("distance", setup.distance, usual.distance)
+        ("elevation", setup.elevation ?? 0.0, usual.elevation ?? 0.0), ("duration", setup.duration ?? base.seconds.value, usual.duration ?? base.seconds.value)] {
+        if n.1 != n.2 { out.push("${n.0}=${plain(n.1)}") }
+    }
+    if setup.shape != usual.shape { out.push("shape=${setup.shape}") }
+    if (setup.racing_line ?? false) != (usual.racing_line ?? false) { out.push("racing_line=${setup.racing_line ?? false}") }
+    if setup.wall is .Some(w) {
+        let old = usual.wall ?? Wall {}
+        if w.targets != old.targets { out.push("targets=${w.targets}") }
+        if w.hits != old.hits { out.push("hits=${w.hits}") }
+        if w.switching != old.switching { out.push("mode=${if w.switching { "switching" } else { "clicking" }}") }
+        if w.wobble != old.wobble { out.push("wobble=${w.wobble}") }
+    }
+    if seed is .Some(s) { out.push("seed=$s") }
+    if out.is_empty() { "" } else { "?${std.text.join(out, "&")}" }
+}
+
+/// Whether everyone has this one already.
+fn Scenario.ours(s: Scenario) -> bool { s.verified ?? false }
+
+/// The link to a scenario as `setup` has it. One of the player's own goes to the server first, which needs a login.
+fn Online.share_scenario(o: Online, s: Scenario, setup: Setup, seed: Option<u64>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    make_rules(s, setup, 0, Look.defaults())?.check()?
+    let id = if s.ours() { s.id.clone() ?? "" } else { o.upload_scenario(s)? }
+    "${o.server}/s/$id${link_query(s, setup, seed)}"
+}
+
+/// The same scenario again keeps its link, and nothing more is stored.
+priv fn Online.upload_scenario(o: Online, s: Scenario) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if std.os.target() is .Wasm { refuse("Links to your own scenarios need the desktop game")? }
+    check_sendable(s)?
+    o.need_login()?
+    let raw = scenario_file(s)?
+    if raw.len() > MOST_LINKED_SCENARIO { refuse("This scenario is too large for a link. Send it as a file")? }
+    let said = std.json.Value.parse_bytes(o.send("POST", "/api/scenarios", .Some(raw))?) ?? std.json.Value.Null
+    let id = text_arg(said, "scenario") ?? ""
+    if !is_group_id(id) { fail Problem { message: "The server gave an unreadable answer" } }
+    id
+}
+
+fn Online.scenario(o: Online, l: ScenarioLink) -> SharedScenario needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if !is_group_id(l.what) { return l.open(.None)? }
+    l.open(.Some(read_own(o.send("GET", "/api/scenarios/${l.what}", .None)?, breezy_bench())?))?
+}
+
+/// The end of a link to a group or a scenario that a player made, or the ID by itself.
+fn link_id(link: str, server: str) -> str fails { Problem } {
+    let rest = after_link(link, .Scenario, server) ?? after_link(link, .Group, server) ?? link.clone()
+    let id = (std.text.split_once(rest, "?") ?? std.text.Pair { before: rest.clone(), after: "" }).before
+    if !is_group_id(id) { refuse("Use a link from my-links, or its ID")? }
+    id
+}
+
+/// Take a link down, whichever kind it is.
+fn Online.stop_link(o: Online, id: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    o.send("DELETE", "/api/groups/$id", .None)?
+    let groups = collections(o.home)?
+    if groups.find_index({ g => g.link == .Some(id.clone()) }) is .Some(i) {
+        groups[i].link = .None
+        store_groups(o.home, groups)?
+    }
+}
+
+/// The link to a group that needs no file: one with nothing but built-in scenarios. `None` for any other.
+fn builtin_group_link(server: str, g: Collection) -> Option<str> {
+    if g.members.is_empty() || g.members.len() > MOST_LISTED || !printable(g.name) { return .None }
+    let ours = breezy_bench()
+    let ids: Vec<str> = []
+    for key in g.members { ids.push(ours[ours.find_index({ s => s.member_key() == key }) ?? { return .None }].id.clone() ?? "") }
+    let name = ""
+    std.url.encode_component(mut name, g.name)
+    .Some("$server/g/${std.text.join(ids, ",")}?name=$name")
+}
+
+/// The group in such a link, or `None` if it is something else. It has no ID, because nobody's copy is the original.
+fn builtin_group(link: str, server: str) -> Option<GroupFile> fails { Problem } {
+    let rest = after_link(link, .Group, server) ?? { return .None }
+    let parts = std.text.split_once(rest, "?") ?? std.text.Pair { before: rest.clone(), after: "" }
+    if is_group_id(parts.before) { return .None }
+    let ids = parts.before.split(",")
+    if rest.len() > LONGEST_LINK || ids.len() > MOST_LISTED { fail damaged_link() }
+    let name = "Breezy scenarios"
+    if !parts.after.is_empty() {
+        if !parts.after.starts_with("name=") || parts.after.contains("&") { fail damaged_link() }
+        name = ""
+        std.url.decode_component(parts.after["name=".len()..], mut name) catch { std.Malformed { .. } => { fail damaged_link() } }
+        name = name.trim()
+        if name.is_empty() || name.len() > GROUP_NAME || !printable(name) { fail damaged_link() }
+    }
+    let ours = breezy_bench()
+    let file = GroupFile { id: "", name: name, members: [] }
+    for id in ids {
+        if !tidy_id(id) || file.members.any({ m => m.key == "id $id" }) { fail damaged_link() }
+        file.members.push(Member { key: "id $id", name: if ours.find_index({ s => s.id == .Some(id.clone()) }) is .Some(i) { ours[i].name.clone() } else { id.clone() } })
+    }
+    .Some(file)
+}
+
+/// What a link to a scenario brings, and what importing it does or would do.
+@derive(std.Json)
+struct ScenarioReport {
+    scenario: str, id: str
+    /// `builtin`, `added`, `already_had`, or `changed` if the player's own differs from it.
+    state: str
+    /// Whether anything was saved, and whether that replaced the player's own.
+    saved: bool = false, updated: bool = false
+    /// Another scenario has the same name. Their IDs tell them apart.
+    same_name: bool = false
+    /// What the link says to play. Only the link has it, so the player's own tuning stays.
+    setup: Setup
+    @std.Json(omit_empty) seed: Option<u64> = .None
+}
+
+/// Add the scenario that a link brought. The player's own only changes with `Replace`, and keeps its name.
+fn take_scenario(home: str, shared: SharedScenario, how: Taking) -> ScenarioReport needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let s = shared.base
+    let r = ScenarioReport { scenario: s.name.clone(), id: s.id.clone() ?? "", state: "builtin", setup: shared.setup.clone(), seed: shared.seed }
+    if !shared.own { return r }
+    let all = library(home)?
+    let key = s.member_key()
+    if all.find_index({ mine => mine.member_key() == key }) is .Some(i) {
+        r.scenario = all[i].name.clone()
+        r.state = if all[i].text() == s.text() { "already_had" } else { "changed" }
+        r.updated = r.state == "changed" && how == .Replace
+        if r.updated { keep_scenario(home, Scenario { name: all[i].name.clone(), ..s.clone() })? }
+    } else {
+        r.state = "added"
+        r.same_name = all.any({ mine => std.text.lower(mine.name) == std.text.lower(s.name) })
+        if how != .Look { keep_scenario(home, s)? }
+    }
+    r.saved = how != .Look && (r.state == "added" || r.updated)
+    r
+}
+
+/// How `setup` differs from the scenario's own, for the player to read.
+fn SharedScenario.tuned(s: SharedScenario) -> str {
+    let out: Vec<str> = []
+    let query = link_query(s.base, s.setup, .None)
+    if query.is_empty() { return "" }
+    for pair in query.replace("?", "").split("&") {
+        let set = std.text.split_once(pair, "=") ?? { continue }
+        let value = set.after.clone()
+        out.push(match set.before {
+            "speed" => "$value% speed", "size" => "$value% size", "acceleration" => "$value% acceleration", "distance" => "$value% distance"
+            "elevation" => "$value degrees elevation", "duration" => "$value seconds", "racing_line" => "racing line ${if value == "true" { "on" } else { "off" }}"
+            "shape" => std.text.lower(shape_name(option_index(SHAPES, value) ?? 0)), "targets" => "$value targets", "hits" => "$value hits to kill"
+            "mode" => "$value mode", _ => "wobble ${if value == "true" { "on" } else { "off" }}"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+/// What the player reads before anything happens. What they have to decide comes first.
+fn SharedScenario.lines(s: SharedScenario, r: ScenarioReport) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(match r.state {
+        "builtin" => "It comes with the game, so there is nothing to add."
+        "added" => "Made by a player. It is new to you, and joins Your scenarios."
+        "already_had" => "Made by a player. You have it already${if r.scenario == s.base.name { "" } else { ", as ${short_name(r.scenario)}" }}."
+        _ => "It differs from yours${if r.scenario == s.base.name { "" } else { ", ${short_name(r.scenario)}" }}. Replace yours with it? Your runs stay either way."
+    })
+    if r.same_name { out.push("You have another scenario with this name. The list shows part of each ID.") }
+    let tuned = s.tuned()
+    if !tuned.is_empty() { out.push("Tuned to $tuned. Your own tuning for it stays saved.") }
+    if s.seed is .Some(seed) { out.push("Seed $seed, for the same target movements as whoever sent it. The runs after that are random again.") }
+    if s.base.about is .Some(a) {
+        let about = ascii(a.description).trim()
+        if !about.is_empty() { out.push(if about.len() > 240 { "${cut(about, 240)}..." } else { about }) }
+    }
+    let lines: Vec<str> = []
+    for text in out {
+        if !lines.is_empty() { lines.push("") }
+        for line in broken(text, 88) { lines.push(line.clone()) }
+    }
+    lines
+}
+
+fn shared_buttons(differs: bool) -> Vec<Button> {
+    [Button { act: .Back, x: 103.0, y: 285.0, w: 96.0, label: "Cancel" }, Button { act: .Confirm, x: 207.0, y: 285.0, w: 118.0, label: if differs { "Replace mine" } else { "Show in list" } }
+        Button { act: .Apply, x: 333.0, y: 285.0, w: 140.0, label: if differs { "Replace and play" } else { "Play  [Enter]" } }]
+}
+
+fn Game.shared_page(mut g: Game, s: SharedScenario, r: ScenarioReport, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_page()
+    g.canvas.heading(24.0, 24.0, "Shared scenario", 1.6, g.canvas.t.main)
+    g.canvas.label_in(288.0, 70.0, short_name(s.base.name), WHITE)
+    let y: f64 = 92.0
+    for line in s.lines(r) { g.canvas.note_in(288.0, y, line, g.canvas.t.second); y += if line.is_empty() { 6.0 } else { 12.0 } }
+    g.canvas.buttons(shared_buttons(r.state == "changed"), hot, .None)
+    g.show()?
+}
+
+/// Ask what to do with a scenario from a link, and do it. True to play it now, false for the list, or `None` if the player would rather not.
+fn Game.add_shared(mut g: Game, home: str, s: SharedScenario) -> Option<bool> needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let r = take_scenario(home, s, .Look)?
+    g.title("BreezyAim")
+    let differs = r.state == "changed"
+    let buttons = shared_buttons(differs)
+    let hot = Act.None
+    loop {
+        g.shared_page(s, r, hot)?
+        let act = match g.wait()? {
+            .Close => { g.closed = true; return .None }
+            .Key { sym: ESCAPE, .. } => Act.Back
+            // Replacing something takes a click.
+            .Key { sym: RETURN, repeat: false, .. } => if differs { Act.None } else { Act.Apply }
+            .Button { button: 1, down: true, x, y, .. } => hit(buttons, page_place(g.canvas), x, y)
+            .Point { x, y } => { hot = hit(buttons, page_place(g.canvas), x, y); Act.None }
+            _ => Act.None
+        }
+        if act == .Back { return .None }
+        if act == .Apply || act == .Confirm {
+            take_scenario(home, s, .Replace)?
+            return .Some(act == .Apply)
+        }
+    }
+}
+
+/// What a link leads to in the scenario browser. `None` for a replay, which has a window of its own.
+enum Arrival { None, Group { file: GroupFile }, Scenario { shared: SharedScenario } }
+
+fn Game.arrival(mut g: Game, home: str, link: str) -> Arrival
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    if scenario_link(link, "")? is .Some(l) {
+        if !is_group_id(l.what) { return .Scenario { shared: l.open(.None)? } }
+        return if g.request(Online.open(home)?, .Scenario { link: l }, "Opening scenario")? is .Scenario { shared } { .Scenario { shared: shared.clone() } } else { .None }
+    }
+    if builtin_group(link, "")? is .Some(file) { return .Group { file: file } }
+    if g.group_from(home, link)? is .Some(file) { .Group { file: file } } else { .None }
+}
+
+/// Whether `aim open` should show this link in the scenario browser. A damaged one gets a page that says so instead.
+fn opens_browser(link: str) -> bool {
+    let scenario = (try scenario_link(link, "")).ok() ?? .None
+    let group = (try builtin_group(link, "")).ok() ?? .None
+    scenario.is_some() || group.is_some() || linked_group_id(link, "").is_some()
+}
+
+/// Copy the link to a scenario as it is set up here. Returns what to say. `login` asks a logged out player to log in if it takes that.
+fn Game.link_scenario(mut g: Game, e: Entry, seed: Option<u64>, login: bool) -> str
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let o = Online.open(g.shelf.home)?
+    let link = if e.base.ours() { o.share_scenario(e.base, e.setup(), seed)? } else {
+        if std.os.target() is .Wasm { if login { refuse("Links to your own scenarios need the desktop game")? }; return "" }
+        if !std.sys.Fs.exists(o.token_path())? {
+            if login { g.account_page(o)? }
+            if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }
+        }
+        let .Message { text } = g.request(o, .ShareScenario { base: e.base.clone(), setup: e.setup(), seed: seed }, "Making a link")? else { return "" }
+        g.shelf.link = link_id(text, o.server)?
+        text.clone()
+    }
+    g.share(link)?
+    if seed.is_some() { "Copied a link to this seed" } else if link.contains("?") { "Copied a link with your tuning" } else { "Copied a link" }
+}

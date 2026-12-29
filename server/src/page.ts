@@ -14,3 +14,9 @@ export function page(title: string, body: string, status = 200, headers: Record<
         },
     })
 }
+
+/** What chats such as Discord show for a link. `title` and `about` are HTML, and `address` is a path. The picture is the same for all of them, so it costs nothing to serve. */
+export const social = (origin: string, address: string, title: string, about: string) => Object.entries({
+    'og:site_name': 'BreezyAim', 'og:type': 'website', 'og:title': title, 'og:description': about, 'og:url': escape(origin + address),
+    'og:image': `${origin}/img/share.jpg`, 'og:image:width': '1200', 'og:image:height': '630', 'og:image:alt': 'BreezyAim, an aim trainer', 'twitter:card': 'summary_large_image', 'theme-color': '#ff5c9a', description: about,
+}).map(([name, content]) => `<meta ${name.startsWith('og:') ? 'property' : 'name'}="${name}" content="${content}">`).join('')

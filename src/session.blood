@@ -118,6 +118,16 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
             chart.shared = .Some(g.share_replay(runs, r.shown_id()))
             continue
         }
+        if action is .Link {
+            let note = SharedNote { run: r.shown_id(), text: "" }
+            try { note.text = g.link_scenario(r.entry, .Some(r.graph().seed), true)? } catch {
+                Problem { message } => { note.text = message.clone(); note.failed = true }
+                std.sys.IoError { kind, .. } => { note.text = kind.message().clone(); note.failed = true }
+            }
+            if g.closed { return .Exit }
+            if !note.text.is_empty() { chart.shared = .Some(note) }
+            continue
+        }
         let .Watch { previous, ms } = action else { return action }
         let saved = if previous is .Some(i) { runs.load(r.history[i].id)? } else { runs.load(r.id)? }
         let mine = g.look.clone()
@@ -196,12 +206,19 @@ fn results(runs: Runs, row: Row, run: Run, entry: Entry) -> Results {
     Results { id: row.run.clone(), entry: setup, run: run.clone(), best: earlier.best, history: earlier.history }
 }
 
-/// Make or update the link to a group and copy it, or stop it. Returns what to say.
-fn Game.change_link(mut g: Game, name: str, wanted: bool) -> str
+/// Make or update the link to a group and copy it, or stop it if `act` is `StopLink`. Returns what to say. Only `CopyLink` asks a logged out player to
+/// log in, if it takes that.
+fn Game.change_link(mut g: Game, name: str, act: Act) -> str
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
+    let wanted = act != .StopLink
+    if wanted && o.free_link(name)? is .Some(link) {
+        g.share(link)?
+        return "Copied a link${if pack_group(g.shelf.home, name)?.tuning_left_out.is_empty() { "" } else { ", without your unsaved tuning" }}"
+    }
+    if std.os.target() is .Wasm { refuse("Links to your own scenarios need the desktop game")? }
     if !std.sys.Fs.exists(o.token_path())? {
-        g.account_page(o)?
+        if act == .CopyLink { g.account_page(o)? }
         if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }
     }
     if !wanted {
@@ -218,7 +235,9 @@ fn Game.change_link(mut g: Game, name: str, wanted: bool) -> str
 struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .None, look: Look
     /// Groups from files that the player opened the game with.
     groups: Vec<GroupFile> = []
-    /// A link to a group, to fetch once the window is open.
+    /// The same for links to scenarios.
+    scenarios: Vec<SharedScenario> = []
+    /// Links to a group or a scenario, to fetch once the window is open.
     links: Vec<str> = []
 }
 
@@ -285,6 +304,11 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let paused: Option<PausedRun> = .None
     let incoming = launch.groups.clone()
     let links = launch.links.clone()
+    let offers = launch.scenarios.clone()
+    // Another scenario from a link takes the place of what the game was started with.
+    let session_seed: Option<u64> = if launch.name.is_some() { launch.seed } else { .None }
+    // The seed that a link asked for, for the first run of its scenario.
+    let sent_seed: Option<(str, u64)> = .None
     while !g.closed {
         let resume = false
         let trial: Option<Reading> = .None
@@ -292,7 +316,26 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             // The scorecard has settings of its own.
             save_changes(home, mut look, g.look)?
             if (try links.pop()).ok() is .Some(link) {
-                try { if g.group_from(home, link)? is .Some(file) { incoming.push(file) } } catch { Problem { message } => { error = message.clone() } }
+                try { match g.arrival(home, link)? { .Group { file } => { incoming.push(file.clone()) }, .Scenario { shared } => { offers.push(shared.clone()) }, .None => {} } } catch { Problem { message } => { error = message.clone() } }
+                continue
+            }
+            if (try offers.pop()).ok() is .Some(shared) {
+                try {
+                    let .Some(play) = g.add_shared(home, shared)? else { continue }
+                    let key = shared.base.member_key()
+                    // Like a launch with options, so the player's own tuning stays saved.
+                    start = .Some((key.clone(), shared.setup.clone()))
+                    session_seed = .None
+                    sent_seed = if shared.seed is .Some(seed) { .Some((key.clone(), seed)) } else { .None }
+                    list = catalogue(home, start)?
+                    g.shelf.select(0)
+                    selected = list.entries.find_index({ b => b.key == key }) ?? 0
+                    fixed = selected
+                    ready = play
+                } catch {
+                    Problem { message } => { error = message.clone() }
+                    std.sys.IoError { kind, .. } => { error = "Could not save the scenario: ${kind.message()}" }
+                }
                 continue
             }
             if (try incoming.pop()).ok() is .Some(file) {
@@ -386,8 +429,11 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     selected = at
                     let link = g.desk[0].window.take_link()
                     try {
-                        if g.group_from(home, link)? is .Some(file) { incoming.push(file); continue }
-                        g.watch_from(home, link)?
+                        match g.arrival(home, link)? {
+                            .Group { file } => { incoming.push(file.clone()) }
+                            .Scenario { shared } => { offers.push(shared.clone()) }
+                            .None => { g.watch_from(home, link)? }
+                        }
                     } catch {
                         Problem { message } => { error = message.clone() }
                     }
@@ -398,10 +444,17 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     try {
                         if g.shelf.overlay is .Share { n } {
                             let name = g.shelf.groups[n].name.clone()
-                            g.shelf.note = if act == .SaveFile { g.send_group(name)? } else { g.change_link(name, act == .CopyLink)? }
+                            g.shelf.note = if act == .SaveFile { g.send_group(name)? } else if std.os.target() is .Wasm && !g.shelf.can_link() { "" } else { g.change_link(name, act)? }
                             g.shelf.reload(name)?
                             if std.mem.replace(mut g.shelf.board.sync, false) { q.sync_bests(Online.open(home)?, runs) }
-                        } else { g.shelf.note = g.send_scenario(list.entries[at].base, list.entries[at].setup() != list.entries[at].base.defaults())? }
+                        } else if act == .SaveFile { g.shelf.note = g.send_scenario(list.entries[at].base, list.entries[at].setup() != list.entries[at].base.defaults())? }
+                        else if act == .StopLink {
+                            if g.request(Online.open(home)?, .StopLink { id: g.shelf.link.clone() }, "Stopping the link")? is .Message { text } { g.shelf.note = text.clone() }
+                            g.shelf.link = ""
+                        } else {
+                            g.shelf.note = g.link_scenario(list.entries[at], .None, act == .CopyLink)?
+                            if std.mem.replace(mut g.shelf.board.sync, false) { q.sync_bests(Online.open(home)?, runs) }
+                        }
                     } catch {
                         Problem { message } => { error = message.clone() }
                         std.sys.IoError { kind, .. } => { error = "Could not save it: ${kind.message()}" }
@@ -422,7 +475,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                         let saved = runs.load(g.shelf.records[k].runs[n].id)?
                         let report = results(runs, saved.meta.row(), saved.replay(0, 0)?, entry)
                         match g.scorecard_with(runs, move report, false, q)? {
-                            .Exit | .Online | .Share | .Watch | .Select | .Technique => { break }
+                            .Exit | .Online | .Share | .Link | .Watch | .Select | .Technique => { break }
                             .Library => { continue }
                             .Retry { next } => { choice = next }
                         }
@@ -451,7 +504,8 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             let seed = match choice {
                 .Fixed { seed } => seed
                 .Random => random_seed()?
-                .Default => if launch.seed is .Some(s) && launch.name.is_some() && selected == fixed { s } else { random_seed()? }
+                .Default => if sent_seed is .Some(s) && s.0 == list.entries[selected].key { let seed = s.1; sent_seed = .None; seed }
+                    else if session_seed is .Some(s) && selected == fixed { s } else { random_seed()? }
             }
             choice = .Default
             let rules = make_rules(list.entries[selected].base, list.setups[selected], seed, look)?
@@ -486,7 +540,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
         if !(g.restart is .Default) { choice = g.restart; ready = true; continue }
         if done is .Some(d) {
             match g.scorecard_with(runs, move results(runs, d.0, d.1, active), true, q)? {
-                .Exit | .Online | .Share | .Watch | .Select | .Technique => { break }
+                .Exit | .Online | .Share | .Link | .Watch | .Select | .Technique => { break }
                 .Library => {}
                 .Retry { next } => { choice = next; ready = true }
             }
