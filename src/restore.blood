@@ -187,7 +187,7 @@ priv fn restore_pass(home: str, o: Opened, chosen: Chosen, how: Taking) -> Resto
 
 /// All of a file or none of it, on the disk before this returns.
 fn keep_file(home: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent("$home/$path") ?? home)?
+    std.sys.Fs.make_dir_all(folder_of("$home/$path") ?? home)?
     std.sys.Fs.write_durable("$home/$path", bytes, .Ordered)?
 }
 

@@ -38,9 +38,12 @@ fn Online.token_path(o: Online) -> str {
     "${o.own()}/online/${sha(key)[0..16]}.header"
 }
 
+/// The folder that a file is in. `std.path.parent` only knows `/`, and paths from Windows have `\`.
+fn folder_of(path: str) -> str fails { std.NotFound } { std.path.parent_in(std.path.host_flavor(), path)? }
+
 /// A file that other users of this computer cannot read.
 fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.make_dir_all(folder_of(path) ?? ".")?
     let file = std.sys.AtomicFile.create(path, 0o600)?
     try { std.sys.AtomicFile.write_all(file, bytes)? } catch {
         std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } }

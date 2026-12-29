@@ -143,7 +143,7 @@ fn system_name() -> str { match std.os.target() { .Windows => "windows", .MacOs 
 /// Write everything chosen to a new backup: all of it or no file at all, on the disk before this returns, and for the player's eyes only.
 /// If there is nothing to back up, there is no file either.
 fn pack_backup(home: str, chosen: Chosen, path: str) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.make_dir_all(folder_of(path) ?? ".")?
     let file = std.sys.AtomicFile.create(path, 0o600)?
     let p = try { pack_into(file, home, chosen)? } catch {
         Problem { message } => { std.sys.AtomicFile.abort(move file); fail Problem { message: message.clone() } }

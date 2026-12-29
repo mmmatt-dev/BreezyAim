@@ -41,7 +41,7 @@ fn data_form(home: str, note: str) -> Form needs { std.sys.Env, std.sys.Fs } {
 
 fn backups_form(all: Vec<Found>) -> Form {
     let rows: Vec<FormRow> = []
-    for i in 0..all.len() { rows.push(FormRow { title: all[i].name.clone(), about: "${size_text(all[i].bytes)} in ${std.path.parent(all[i].path) ?? ""}", label: "Look", act: .Pick { n: i } }) }
+    for i in 0..all.len() { rows.push(FormRow { title: all[i].name.clone(), about: "${size_text(all[i].bytes)} in ${folder_of(all[i].path) ?? ""}", label: "Look", act: .Pick { n: i } }) }
     let s = Form { heading: "Your data", title: "Choose a backup", rows: rows, buttons: [back_button("Back")], drops: true }
     if all.is_empty() { s.about = ["There are no backups in your downloads yet. Drop a $BACKUP file on this page."] }
     s
@@ -186,7 +186,7 @@ fn Game.data_page(mut g: Game, home: str, first: Option<str>) -> bool
                 if act == .SaveFile { chosen.on[PART_RUNS] = false }
                 note = try {
                     let .BackedUp { b } = g.work_on("Backing up...", home, .BackUp { chosen: chosen }, .None)? else { continue }
-                    let folder = std.path.parent(b.path) ?? ""
+                    let folder = folder_of(b.path) ?? ""
                     if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
                     "Saved ${count_of(b.files, "file")}, ${size_text(b.bytes)}, in $folder${if b.left_out.is_empty() { "" } else { ". ${b.left_out.len()} could not be read" }}"
                 } catch { Problem { message } => message.clone() }

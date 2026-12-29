@@ -203,7 +203,7 @@ struct SharedNote { run: str, text: str, failed: bool = false }
 /// Write the file and show it in its folder, ready to send.
 fn Game.share_replay(mut g: Game, runs: Runs, run: str) -> SharedNote needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
-        let folder = std.path.parent(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
+        let folder = folder_of(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
         // Without a file manager the note still says where it is.
         if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
         SharedNote { run: run.clone(), text: if folder.ends_with(SHARE_FOLDER) { "Saved in Downloads/$SHARE_FOLDER" } else { "Saved in $folder" } }
