@@ -16,21 +16,31 @@ const REPLAY_ACTIONS: [str; 14] = [
 ]
 
 fn replay_keys(home: str) -> [u32; 14] needs { std.sys.Fs } {
+    let .Some(keys) = saved_replay_keys(home) else { return REPLAY_KEYS }
+    let out = REPLAY_KEYS
+    for i in 0..keys.len() { out[i] = keys[i] }
+    out
+}
+
+/// The player's own shortcuts in today's order. `None` if they never changed any, or the file is damaged.
+fn saved_replay_keys(home: str) -> Option<Vec<u32>> needs { std.sys.Fs } {
     let current = "$home/replay-bindings.json"
     let keys: Vec<u32> = []
     if std.sys.Fs.exists(current) ?? false {
-        let bytes = std.sys.Fs.read(current) ?? { return REPLAY_KEYS }
-        keys = std.json.decode_bytes<Vec<u32>>(bytes) ?? { return REPLAY_KEYS }
+        let bytes = std.sys.Fs.read(current) ?? { return .None }
+        keys = std.json.decode_bytes<Vec<u32>>(bytes) ?? { return .None }
     } else { keys = older_replay_keys(home) }
-    if keys.len() != REPLAY_KEYS.len() { return REPLAY_KEYS }
-    let out = REPLAY_KEYS
+    if sound_replay_keys(keys) { .Some(keys) } else { .None }
+}
+
+fn sound_replay_keys(keys: Vec<u32>) -> bool {
+    if keys.len() != REPLAY_KEYS.len() { return false }
     for i in 0..keys.len() {
         let sym = keys[i] & 0x1fffffff
-        if sym == 0 || sym == ESCAPE || keys[i] >= MOUSE || (sym >= 0xffe1 && sym <= 0xffec) { return REPLAY_KEYS }
-        for j in 0..i { if keys[i] == keys[j] { return REPLAY_KEYS } }
-        out[i] = keys[i]
+        if sym == 0 || sym == ESCAPE || keys[i] >= MOUSE || (sym >= 0xffe1 && sym <= 0xffec) { return false }
+        for j in 0..i { if keys[i] == keys[j] { return false } }
     }
-    out
+    true
 }
 
 priv fn free_key(keys: Vec<u32>, wanted: u32) -> u32 {
@@ -95,21 +105,32 @@ fn save_presets(home: str, p: ReplayPresets) needs { std.sys.Fs } fails { std.sy
 
 /// Keep the usual presets if the file is missing or damaged.
 fn Viewer.load_presets(mut v: Viewer, home: str) needs { std.sys.Fs } {
-    let path = "$home/replay-presets.json"
-    if !(std.sys.Fs.exists(path) ?? false) {
-        v.slow_rate = older_rate("$home/replay-slow.json", SLOW_PRESETS, 1, 1)
-        v.zoom_rate = older_rate("$home/replay-zoom.json", ZOOM_PRESETS, 100, 0)
-        return
-    }
-    let bytes = std.sys.Fs.read(path) ?? { return }
-    let p = std.json.decode_bytes<ReplayPresets>(bytes) ?? { return }
-    if p.slow.len() != SLOW_PRESETS.len() || p.zoom.len() != ZOOM_PRESETS.len() { return }
-    if p.slow_rate >= p.slow.len() || p.zoom_rate >= p.zoom.len() { return }
-    for x in p.slow { if x < SLOW_RANGE.0 || x > SLOW_RANGE.1 { return } }
-    for x in p.zoom { if x < ZOOM_RANGE.0 || x > ZOOM_RANGE.1 { return } }
+    let .Some(p) = saved_presets(home) else { return }
     for i in 0..p.slow.len() { v.slow_presets[i] = p.slow[i]; v.zoom_presets[i] = p.zoom[i] }
     v.slow_rate = p.slow_rate
     v.zoom_rate = p.zoom_rate
+}
+
+/// `None` if the player never changed any, or the file is damaged.
+fn saved_presets(home: str) -> Option<ReplayPresets> needs { std.sys.Fs } {
+    let path = "$home/replay-presets.json"
+    if std.sys.Fs.exists(path) ?? false {
+        let p = std.json.decode_bytes<ReplayPresets>(std.sys.Fs.read(path) ?? { return .None }) ?? { return .None }
+        return if p.sound() { .Some(p) } else { .None }
+    }
+    if !(std.sys.Fs.exists("$home/replay-slow.json") ?? false) && !(std.sys.Fs.exists("$home/replay-zoom.json") ?? false) { return .None }
+    let p = ReplayPresets { slow: [], zoom: [], slow_rate: older_rate("$home/replay-slow.json", SLOW_PRESETS, 1, 1), zoom_rate: older_rate("$home/replay-zoom.json", ZOOM_PRESETS, 100, 0) }
+    for x in SLOW_PRESETS { p.slow.push(x) }
+    for x in ZOOM_PRESETS { p.zoom.push(x) }
+    .Some(p)
+}
+
+fn ReplayPresets.sound(p: ReplayPresets) -> bool {
+    if p.slow.len() != SLOW_PRESETS.len() || p.zoom.len() != ZOOM_PRESETS.len() { return false }
+    if p.slow_rate >= p.slow.len() || p.zoom_rate >= p.zoom.len() { return false }
+    for x in p.slow { if x < SLOW_RANGE.0 || x > SLOW_RANGE.1 { return false } }
+    for x in p.zoom { if x < ZOOM_RANGE.0 || x > ZOOM_RANGE.1 { return false } }
+    true
 }
 
 /// The choice saved before presets could be changed, which was one of the usual values in units of `scale` hundredths.

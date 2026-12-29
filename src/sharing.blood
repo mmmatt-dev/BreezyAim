@@ -82,22 +82,22 @@ fn Head.check(h: Head, s: Scene) fails { Problem } {
 fn sane(events: [Input]) -> bool {
     let last: u64 = 0
     for e in events {
-        if e.apply < last || e.timestamp > e.apply { return false }
+        if e.apply < last || e.timestamp > e.apply || !e.sane() { return false }
         last = e.apply
-        let range: (f64, f64) = match e.button {
-            257 => (0.00001, 10.0)
-            258 => (45.0, 150.0)
-            259 => (NUMBERS[DPI].1.to_f64(), NUMBERS[DPI].2.to_f64())
-            260 => (0.0, CHOICES[UNIT].1.split(" ").len().to_f64() - 1.0)
-            _ => {
-                if !(std.f32.abs(e.dx) <= 1000000.0) || !(std.f32.abs(e.dy) <= 1000000.0) { return false }
-                continue
-            }
-        }
-        let x = e.setting()
-        if !(x >= range.0 && x <= range.1) { return false }
     }
     true
+}
+
+fn Input.sane(e: Input) -> bool {
+    let range: (f64, f64) = match e.button {
+        257 => (0.00001, 10.0)
+        258 => (45.0, 150.0)
+        259 => (NUMBERS[DPI].1.to_f64(), NUMBERS[DPI].2.to_f64())
+        260 => (0.0, CHOICES[UNIT].1.split(" ").len().to_f64() - 1.0)
+        _ => { return std.f32.abs(e.dx) <= 1000000.0 && std.f32.abs(e.dy) <= 1000000.0 }
+    }
+    let x = e.setting()
+    x >= range.0 && x <= range.1
 }
 
 /// It goes in the window's title and in answers to agents.
@@ -203,7 +203,7 @@ struct SharedNote { run: str, text: str, failed: bool = false }
 /// Write the file and show it in its folder, ready to send.
 fn Game.share_replay(mut g: Game, runs: Runs, run: str) -> SharedNote needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
-        let folder = std.path.parent(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
+        let folder = folder_of(share_run(g.shelf.home, runs.load(run)?, .None)?) ?? ""
         // Without a file manager the note still says where it is.
         if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
         SharedNote { run: run.clone(), text: if folder.ends_with(SHARE_FOLDER) { "Saved in Downloads/$SHARE_FOLDER" } else { "Saved in $folder" } }

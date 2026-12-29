@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
-const TOOLS: [Tool; 55] = [
+const TOOLS: [Tool; 58] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
@@ -62,6 +62,9 @@ const TOOLS: [Tool; 55] = [
         args: "suite:string run:string start:number seconds:number repeat:integer save:boolean" },
     Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
     Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page.", args: "" },
+    Tool { cli: "backup", mcp: "back_up", about: "Save the player's runs, scenarios, groups, tuning and settings to one new .breezybackup file. Logins are never in it.", args: "path:string include:string" },
+    Tool { cli: "restore", mcp: "restore_backup", about: "Add what is in a .breezybackup file. The player's own version stays where the two differ, unless replace is on. Runs are never replaced. Use check first and tell the player what it would do. Ask them before using replace.", args: "path:string! include:string check:boolean replace:boolean" },
+    Tool { cli: "data-folder", mcp: "data_folder", about: "Show where the player's data is, or keep it in another folder. A folder without a library gets a copy, and the old one stays. An open game or MCP server uses the new folder once it is started again. Ask the player before changing it.", args: "folder:string usual:boolean" },
     Tool { cli: "update", mcp: "update_game", about: "Bring the game to the newest version, or only check for one. Ask the player first.", args: "check:boolean" },
     Tool { cli: "login", mcp: "login", about: "Log in to an account. Opens the browser and waits for the player. Makes nothing public: joining the leaderboards is a separate choice. Ask the player first.", args: "with:string" },
     Tool { cli: "link", mcp: "link_login", about: "Add a Discord or Steam login to the player's account, so that either gets into it. Opens the browser and waits for the player. If that login already has an account, nothing changes unless merge is given, which moves its scores over and removes it for good. Ask the player first.", args: "with:string! merge:boolean" },
@@ -84,7 +87,7 @@ const TOOLS: [Tool; 55] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 72] = [
+const DETAILS: [(str, str); 76] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -116,7 +119,7 @@ const DETAILS: [(str, str); 72] = [
     ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
     ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
     ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),
-    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
+    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder. For a backup, a .breezybackup file, or a folder to put one in"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
     ("limit", "How many to return"), ("reset", "Restore the defaults first"),
     ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
@@ -124,6 +127,9 @@ const DETAILS: [(str, str); 72] = [
     ("saved", "Also upload the personal bests already saved on this computer"), ("all", "Every leaderboard"),
     ("with", "Which login"), ("merge", "Take in the account that the login already has"), ("name_from", "Which login the shown name comes from"),
     ("confirm", "The account's name, exactly as `account` shows it"),
+    ("include", "What to take, separated by commas: runs, scenarios, tuning, groups, settings, computer (display settings), benchmarks, or all. A backup has all by default, and a restore leaves out computer and benchmarks"),
+    ("replace", "Use the backup's version where it differs from the player's. Theirs is backed up first"),
+    ("folder", "Folder to keep the player's data in, or that has a library already"), ("usual", "Go back to the usual folder. Nothing is copied or removed"),
     ("raw", "Include original mouse events (100 ms window maximum)")
 ]
 
@@ -338,6 +344,9 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
             all.truncate(limit)
             std.json.encode(all)
         }
+        "backup" => std.json.encode(back_up(home, read_parts(text_arg(args, "include"), Chosen.all())?, text_arg(args, "path"))?),
+        "restore" => restore_command(home, args)?,
+        "data-folder" => folder_command(home, args)?,
         "compact" => std.json.encode(Runs.open(home)?.compact()?),
         "summary" => {
             let s = load_any(home, need_arg(args, "run")?)?

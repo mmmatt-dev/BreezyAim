@@ -1,0 +1,163 @@
+/// Reading and writing ZIP files of any size, for backups. One file inside is in memory at a time, so a backup can be larger than the
+/// computer's memory. `docs/backups.md` has what is in one.
+///
+/// Only what a backup needs: whole files in one archive, stored or deflated, and ZIP64 for more than 65,535 of them or 4 GB. An archive
+/// can come from a stranger, so every size and place in it is checked before it is used. Whether the contents are right is up to
+/// the hashes in the backup's list.
+namespace aim
+
+const ZIP_TAIL: u64 = 22
+const ZIP_FULL: u64 = 0xffffffff
+/// Room for a million files with long names.
+const MOST_ZIP_LIST: u64 = 268435456
+
+priv fn number(mut out: Vec<u8>, v: u64, size: u64) { for i in 0..size { out.push(((v >> (8 * i)) & 255).to_u8()) } }
+
+/// What has been written to an archive so far. The list goes at its end.
+struct ZipOut { at: u64 = 0, list: Vec<u8> = [], count: u64 = 0 }
+
+/// What a file's two headers share.
+priv fn zip_sizes(mut out: Vec<u8>, name: u64, method: u64, crc: u32, packed: u64, size: u64) {
+    // UTF-8 names, and the first day there is in place of a date, so that the same files always make the same archive.
+    number(mut out, 0x800, 2); number(mut out, method, 2); number(mut out, 0, 2); number(mut out, 0x21, 2)
+    number(mut out, crc.to_u64(), 4); number(mut out, packed, 4); number(mut out, size, 4); number(mut out, name, 2)
+}
+
+/// Add a file of less than 4 GB.
+fn ZipOut.put(mut z: ZipOut, file: std.sys.AtomicFile, name: str, bytes: [u8], squeeze: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let small: Vec<u8> = if squeeze { std.compress.deflate.deflate(bytes) } else { [] }
+    let deflated = squeeze && small.len() < bytes.len()
+    let method: u64 = if deflated { 8 } else { 0 }
+    let size = if deflated { small.len() } else { bytes.len() }
+    let crc = std.hash.crc32(bytes)
+    let far = z.at >= ZIP_FULL
+    let head: Vec<u8> = []
+    number(mut head, 0x04034b50, 4); number(mut head, 20, 2)
+    zip_sizes(mut head, name.len(), method, crc, size, bytes.len())
+    number(mut head, 0, 2)
+    head.push_bytes(std.bytes.of_str(name))
+    std.sys.AtomicFile.write_all(file, head)?
+    std.sys.AtomicFile.write_all(file, if deflated { small.view_of() } else { bytes })?
+    number(mut z.list, 0x02014b50, 4); number(mut z.list, 45, 2); number(mut z.list, if far { 45 } else { 20 }, 2)
+    zip_sizes(mut z.list, name.len(), method, crc, size, bytes.len())
+    number(mut z.list, if far { 12 } else { 0 }, 2); number(mut z.list, 0, 8); number(mut z.list, 0, 2); number(mut z.list, if far { ZIP_FULL } else { z.at }, 4)
+    z.list.push_bytes(std.bytes.of_str(name))
+    if far { number(mut z.list, 1, 2); number(mut z.list, 8, 2); number(mut z.list, z.at, 8) }
+    z.at += head.len() + size
+    z.count += 1
+}
+
+fn ZipOut.finish(mut z: ZipOut, file: std.sys.AtomicFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.AtomicFile.write_all(file, z.list)?
+    let end: Vec<u8> = []
+    let many = z.count >= 0xffff
+    let far = z.at >= ZIP_FULL || z.list.len() >= ZIP_FULL
+    if many || far {
+        number(mut end, 0x06064b50, 4); number(mut end, 44, 8); number(mut end, 45, 2); number(mut end, 45, 2); number(mut end, 0, 8)
+        number(mut end, z.count, 8); number(mut end, z.count, 8); number(mut end, z.list.len(), 8); number(mut end, z.at, 8)
+        number(mut end, 0x07064b50, 4); number(mut end, 0, 4); number(mut end, z.at + z.list.len(), 8); number(mut end, 1, 4)
+    }
+    let count = if many { 0xffff } else { z.count }
+    number(mut end, 0x06054b50, 4); number(mut end, 0, 4); number(mut end, count, 2); number(mut end, count, 2)
+    number(mut end, if far { ZIP_FULL } else { z.list.len() }, 4); number(mut end, if far { ZIP_FULL } else { z.at }, 4); number(mut end, 0, 2)
+    std.sys.AtomicFile.write_all(file, end)?
+}
+
+/// Where a file is in an archive. Nothing here has been checked against the file itself.
+@derive(Copy) struct ZipItem { at: u64, packed: u64, size: u64, method: u32 }
+
+struct ZipIn { path: str, len: u64, items: Map<str, ZipItem> = Map.new() }
+
+priv fn broken_zip() -> Problem { Problem { message: "This backup is damaged or incomplete" } }
+
+/// Exactly `len` bytes from `at`.
+priv fn part_of_file(path: str, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    while out.len() < len { if std.sys.Fs.read_at(fd, at + out.len(), len - out.len(), mut out)? == 0 { fail broken_zip() } }
+    out
+}
+
+fn u16_at(b: [u8], at: u64) -> u64 { std.bytes.load_u16_le(b, at).to_u64() }
+fn u32_at(b: [u8], at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+
+/// Read an archive's list.
+fn open_zip(path: str, most: u64) -> ZipIn needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    if !(s.kind is .File) { refuse("This backup is not a file")? }
+    let z = ZipIn { path: path.clone(), len: s.len }
+    if z.len < ZIP_TAIL { fail broken_zip() }
+    // The end can have a comment of up to 64 KB after it, and the place of the larger list 20 bytes before it.
+    let from = z.len.saturating_sub(ZIP_TAIL + 65535 + 20)
+    let tail = part_of_file(path, from, z.len - from)?
+    let end = tail.len() - ZIP_TAIL
+    while u32_at(tail, end) != 0x06054b50 || end + ZIP_TAIL + u16_at(tail, end + 20) != tail.len() { if end == 0 { fail broken_zip() }; end -= 1 }
+    let count = u16_at(tail, end + 10)
+    let size = u32_at(tail, end + 12)
+    let start = u32_at(tail, end + 16)
+    let after = from + end
+    if count == 0xffff || size == ZIP_FULL || start == ZIP_FULL {
+        if end < 20 || u32_at(tail, end - 20) != 0x07064b50 { fail broken_zip() }
+        let at = std.bytes.load_u64_le(tail, end - 12)
+        if z.len < 56 || at > z.len - 56 { fail broken_zip() }
+        let more = part_of_file(path, at, 56)?
+        if u32_at(more, 0) != 0x06064b50 { fail broken_zip() }
+        count = std.bytes.load_u64_le(more, 32)
+        size = std.bytes.load_u64_le(more, 40)
+        start = std.bytes.load_u64_le(more, 48)
+        after = at
+    }
+    if start > after || size > after - start { fail broken_zip() }
+    if count > most || size > MOST_ZIP_LIST { refuse("There are too many files in this backup")? }
+    let list = part_of_file(path, start, size)?
+    let at: u64 = 0
+    for _ in 0..count {
+        if list.len() - at < 46 || u32_at(list, at) != 0x02014b50 { fail broken_zip() }
+        let name = at + 46
+        let extra = name + u16_at(list, at + 28)
+        let note = extra + u16_at(list, at + 30)
+        let next = note + u16_at(list, at + 32)
+        if next > list.len() { fail broken_zip() }
+        let item = ZipItem { method: u16_at(list, at + 10).to_u32(), packed: u32_at(list, at + 20), size: u32_at(list, at + 24), at: u32_at(list, at + 42) }
+        // Numbers that don't fit are in a field of their own, in this order.
+        let e = extra
+        while e + 4 <= note {
+            let stop = e + 4 + u16_at(list, e + 2)
+            if stop > note { fail broken_zip() }
+            if u16_at(list, e) == 1 {
+                let v = e + 4
+                if item.size == ZIP_FULL && v + 8 <= stop { item.size = std.bytes.load_u64_le(list, v); v += 8 }
+                if item.packed == ZIP_FULL && v + 8 <= stop { item.packed = std.bytes.load_u64_le(list, v); v += 8 }
+                if item.at == ZIP_FULL && v + 8 <= stop { item.at = std.bytes.load_u64_le(list, v) }
+            }
+            e = stop
+        }
+        // Two with one name could show one to whoever checks and the other to whoever reads.
+        let named = std.text.from_utf8_lossy(list.view_of()[name..extra])
+        if z.items.lookup(named).is_some() { fail broken_zip() }
+        z.items.insert(named, item)
+        at = next
+    }
+    z
+}
+
+/// The bytes of a file in it, or a `Problem` if it is larger than `most` or damaged. Reading fails with an `IoError`, as when a drive is gone.
+fn ZipIn.read(z: ZipIn, name: str, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let item = z.items.lookup(name) ?? { fail Problem { message: "Missing from the backup" } }
+    let broken = Problem { message: "Damaged in the backup" }
+    // Deflate makes what can't be made smaller a little larger.
+    if item.size > most || item.packed > item.size + item.size / 100 + 1024 || z.len < 30 || item.at > z.len - 30 { fail broken }
+    let head = part_of_file(z.path, item.at, 30)?
+    if u32_at(head, 0) != 0x04034b50 { fail broken }
+    let from = item.at + 30 + u16_at(head, 26) + u16_at(head, 28)
+    if from > z.len || item.packed > z.len - from { fail broken }
+    let raw = part_of_file(z.path, from, item.packed)?
+    let out: Vec<u8> = match item.method {
+        0 => raw.view_of().to_vec()
+        8 => std.compress.deflate.inflate(raw, std.compress.deflate.Options { max_out: item.size, ..std.compress.deflate.Options.default() }) catch { _ => { fail broken } }
+        _ => { fail broken }
+    }
+    if out.len() != item.size { fail broken }
+    out
+}

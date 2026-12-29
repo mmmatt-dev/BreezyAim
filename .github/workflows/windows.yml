@@ -62,7 +62,7 @@ jobs:
         run: python tests/windows.py --built
       - name: Test
         # Only what differs on Windows. The rest of the tests run on our own computers.
-        run: blood test src/update_tests.blood src/screen/windows/window_tests.blood 'aim.video presets and benchmark measurements'
+        run: blood test src/update_tests.blood src/backup_tests.blood src/screen/windows/window_tests.blood 'aim.video presets and benchmark measurements'
       - name: Pack for players
         env:
           PYTHONUTF8: 1

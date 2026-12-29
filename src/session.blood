@@ -251,6 +251,8 @@ struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .No
     scenarios: Vec<SharedScenario> = []
     /// Links to a group, a scenario, or to play what a run was played on, to fetch once the window is open.
     links: Vec<str> = []
+    /// A backup to look at first.
+    backup: Option<str> = .None
     challenges: Vec<Challenge> = []
 }
 
@@ -279,6 +281,7 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
         let looker = fork { q.look_for_update(updates, can) }
         defer { q.requests.close(); q.jobs.close(); std.tasks.Task.join_ok(move reader); std.tasks.Task.join_ok(move sender); std.tasks.Task.join_ok(move looker) }
         let last = session_loop(mut g, home, launch, q)?
+        if !g.moved.is_empty() { return last }
         // The last run may still be on its way, so don't leave a dead window up while it gets there.
         g.close_window()?
         last
@@ -317,6 +320,8 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let paused: Option<PausedRun> = .None
     let incoming = launch.groups.clone()
     let links = launch.links.clone()
+    let backup = launch.backup.clone()
+    let data = backup.is_some()
     let challenges = launch.challenges.clone()
     let offers = launch.scenarios.clone()
     // Another scenario from a link takes the place of what the game was started with.
@@ -393,6 +398,28 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 continue
             }
+            if std.mem.replace(mut data, false) {
+                try {
+                    if g.data_page(home, std.mem.replace(mut backup, .None))? {
+                        // The settings, runs, scenarios and groups may all be others now.
+                        g.look = read_settings(home)?
+                        look = g.look.clone()
+                        g.load_images()?
+                        g.arrange()
+                        runs = Runs.open(home)?
+                        let at = if list.entries.is_empty() { "" } else { list.entries[selected].key.clone() }
+                        list = catalogue(home, start)?
+                        selected = list.entries.find_index({ b => b.key == at }) ?? 0
+                        if start is .Some(kept) { fixed = list.entries.find_index({ b => b.key == kept.0 }) ?? 0 }
+                        g.shelf.groups = collections(home)?
+                        g.shelf.select(0)
+                        g.shelf.scores(runs)
+                        g.shelf.board.look(Online.open(home)?.choice())
+                    }
+                } catch { Problem { message } => { error = message.clone() }, _ => ? }
+                if !g.moved.is_empty() { break }
+                continue
+            }
             let pick = g.browse_with(mut list.entries, selected, error, q)?
             error = ""
             // Someone has seen the window and used it, so this version works.
@@ -445,11 +472,13 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     if trial.is_none() { continue }
                     if list.entries.is_empty() { error = "Import a scenario to try a run"; continue }
                 }
+                .Data { at } => { selected = at; data = true; continue }
                 .Leave => { break }
                 // A scenario, a group or a shared replay dropped on the list.
                 .Import { at } => {
                     selected = at
-                    let path = if g.desk.is_empty() { g.clip.clone() } else { g.desk[0].window.dropped() }
+                    let path = g.dropped()
+                    if is_backup(path) { backup = .Some(path); data = true; continue }
                     try {
                         if linked_group(path)? is .Some(file) { incoming.push(file); continue }
                         if is_shared(path) { g.watch_online(read_shared(path)?, 0)?; continue }

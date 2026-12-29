@@ -1,0 +1,578 @@
+/// Backups, restoring them and choosing the data folder. Every library here is a temporary one, and the environment is a fixed one, so that
+/// none of this can reach the library of whoever runs it.
+namespace aim
+
+fn alone(home: str) -> std.sys.EnvMap { std.sys.EnvMap.from([("AIM_HOME", home.clone()), ("AIM_HEADLESS", "1"), ("AIM_SOUND", "null")]) ?? std.sys.EnvMap.empty() }
+
+/// A person with a computer of their own, whose usual folder is in `person`.
+fn lives_in(person: str) -> std.sys.EnvMap {
+    std.sys.EnvMap.from([("HOME", person.clone()), ("USERPROFILE", person.clone()), ("XDG_DATA_HOME", "$person/data"), ("LOCALAPPDATA", "$person/data"), ("XDG_CONFIG_HOME", "$person/config"), ("AIM_HEADLESS", "1"), ("AIM_SOUND", "null")]) ?? std.sys.EnvMap.empty()
+}
+
+const OLD_RUNS: [str; 3] = ["20261227T170028146720Z-8596c2", "20261227T170157814254Z-d446aa", "20261227T173837594795Z-e1b4cd"]
+
+fn copy_in(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?; std.sys.Fs.write_atomic(to, std.sys.Fs.read(from)?)? }
+
+/// Whether two paths lead to the same folder. Windows can write one in several ways.
+fn same_place(a: str, b: str) -> bool needs { std.sys.Fs } { (std.path.resolve(a) ?? "a") == (std.path.resolve(b) ?? "b") }
+
+/// A library with something of every kind, and things that must never leave it.
+fn lived_in(home: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    for run in OLD_RUNS { copy_in("tests/runs/$run.aat", "$home/runs/$run.aat")? }
+    for file in std.sys.Fs.list("tests/runs/scenarios")? { copy_in("tests/runs/scenarios/${file.name}", "$home/runs/scenarios/${file.name}")? }
+    let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+    write_tuning(home, own, Setup { speed: 80.0 })?
+    let groups = collections(home)?
+    add_group(mut groups, "Warm up", own.member_key())?
+    store_groups(home, groups)?
+    let look = Look.defaults()
+    look.sensitivity = 0.031
+    look.choices[THEME] = 2
+    look.numbers[FPS_LIMIT] = 240
+    look.numbers[DPI] = 1600
+    write_settings(home, look)?
+    let keys = REPLAY_KEYS
+    keys[0] = 'k'
+    save_replay_keys(home, keys)?
+    // From before presets could be changed.
+    std.sys.Fs.write_atomic("$home/replay-slow.json", "2")?
+    std.sys.Fs.make_dir_all("$home/bench")?
+    std.sys.Fs.write_atomic("$home/bench/latest.json", "{\"when\":\"now\"}")?
+    std.sys.Fs.write_atomic("$home/bench/report.html", "<p>")?
+    write_private("$home/online/4b38e1ccbddacfde.header", std.bytes.of_str("Authorization: Bearer SECRET-TOKEN\n"))?
+    write_private("$home/online/4b38e1ccbddacfde.account", std.bytes.of_str("{\"login\":\"SECRET-LOGIN\",\"on\":true}"))?
+    for junk in ["update/BreezyAim", "shared/a.breezy", "account/x/account.json", "inbox/a.json", "runs/.tmp-1", "runs/${OLD_RUNS[0]}.sync-conflict.aat", "runs/${OLD_RUNS[0]}.aat.damaged", "notes.txt", "sources/map.json"] {
+        std.sys.Fs.make_dir_all(std.path.parent("$home/$junk") ?? "")?
+        std.sys.Fs.write_atomic("$home/$junk", "SECRET-OTHER")?
+    }
+    let _ = Runs.open(home)?
+}
+
+/// Every file with its bytes, to see whether anything changed.
+fn snapshot(folder: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(str, str)> = []
+    if !std.sys.Fs.exists(folder)? { return out }
+    for file in std.sys.Fs.list(folder)? {
+        let path = "$folder/${file.name}"
+        if std.sys.Fs.stat(path)?.kind is .Dir { for inner in snapshot(path)? { out.push((inner.0.clone(), inner.1.clone())) } }
+        else { out.push((path.clone(), hex(std.crypto.sha256(std.sys.Fs.read(path)?)))) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.0, b.0) }
+    out
+}
+
+fn RestoreReport.part(r: RestoreReport, id: str) -> PartReport { let i = r.parts.find_index({ t => t.part == id }) ?? { return PartReport { part: "none" } }; r.parts[i].clone() }
+
+/// An archive with a list that matches it, whatever is in it.
+fn forged(files: Vec<(str, Vec<u8>)>, version: u64) -> Vec<u8> {
+    let a = zip.Archive.new()
+    let note = BackupNote { breezyaim: "backup", version: version, game: "1", system: "linux", made: "2026-12-29T00:00:00Z", parts: [], files: [] }
+    for f in files {
+        let _ = (try a.put(f.0, f.1, .Deflated)).ok()
+        note.files.push(BackupFile { path: f.0.clone(), size: f.1.len(), sha256: hex(std.crypto.sha256(f.1)) })
+    }
+    let _ = (try a.put(BACKUP_NOTE, std.bytes.of_str(std.json.encode(note)), .Deflated)).ok()
+    a.to_bytes()
+}
+
+fn own_path(id: str) -> str { scenario_path(Scenario { name: "", id: .Some(id.clone()) }) }
+
+/// Open an archive from a file beside `home`, where it stays until the test removes it.
+fn backup_from(home: str, raw: [u8]) -> Opened needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.write_atomic("$home$BACKUP", raw)?
+    read_backup("$home$BACKUP")?
+}
+
+fn refused_by(home: str, raw: [u8]) -> str needs { std.sys.Fs } { try { backup_from(home, raw)?; "" } catch { Problem { message } => message.clone(), std.sys.IoError { kind, .. } => kind.message() } }
+
+test "a backup has everything of the player's, exactly, and nothing private" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("backup")?
+        let other = fresh("backup other")?
+        defer { for f in [home, other] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            lived_in(home)?
+            let before = snapshot(home)?
+            let done = back_up(home, Chosen.all(), .Some("$other/all$BACKUP"))?
+            // Looking doesn't touch.
+            assert snapshot(home)? == before
+            assert done.runs == 3 && done.left_out.is_empty() && done.parts == Chosen.all().names()
+            let raw = std.sys.Fs.read(done.path)?
+            let archive = zip.Archive.from_bytes_with(raw, zip.Options.default())?
+            let names: Vec<str> = []
+            for e in archive.entries() {
+                names.push(e.path.clone())
+                let text = std.text.from_utf8_lossy(archive.bytes(e.path, zip.Options.default())?)
+                assert !text.contains("SECRET") && !text.contains(home)
+            }
+            for run in OLD_RUNS { assert archive.bytes("runs/$run.aat", zip.Options.default())? == std.sys.Fs.read("tests/runs/$run.aat")?.view_of() }
+            assert names.contains("replay-presets.json") && names.contains("bench/latest.json") && names.contains(COMPUTER_SETTINGS)
+            for name in names { assert name == BACKUP_NOTE || part_of(name).is_some() }
+            // What only fits this computer is apart from the rest.
+            let look = std.text.from_utf8_lossy(archive.bytes("settings.json", zip.Options.default())?)
+            let machine = std.text.from_utf8_lossy(archive.bytes(COMPUTER_SETTINGS, zip.Options.default())?)
+            assert look.contains("sensitivity") && look.contains("dpi") && !look.contains("fps_limit") && !look.contains("display_mode") && !look.contains("_image")
+            assert machine.contains("fps_limit") && !machine.contains("sensitivity")
+            // Never on top of another one.
+            let twice: Option<BackedUp> = try back_up(home, Chosen.all(), .Some(done.path))
+            assert twice.is_none()
+        }
+    }
+}
+
+test "restoring on a new computer brings it all, and doing it again changes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("restore from")?
+        let new = fresh("restore to")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            lived_in(home)?
+            let path = back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path
+            let o = read_backup(path)?
+            let before = snapshot(new)?
+            let seen = restore(new, o, Chosen.portable(), .Look)?
+            assert snapshot(new)? == before && !seen.saved && !seen.idle() && !seen.clashes()
+            let r = restore(new, o, Chosen.portable(), .Keep)?
+            assert r.part("runs").added == 3 && r.part("scenarios").added == 1 && r.part("tuning").added == 1 && r.part("settings").added == 3 && r.skipped_count == 0
+            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.aat")? == std.sys.Fs.read("tests/runs/$run.aat")?; Runs.open(new)?.load(run)?.replay(0, 0)? }
+            assert Runs.open(new)?.rows.len() == 3
+            let look = read_settings(new)?
+            assert look.sensitivity == 0.031 && look.choices[THEME] == 2 && look.numbers[DPI] == 1600 && look.numbers[FPS_LIMIT] == 0
+            assert std.json.encode(collections(new)?) == std.json.encode(collections(home)?)
+            assert read_tuning(new, lookup(new, "Mine")?)?.speed == 80.0 && replay_keys(new)[0] == 'k' && saved_presets(new) == saved_presets(home)
+            for never in ["online", "update", "shared", "bench", "computer", "backups", "restore-unfinished.json"] { assert !std.sys.Fs.exists("$new/$never")? }
+            let after = snapshot(new)?
+            let again = restore(new, o, Chosen.portable(), .Replace)?
+            assert again.idle() && again.part("runs").already_had == 3 && again.copy_of_yours.is_none() && snapshot(new)? == after
+            // The same computer can have the rest too.
+            assert restore(new, o, Chosen.all(), .Keep)?.part("computer").added == 1 && read_settings(new)?.numbers[FPS_LIMIT] == 240 && std.sys.Fs.exists("$new/bench/latest.json")?
+            // Only some of it.
+            let little = fresh("restore little")?
+            defer { let _ = (try std.sys.Fs.remove_tree(little)).ok() }
+            restore(little, o, read_parts(.Some("groups, tuning"), Chosen.all())?, .Keep)?
+            assert !std.sys.Fs.exists("$little/runs")? && !std.sys.Fs.exists("$little/settings.json")? && std.sys.Fs.exists("$little/groups.json")?
+        }
+    }
+}
+
+test "what the player has stays unless they ask, and a copy of it is kept then" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("conflict from")?
+        let mine = fresh("conflict to")?
+        defer { for f in [home, mine] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(mine)) } {
+            lived_in(home)?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            restore(mine, o, Chosen.portable(), .Keep)?
+            let look = read_settings(mine)?
+            look.sensitivity = 0.05
+            write_settings(mine, look)?
+            let own = lookup(mine, "Mine")?
+            write_tuning(mine, own, Setup { speed: 123.0 })?
+            keep_scenario(mine, Scenario { radius: whole(40), ..own.clone() })?
+            let groups = collections(mine)?
+            groups[groups.len() - 1].members.push("id snapglide")
+            add_group(mut groups, "Only here", "id snapglide")?
+            store_groups(mine, groups)?
+            let before = snapshot(mine)?
+            let kept = restore(mine, o, Chosen.portable(), .Keep)?
+            assert kept.clashes() && kept.part("scenarios").names == ["Mine"] && kept.part("groups").names == ["Warm up"] && kept.part("settings").names == ["settings"] && kept.part("tuning").different == 1
+            assert snapshot(mine)? == before
+            let r = restore(mine, o, Chosen.portable(), .Replace)?
+            assert read_settings(mine)?.sensitivity == 0.031 && lookup(mine, "Mine")?.radius.value == own.radius.value && read_tuning(mine, own)?.speed == 80.0
+            assert collections(mine)?.any({ g => g.name == "Only here" })
+            // And back again.
+            let copy = r.copy_of_yours ?? ""
+            assert copy.starts_with("$mine/backups/before-restore-")
+            restore(mine, read_backup(copy)?, Chosen.portable(), .Replace)?
+            assert read_settings(mine)?.sensitivity == 0.05 && lookup(mine, "Mine")?.radius.value == 40.0 && read_tuning(mine, own)?.speed == 123.0
+        }
+    }
+}
+
+test "a run is never replaced, and a damaged one is moved aside for a good one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("runs from")?
+        let mine = fresh("runs to")?
+        defer { for f in [home, mine] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(mine)) } {
+            lived_in(home)?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            let only = read_parts(.Some("runs"), Chosen.all())?
+            restore(mine, o, only, .Keep)?
+            // The same runs in today's format are still the same runs.
+            let packed = Runs.open(mine)?.compact()?.packed
+            assert packed > 0
+            let small = snapshot("$mine/runs")?
+            assert restore(mine, o, only, .Replace)?.part("runs").already_had == 3 && snapshot("$mine/runs")? == small
+            // Cut short, as by a full disk.
+            let bad = "$mine/runs/${OLD_RUNS[1]}.aat"
+            std.sys.Fs.write_atomic(bad, std.sys.Fs.read(bad)?.view_of()[..500])?
+            let r = restore(mine, o, only, .Keep)?
+            assert r.part("runs").repaired == .Some(1) && std.sys.Fs.read(bad)? == std.sys.Fs.read("tests/runs/${OLD_RUNS[1]}.aat")? && std.sys.Fs.read("$bad.damaged")?.len() == 500
+            assert Runs.open(mine)?.rows.len() == 3
+            // Another run under this ID, and one that only a newer game can read.
+            copy_in("$mine/runs/${OLD_RUNS[0]}.aat", bad)?
+            assert restore(mine, o, only, .Replace)?.part("runs").names == [OLD_RUNS[1].clone()] && std.sys.Fs.read(bad)? == std.sys.Fs.read("$mine/runs/${OLD_RUNS[0]}.aat")?
+            std.sys.Fs.write_atomic(bad, "AAT\u{9}and something new")?
+            assert restore(mine, o, only, .Replace)?.part("runs").different == 1 && std.sys.Fs.read_text(bad)?.ends_with("something new")
+        }
+    }
+}
+
+test "nothing in a stranger's archive gets out of its place or breaks the library" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("hostile")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok(); let _ = (try std.sys.Fs.remove("$home$BACKUP")).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            assert refused_by(home, std.bytes.of_str("hello")).contains("damaged") && refused_by(home, zip.Archive.new().to_bytes()).contains("not a BreezyAim backup")
+            assert refused_by(home, forged([], BACKUP_FORMAT + 1)).contains("newer version") && !refused_by(home, forged([], 0)).is_empty()
+            let text = std.bytes.of_str("{}")
+            for path in ["../evil.json", "/etc/evil", "runs/../../evil.aat", "runs/${OLD_RUNS[0]}.aat/x", "runs\\x.aat", "C:/x.aat", "online/4b38e1ccbddacfde.header", "online/4b38e1ccbddacfde.account", "update/BreezyAim", "data-folder.json", "breezyaim-data.json",
+                "RUNS/${OLD_RUNS[0]}.aat", "scenarios/${std.text.upper(sha("a"))}.json", "scenarios/con.json", "runs/scenarios/../x.json", "bench/baseline-x.json", "bench/report.html", "runs/index.jsonl", "restore-unfinished.json", "", "groups.json\0x"] {
+                assert part_of(path).is_none()
+            }
+            let good = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.aat")?.view_of().to_vec()
+            let odd = std.json.encode(Scenario { name: "Odd", id: .Some("odd-1"), source: "custom" })
+            let builtin = std.json.encode(Scenario { name: "Fake", id: .Some("snapglide"), source: "custom" })
+            let endless = std.json.encode(Scenario { name: "Endless", id: .Some("endless-1"), source: "custom", timescale: real(0.0), seconds: real(1e300) })
+            let files: Vec<(str, Vec<u8>)> = [("../evil.json", text.clone()), ("online/4b38e1ccbddacfde.header", text.clone()), ("runs/20260101T000000000000Z-aaaaaa.aat", text.clone())
+                ("runs/${OLD_RUNS[0]}.aat", good[..good.len() - 9].to_vec()), ("runs/scenarios/72f0a65b878bfc41d309.json", std.bytes.of_str("{\"version\":1}"))
+                (own_path("odd-2"), std.bytes.of_str(odd)), (own_path("snapglide"), std.bytes.of_str(builtin)), (own_path("endless-1"), std.bytes.of_str(endless)), ("scenarios/${sha("x")}.json", std.bytes.of_str("["))
+                ("tuning/${sha("x")}.json", std.bytes.of_str("{\"speed\":1e99}")), ("groups.json", std.bytes.of_str("[{\"name\":\"a\\u001b[2Jb\"}]"))
+                ("settings.json", std.bytes.of_str("{\"key_pause\":\"p\",\"key_restart\":\"p\"}")), ("replay-bindings.json", std.bytes.of_str("[1,1]")), ("replay-presets.json", text.clone())
+                ("bench/latest.json", std.bytes.of_str("<script>")), ("bench/replay.json", std.bytes.of_str("{\"run\":\"../../x\"}"))]
+            let r = restore(home, backup_from(home, forged(files, BACKUP_FORMAT))?, Chosen.all(), .Replace)?
+            assert r.skipped_count == 14
+            assert snapshot(home)?.is_empty() || snapshot(home)?.all({ f => f.0.contains("restore") })
+            assert !std.sys.Fs.exists("$home/../evil.json")? && library(home)?.len() == breezy_bench().len() && read_settings(home)?.json() == Look.defaults().json()
+            // Groups lead to addresses.
+            let link = "[{\"name\":\"A\",\"id\":\"../x\",\"link\":\"../../api/me\",\"members\":[\"id snapglide\"]}]"
+            restore(home, backup_from(home, forged([("groups.json", std.bytes.of_str(link))], BACKUP_FORMAT))?, Chosen.all(), .Keep)?
+            assert collections(home)?[0].link.is_none() && collections(home)?[0].id.is_none()
+        }
+    }
+}
+
+test "a damaged file is left out, and the rest is restored" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("half")?
+        let new = fresh("half to")?
+        defer { let _ = (try std.sys.Fs.remove("$home$BACKUP")).ok(); for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            lived_in(home)?
+            let raw = std.sys.Fs.read(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?.view_of().to_vec()
+            let good = read_backup("$home/all$BACKUP")?
+            // Flip a bit in the middle of one run. It is stored as it is, so its bytes are in there.
+            let run = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.aat")?
+            let at = std.bytes.find(raw, 0, raw.len(), run.view_of()[..200])
+            assert at > 0 && at < raw.len()
+            raw[at + 300] ^= 1
+            let r = restore(new, backup_from(home, raw)?, Chosen.portable(), .Keep)?
+            assert r.skipped_count == 1 && r.skipped[0].contains(OLD_RUNS[0]) && r.part("runs").added == 2 && !std.sys.Fs.exists("$new/runs/${OLD_RUNS[0]}.aat")?
+            // Cut short in a download.
+            for end in [raw.len() / 2, raw.len() - 1, 10] { assert !refused_by(home, raw.view_of()[..end]).is_empty() }
+            restore(new, good, Chosen.portable(), .Keep)?
+            assert Runs.open(new)?.rows.len() == 3
+        }
+    }
+}
+
+test "an interrupted restore says so, and the same backup finishes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("cut")?
+        let new = fresh("cut to")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            lived_in(home)?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            // A file is in the way of the folder for tuning, which comes after the runs.
+            std.sys.Fs.write_atomic("$new/tuning", "")?
+            let first: Option<RestoreReport> = try restore(new, o, Chosen.portable(), .Keep)
+            assert first.is_none() && unfinished_restore(new) is .Some && Runs.open(new)?.rows.len() == 3 && !std.sys.Fs.exists("$new/settings.json")?
+            assert (call(new, "data-folder", json("{}"))? ?? "").contains("unfinished_restore")
+            std.sys.Fs.remove("$new/tuning")?
+            // What it was writing goes too, but not what anything else is.
+            let halves = ["$new/runs/.${OLD_RUNS[0]}.aat.blood-tmp-1-2", "$new/runs/.20260101T000000000000Z-aaaaaa.aat.blood-tmp-1-2"]
+            for half in halves { std.sys.Fs.write_atomic(half, "half")? }
+            restore(new, o, Chosen.portable(), .Keep)?
+            assert !std.sys.Fs.exists(halves[0])? && std.sys.Fs.exists(halves[1])?
+            assert unfinished_restore(new).is_none() && read_settings(new)?.sensitivity == 0.031 && read_tuning(new, lookup(new, "Mine")?)?.speed == 80.0
+            // Two at once would trip over each other.
+            let held = std.sys.Fs.try_lock_path("$new/restore")? ?? { assert false; return }
+            let second: Option<RestoreReport> = try restore(new, o, Chosen.portable(), .Keep)
+            std.sys.Fs.Lock.release(move held)
+            assert second.is_none()
+        }
+    }
+}
+
+test "restored runs are never uploaded by themselves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("uploads from")?
+        let new = fresh("uploads to")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            lived_in(home)?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            let server = Online { home: new.clone(), server: SERVER.clone() }
+            write_private(server.token_path(), std.bytes.of_str("Authorization: Bearer x\n"))?
+            server.keep_choice(Choice { login: server.login_id()?, on: .Some(true), chosen: 5 })?
+            assert server.choice().covers(OLD_RUNS[2])
+            assert restore(new, o, Chosen.portable(), .Look)?.notes.any({ n => n.contains("aren't uploaded") }) && server.choice().since.is_empty()
+            restore(new, o, Chosen.portable(), .Keep)?
+            let c = server.choice()
+            assert c.takes_part() && c.chosen == 5 && !OLD_RUNS.any({ run => c.covers(run) }) && c.covers("${run_stamp()}-000000")
+            // Even one from a clock that was ahead.
+            hold_uploads(new, "29991231T235959999999Z-ffffff", true)?
+            assert !server.choice().covers("29991231T235959999999Z-ffffff")
+        }
+    }
+}
+
+test "settings from a newer version, or for pictures that aren't here, don't spoil the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("newer settings")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok(); let _ = (try std.sys.Fs.remove("$home$BACKUP")).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let some = "{\"sensitivity\":0.04,\"walls\":\"custom\",\"theme\":\"aurora\",\"smell\":3,\"fps_limit\":60}"
+            let machine = "{\"fps_limit\":144,\"wall_image\":\"\\\\\\\\evil\\\\share\\\\a.png\",\"floor_image\":\"/not/here.png\"}"
+            let o = backup_from(home, forged([("settings.json", std.bytes.of_str(some)), (COMPUTER_SETTINGS, std.bytes.of_str(machine)), ("runs/new-kind.bin", std.bytes.of_str("x"))], BACKUP_FORMAT))?
+            let r = restore(home, o, Chosen.all(), .Keep)?
+            let look = read_settings(home)?
+            assert look.sensitivity == 0.04 && look.choice_name(WALLS) == "tiles" && look.choice_name(THEME) == "midnight" && look.numbers[FPS_LIMIT] == 144 && look.images[0].is_empty() && look.images[1].is_empty()
+            assert r.notes.any({ n => n.contains("theme, smell") }) && r.notes.any({ n => n.contains("newer version") }) && r.notes.any({ n => n.contains("picture") })
+            // Neither may a replay make the game look for a file on another computer.
+            let theirs = Look.defaults()
+            theirs.images = ["\\\\evil\\share\\a.png", "//evil/a.png", "/home/me/a.png"]
+            let mine = Look.defaults()
+            theirs.localise(mine)
+            assert theirs.images[0].is_empty() && theirs.images[1].is_empty() && theirs.images[2] == "/home/me/a.png"
+        }
+    }
+}
+
+test "agents and the command line can back up, look first and restore" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // These go in JSON.
+        let home = fresh("backup tools")?.replace("\\", "/")
+        let new = fresh("backup tools to")?.replace("\\", "/")
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            lived_in(home)?
+            assert tool(home, "back_up", "{}").contains("\"isError\":false") && std.sys.Fs.list("$home/backups")?.len() == 1
+            let path = "$home/backups/${std.sys.Fs.list("$home/backups")?[0].name}"
+            assert tool(home, "back_up", "{\"include\":\"runs,passwords\"}").contains("Unknown part")
+            assert tool(home, "back_up", "{\"path\":\"$home/a.txt\"}").contains("ends in")
+            assert tool(new, "restore_backup", "{\"path\":\"$path\",\"check\":true}").contains("saved\\\":false") && snapshot(new)?.is_empty()
+            assert tool(new, "restore_backup", "{\"path\":\"$path\"}").contains("\"isError\":false") && Runs.open(new)?.rows.len() == 3
+            assert tool(new, "restore_backup", "{\"path\":\"$home/none$BACKUP\"}").contains("Could not read the backup")
+            assert tool(home, "data_folder", "{\"folder\":\"$new\"}").contains("AIM_HOME sets the data folder")
+        }
+    }
+}
+
+test "the data folder can move, and is missed when it is gone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let person = fresh("mover")?
+        defer { let _ = (try std.sys.Fs.remove_tree(person)).ok() }
+        provide { std.sys.Env.Fixed(lives_in(person)) } {
+            let usual = home_folder()
+            assert usual.starts_with(person) && missing_folder().is_none()
+            lived_in(usual)?
+            let before = snapshot("$usual/runs")?
+            std.sys.Fs.make_dir_all("$person/drive")?
+            std.sys.Fs.write_atomic("$person/drive/holiday.jpg", "x")?
+            for bad in ["$usual/inside", "$person/drive/holiday.jpg"] { let done: Option<FolderReport> = try use_folder(usual, bad); assert done.is_none() }
+            std.sys.Fs.remove_tree("$usual/inside")?
+            let r = use_folder(usual, "$person/drive")?
+            let new = home_folder()
+            // Not among the player's other things.
+            assert same_place(new, "$person/drive/BreezyAim") && r.folder == new && r.from == "chosen" && r.runs == 3 && snapshot("$usual/runs")? == before
+            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.aat")? == std.sys.Fs.read("$usual/runs/$run.aat")? }
+            assert read_settings(new)?.json() == read_settings(usual)?.json() && saved_presets(new) == saved_presets(usual)
+            // Logins and updates stay on this computer.
+            for never in ["online", "update", "shared", "notes.txt", "data-folder.json"] { assert !std.sys.Fs.exists("$new/$never")? }
+            assert private_folder(new) == usual && Online.open(new)?.token_path().starts_with("$usual/online/") && private_folder("/elsewhere") == "/elsewhere"
+            // Unplugged. An empty place where the drive goes is not a new library.
+            std.sys.Fs.rename("$person/drive", "$person/away")?
+            assert missing_folder() == .Some(new.clone())
+            std.sys.Fs.make_dir_all(new)?
+            let third: Option<str> = try folder_command(new, json("{\"folder\":\"${person.replace("\\", "/")}/third\"}"))
+            assert missing_folder() == .Some(new.clone()) && third.is_none()
+            std.sys.Fs.remove_tree("$person/drive")?
+            std.sys.Fs.rename("$person/away", "$person/drive")?
+            assert missing_folder().is_none()
+            // Back, and then to the same library without copying anything.
+            assert use_usual(new)?.folder == usual && home_folder() == usual && std.sys.Fs.exists("$new/runs")?
+            let again = use_folder(usual, "$person/drive/BreezyAim")?
+            assert again.copied.is_none() && same_place(again.folder, new)
+            assert !std.json.decode<Choice>(std.sys.Fs.read_text("$usual/online/4b38e1ccbddacfde.account")?)?.covers(OLD_RUNS[2])
+        }
+    }
+}
+
+test "a copy to another folder that was cut short goes on where it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let person = fresh("half moved")?
+        defer { let _ = (try std.sys.Fs.remove_tree(person)).ok() }
+        provide { std.sys.Env.Fixed(lives_in(person)) } {
+            let usual = home_folder()
+            lived_in(usual)?
+            let to = "$person/new"
+            std.sys.Fs.make_dir_all("$to/runs")?
+            keep_note(to, true)?
+            std.sys.Fs.write_atomic("$to/runs/${OLD_RUNS[0]}.aat", "half")?
+            assert use_folder(usual, to)?.copied.is_some() && same_place(home_folder(), to)
+            for run in OLD_RUNS { assert std.sys.Fs.read("$to/runs/$run.aat")? == std.sys.Fs.read("$usual/runs/$run.aat")? }
+        }
+    }
+}
+
+fn page_tap(x: f64, y: f64) -> screen.Event { tap(64.0 + 2.0 * x, 40.0 + 2.0 * y) }
+/// The button on a row of a form.
+fn row_tap(n: u64) -> screen.Event { page_tap(490.0, FORM_TOP + FORM_STEP * n.to_f64() + 15.0) }
+
+test "the player can back up, restore a dropped file and answer the question about differences" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
+        let home = fresh("data page")?
+        let old = fresh("data page old")?
+        defer { for f in [home, old] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            lived_in(old)?
+            let path = back_up(old, Chosen.all(), .Some("$old/all$BACKUP"))?.path
+            let g = Game.open(plain_look())?
+            // Everything, then back.
+            write_settings(home, Look { sensitivity: 0.09, ..Look.defaults() })?
+            g.typed = [row_tap(0), key(ESCAPE)]
+            assert !g.data_page(home, .None)? && std.sys.Fs.list("$home/backups")?.len() == 1
+            // Look at a dropped one, and leave it.
+            g.clip = path.clone()
+            g.typed = [.Drop { x: 0.0, y: 0.0 }, key(ESCAPE), key(ESCAPE)]
+            assert !g.data_page(home, .None)? && !std.sys.Fs.exists("$home/runs")?
+            // Take it, but keep the settings.
+            g.typed = [.Drop { x: 0.0, y: 0.0 }, page_tap(350.0, 297.0), key(ESCAPE)]
+            assert g.data_page(home, .None)? && Runs.open(home)?.rows.len() == 3 && read_settings(home)?.sensitivity == 0.09
+            // Take the backup's, from a file that the game was opened with.
+            g.typed = [page_tap(480.0, 297.0), key(ESCAPE)]
+            assert g.data_page(home, .Some(path.clone()))? && read_settings(home)?.sensitivity == 0.031
+            // From the list of ones in the usual place, with the display settings.
+            g.typed = [row_tap(2), row_tap(0), page_tap(200.0, 297.0), key(ESCAPE), key(ESCAPE)]
+            assert !g.data_page(home, .None)?
+            // The button is in the settings, which are opened from the list.
+            g.typed = [key(SETTINGS_KEY), menu_tap(6.0 - SIDE + 20.0, 258.0), key(ESCAPE), .Close]
+            g.closed = false
+            play_session(mut g, home, Launch { setup: Setup {}, look: g.look.clone() })?
+            // Dropped on the list.
+            g.typed = [.Drop { x: 0.0, y: 0.0 }, key(ESCAPE), key(ESCAPE), .Close]
+            g.closed = false
+            play_session(mut g, home, Launch { setup: Setup {}, look: g.look.clone() })?
+            assert g.typed.is_empty()
+            Game.close(move g)?
+        }
+    } }
+}
+
+test "a player can move to a dropped folder, and gets asked when it is gone" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let person = fresh("page mover")?
+        defer { let _ = (try std.sys.Fs.remove_tree(person)).ok() }
+        provide { std.sys.Env.Fixed(lives_in(person)) } {
+            let usual = home_folder()
+            lived_in(usual)?
+            std.sys.Fs.make_dir_all("$person/drive")?
+            let g = Game.open(plain_look())?
+            g.clip = "$person/drive"
+            g.typed = [.Drop { x: 0.0, y: 0.0 }, key(ESCAPE), key(ESCAPE)]
+            g.data_page(usual, .None)?
+            assert g.moved.is_empty() && chosen_folder().is_none()
+            g.typed = [.Drop { x: 0.0, y: 0.0 }, page_tap(200.0, 190.0)]
+            g.data_page(usual, .None)?
+            assert same_place(g.moved, "$person/drive") && home_folder() == g.moved && count_runs(g.moved) == 3
+            std.sys.Fs.rename("$person/drive", "$person/away")?
+            g.typed = [page_tap(200.0, 190.0), page_tap(400.0, 190.0)]
+            assert g.missing_page(g.moved)? == .Some(usual.clone()) && home_folder() == usual
+            Game.close(move g)?
+        }
+    } }
+}
+
+/// Write files to a new archive as a backup would, as if `at` bytes were in it already.
+fn zipped(path: str, at: u64, files: Vec<(str, Vec<u8>)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let z = ZipOut { at: at }
+    try { for f in files { z.put(file, f.0, f.1, f.0.ends_with(".json"))? }; z.finish(file)? } catch {
+        std.sys.IoError { kind, path: which } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: which.clone() } }
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+test "an archive can have more files than fit in the old ZIP format, and other programs can read it" {
+    provide { std.sys.Host } {
+        let home = fresh("many")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let files: Vec<(str, Vec<u8>)> = []
+        for i in 0..70000 { files.push(("runs/$i.aat", std.bytes.of_str("$i"))) }
+        files.push(("a.json", std.bytes.of_str("[${std.text.join(Vec.filled<str>(900, "123456789"), ",")}]")))
+        zipped("$home/x.zip", 0, files)?
+        let z = open_zip("$home/x.zip", 70001)?
+        let theirs = zip.Archive.from_bytes_with(std.sys.Fs.read("$home/x.zip")?, zip.Options { max_entries: 80000, ..zip.Options.default() })?
+        assert z.items.len() == 70001 && theirs.entries().len() == 70001
+        for i in [0u64, 65535, 69999, 70000] {
+            let name = files[i].0.clone()
+            assert z.read(name, 10000)? == files[i].1 && theirs.bytes(name, zip.Options.default())? == files[i].1
+        }
+        assert (z.items.lookup("a.json") ?? ZipItem { at: 0, packed: 0, size: 0, method: 0 }).packed < 200
+        let few: Option<ZipIn> = try open_zip("$home/x.zip", 70000)
+        assert few.is_none()
+    }
+}
+
+test "an archive can be larger than 4 GB" {
+    // Windows would write out all of the empty space.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let home = fresh("large")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let start: u64 = 5000000000
+        let files: Vec<(str, Vec<u8>)> = [("runs/a.aat", std.bytes.of_str("one")), ("b.json", std.bytes.of_str("two"))]
+        zipped("$home/end.zip", start, files)?
+        let fd = std.sys.Fs.open("$home/x.zip", .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_at(fd, start, std.sys.Fs.read("$home/end.zip")?)?
+        let z = open_zip("$home/x.zip", 10)?
+        assert z.len > start && z.read("runs/a.aat", 10)? == files[0].1 && z.read("b.json", 10)? == files[1].1
+    }
+}
+
+test "no damage to an archive crashes the game or gets a wrong file in" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("noise")?
+        let new = fresh("noise to")?
+        defer { let _ = (try std.sys.Fs.remove("$home$BACKUP")).ok(); for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            lived_in(home)?
+            let raw = std.sys.Fs.read(back_up(home, Chosen { on: [false, true, true, true, true, true, true] }, .Some("$home/all$BACKUP"))?.path)?.view_of().to_vec()
+            let good = read_backup("$home/all$BACKUP")?
+            let seed: u64 = 7
+            for turn in 0..600u64 {
+                let bad = raw.clone()
+                // Mostly in the lists at the end, which say where everything is.
+                for _ in 0..1 + turn % 3 {
+                    seed = (seed * 48271) % 2147483647
+                    let at = if turn % 4 == 0 { seed % bad.len() } else { bad.len() - 1 - seed % std.num.min(bad.len(), 1500) }
+                    bad[at] = if turn % 5 == 0 { 255 } else { (seed / 7 % 256).to_u8() }
+                }
+                if turn % 10 == 9 { bad.truncate(seed % bad.len()) }
+                let o: Option<Opened> = try backup_from(home, bad)
+                if o is .Some(b) {
+                    for f in b.files {
+                        let got: Option<Vec<u8>> = try b.read(f)
+                        // The hash and the bytes are both in there, so only a change to neither gets through.
+                        if got is .Some(bytes) && good.file(f.path) is .Some(was) && was.sha256 == f.sha256 { assert bytes == good.read(was)? }
+                    }
+                }
+            }
+        }
+    }
+}

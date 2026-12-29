@@ -31,7 +31,7 @@ struct Game {
     looked: u64 = 0
     closed: bool = false, to_list: bool = false
     /// There is a new version in this one's place, to start once this has closed.
-    updated: bool = false
+    updated: bool = false, moved: str = ""
     /// The player dropped this attempt to go again.
     restart: SeedChoice = .Default
     /// Keep replay overlays set for the next replay in this session.
@@ -159,9 +159,13 @@ fn Game.load_images(mut g: Game) needs { Stage, std.sys.Fs } fails { Problem } {
     }
 }
 
+/// 2048 by 2048 pixels take 16 MB without any packing.
+const MOST_IMAGE: u64 = 33554432
+
 fn load_image(path: str) -> Option<image.Image> needs { std.sys.Fs } {
     if path.is_empty() { return .None }
-    let bytes = std.sys.Fs.read(path) ?? { return .None }
+    // The path can come from a replay, so it may be no picture at all. The page has only files that the player gave it, and reads them whole.
+    let bytes = if std.os.target() is .Wasm { std.sys.Fs.read(path) ?? { return .None } } else { (std.sys.Fs.read_regular_bounded(path, MOST_IMAGE) ?? { return .None }).view_of().to_vec() }
     // Look at the size before making room for the pixels.
     let head = image.inspect(bytes, image.Caps.default()) ?? { return .None }
     if head.w > 2048 || head.h > 2048 { return .None }
@@ -255,7 +259,7 @@ fn Game.edit_settings(mut g: Game, mut events: Vec<Input>, scene: Option<view Ru
         .Scenarios => { g.to_list = true }
         .Restart => g.restart_with(.Random)
         .SameSeed => { if scene is .Some(run) { g.restart_with(.Fixed { seed: run.seed }) } }
-        .Performance | .Done | .Firing => {}
+        .Performance | .Data | .Done | .Firing => {}
     }
     if g.closed || g.to_list { return false }
     if scene.is_none() { return true }

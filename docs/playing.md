@@ -167,6 +167,10 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
 
 Replays always use your current Video, menu size and key settings.
 
+### Your data
+
+Choose **Settings** in the scenario browser, then **Your data**, to back up your runs, scenarios and settings, restore a backup or keep your data in another folder. To move to another computer, drop the backup on the scenario list there. [Backups and your data](backups.md) has the details, and how to sync the folder yourself.
+
 ### Sharing a replay
 
 Click **Share replay** at the bottom of the scorecard. The game saves the run as a `.breezy` file in **BreezyAim replays** in your downloads and opens that folder, so you can send the file any way you like. To share an older run, open its scorecard from the scenario browser or select its row under **Your runs** first. A minute of play takes about 10 KB.

@@ -253,7 +253,7 @@ priv fn Game.send_file(mut g: Game, stem: str, end: str, raw: [u8], tuned: bool)
         if !g.desk.is_empty() { g.desk[0].window.download("$stem$end", raw) }
         return "Downloaded$without"
     }
-    let folder = std.path.parent(put_shared(share_folder(g.shelf.home, SCENARIO_FOLDER), stem, end, raw)?) ?? ""
+    let folder = folder_of(put_shared(share_folder(g.shelf.home, SCENARIO_FOLDER), stem, end, raw)?) ?? ""
     // Without a file manager the note still says where it is.
     if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
     "Saved in ${if folder.ends_with(SCENARIO_FOLDER) { "Downloads/$SCENARIO_FOLDER" } else { folder }}$without"

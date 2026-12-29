@@ -1,0 +1,190 @@
+/// Where the player's data is, and moving it to a folder of their choice, such as one on another drive or one that is synced.
+///
+/// `AIM_HOME` comes first. Then a folder that the player chose, which is written down in the usual one, and then the usual one itself.
+/// What belongs to this computer alone stays in the usual folder whatever they choose: logins, what they allow it to upload, and updates.
+///
+/// A folder on a drive can be gone. The game says so instead of starting over with an empty library, so a chosen folder has a note in it that
+/// tells it from an empty place where the drive goes.
+namespace aim
+
+const FOLDER_NOTE: str = "breezyaim-data.json"
+const DATA_FOLDER: str = "BreezyAim"
+
+@derive(std.Json)
+struct FolderChoice { folder: str }
+
+/// `copying` until all of the library is there.
+@derive(std.Json)
+struct FolderNote { breezyaim: str = "data", version: u64 = 1, copying: bool = false }
+
+/// The folder without any choice.
+fn usual_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows { return "${std.sys.Env.var("LOCALAPPDATA") ?? "."}\\breezyaim" }
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
+    // Libraries from before the rename to BreezyAim stay where they are.
+    let old = "$data/agenticaimtrainer"
+    let new = "$data/breezyaim"
+    let has_new = (try std.sys.Fs.exists(new)).ok() ?? false
+    let has_old = (try std.sys.Fs.exists(old)).ok() ?? false
+    if has_old && !has_new { old } else { new }
+}
+
+fn choice_file() -> str needs { std.sys.Env, std.sys.Fs } { "${usual_folder()}/data-folder.json" }
+
+fn chosen_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_regular_bounded(choice_file(), 65536)).ok()?
+    let c = std.json.decode_bytes<FolderChoice>(raw) ?? { return .None }
+    if c.folder.is_empty() { .None } else { .Some(c.folder) }
+}
+
+fn home_folder() -> str needs { std.sys.Env, std.sys.Fs } { std.sys.Env.var_non_empty("AIM_HOME") ?? chosen_folder() ?? usual_folder() }
+
+/// Where logins and updates are for a library.
+fn private_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("AIM_HOME").is_none() && chosen_folder() == .Some(home.clone()) { usual_folder() } else { home.clone() }
+}
+
+fn read_note(folder: str) -> Option<FolderNote> needs { std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_regular_bounded("$folder/$FOLDER_NOTE", 65536)).ok()?
+    let note = std.json.decode_bytes<FolderNote>(raw) ?? { return .None }
+    if note.breezyaim == "data" { .Some(note) } else { .None }
+}
+
+/// The chosen folder, if it isn't there now.
+fn missing_folder() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("AIM_HOME").is_some() { return .None }
+    let folder = chosen_folder()?
+    if read_note(folder).is_some() { .None } else { .Some(folder) }
+}
+
+fn explain_missing(folder: str) -> Problem {
+    Problem { message: "Your data folder isn't there: $folder. Connect its drive or wait until it has synced, or go back to the usual folder with aim data-folder --usual" }
+}
+
+fn is_library(folder: str) -> bool needs { std.sys.Fs } {
+    if read_note(folder).is_some() { return true }
+    for inside in ["runs", "scenarios"] { if !((try files_in(folder, inside)).ok() ?? []).is_empty() { return true } }
+    // Many programs have a file with this name.
+    let look: Option<Look> = try read_settings(folder)
+    (std.sys.Fs.exists(settings_path(folder)) ?? false) && look.is_some()
+}
+
+/// Files of the player's in `home`, including ones that only older versions wrote. The same as a backup has, without changing any.
+fn own_files(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = files_in(home, "runs/scenarios")?
+    for folder in ["runs", "scenarios", "tuning", "bench"] { for path in files_in(home, folder)? { out.push(path.clone()) } }
+    for name in ["settings.json", "groups.json", "replay-bindings.json", "replay-presets.json", "replay-shortcuts.json", "replay-keys.json", "replay-slow.json", "replay-zoom.json", "freezes.jsonl"] {
+        if std.sys.Fs.exists("$home/$name")? { out.push(name.clone()) }
+    }
+    out
+}
+
+@derive(std.Json)
+struct FolderReport {
+    folder: str
+    /// Why it is there: `AIM_HOME`, `chosen` or `usual`.
+    from: str
+    /// Where logins and updates are.
+    private_folder: str
+    /// A chosen folder that can't be found.
+    missing: bool = false
+    runs: u64 = 0
+    /// Files that were copied to a new folder. The ones in the old folder are still there.
+    @std.Json(omit_empty) copied: Option<u64> = .None
+    @std.Json(omit_empty) before: Option<str> = .None
+    @std.Json(omit_empty) unfinished_restore: Option<Unfinished> = .None
+}
+
+fn folder_report() -> FolderReport needs { std.sys.Env, std.sys.Fs } {
+    let home = home_folder()
+    let missing = missing_folder().is_some()
+    FolderReport { folder: home.clone(), from: if std.sys.Env.var_non_empty("AIM_HOME").is_some() { "AIM_HOME" } else if chosen_folder().is_some() { "chosen" } else { "usual" }
+        private_folder: private_folder(home), missing: missing, runs: count_runs(home), unfinished_restore: if missing { .None } else { unfinished_restore(home) } }
+}
+
+fn count_runs(home: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for file in std.sys.Fs.list("$home/runs") ?? { return 0 } { if file.name.ends_with(".aat") { n += 1 } }
+    n
+}
+
+/// The folder to use if the player names `wanted`, and whether it has a library already. In a folder with other things it gets one of its own.
+fn place_for(home: str, wanted: str) -> (str, bool) needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if std.sys.Env.var_non_empty("AIM_HOME").is_some() { refuse("AIM_HOME sets the data folder. Change it there")? }
+    if std.os.target() is .Wasm { refuse("The browser keeps your data itself")? }
+    if wanted.trim().is_empty() { refuse("Give a folder")? }
+    if !std.sys.Fs.exists(wanted)? { std.sys.Fs.make_dir_all(wanted)? }
+    let folder = std.path.resolve(wanted)?
+    if !(std.sys.Fs.stat(folder)?.kind is .Dir) { refuse("$wanted is a file. Give a folder")? }
+    if !is_library(folder) {
+        for file in std.sys.Fs.list(folder)? {
+            // Synced folders and drives have hidden files of their own.
+            if file.name.starts_with(".") || option_index("desktop.ini lost+found RECYCLER", file.name).is_some() || file.name == "System Volume Information" || file.name.ends_with("RECYCLE.BIN") { continue }
+            folder = "$folder/$DATA_FOLDER"
+            break
+        }
+    }
+    let here = std.path.resolve(home) ?? home.clone()
+    if folder != here && (std.path.is_under_in(std.path.host_flavor(), folder, here) || std.path.is_under_in(std.path.host_flavor(), here, folder)) { refuse("Choose a folder that is not inside the current one, or around it: $here")? }
+    let half_copied = read_note(folder) is .Some(n) && n.copying
+    (folder, is_library(folder) && !half_copied)
+}
+
+/// Use another folder from the next start. If it has no library, it gets a copy of this one, and nothing leaves the old folder.
+fn use_folder(home: str, wanted: str) -> FolderReport needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let (to, has) = place_for(home, wanted)?
+    let usual = usual_folder()
+    if to == (std.path.resolve(home) ?? home.clone()) { return folder_report() }
+    if to == (std.path.resolve(usual) ?? usual.clone()) { return use_usual(home)? }
+    let copied: u64 = 0
+    if !has {
+        std.sys.Fs.make_dir_all(to)?
+        keep_note(to, true)?
+        for path in own_files(home)? {
+            let raw = std.sys.Fs.read_regular_bounded("$home/$path", MOST_RUN_FILE)?
+            if (try std.sys.Fs.read_regular_bounded("$to/$path", MOST_RUN_FILE)).ok() is .Some(old) && old.view_of() == raw.view_of() { copied += 1; continue }
+            keep_file(to, path, raw)?
+            if std.sys.Fs.read_regular_bounded("$to/$path", MOST_RUN_FILE)?.view_of() != raw.view_of() { refuse("$to/$path isn't what was written there. Check the drive")? }
+            copied += 1
+        }
+    }
+    keep_note(to, false)?
+    // The runs that are already there were never meant for this computer's login.
+    if has { hold_uploads(home, last_run(to), true)? }
+    std.sys.Fs.make_dir_all(usual)?
+    std.sys.Fs.write_durable(choice_file(), std.bytes.of_str(std.json.encode(FolderChoice { folder: to })), .Stable)?
+    let r = folder_report()
+    r.copied = if has { .None } else { .Some(copied) }
+    r.before = .Some(home.clone())
+    r
+}
+
+fn keep_note(folder: str, copying: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable("$folder/$FOLDER_NOTE", std.bytes.of_str(std.json.encode(FolderNote { copying: copying })), .Stable)?
+}
+
+fn last_run(home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let last = ""
+    for path in files_in(home, "runs")? { last = path["runs/".len()..path.len() - 4].clone() }
+    last
+}
+
+/// Back to the usual folder, with what was in it. Nothing is copied or removed.
+fn use_usual(home: str) -> FolderReport needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if std.sys.Env.var_non_empty("AIM_HOME").is_some() { refuse("AIM_HOME sets the data folder. Change it there")? }
+    if chosen_folder().is_none() { return folder_report() }
+    std.sys.Fs.remove(choice_file())?
+    let r = folder_report()
+    r.before = .Some(home.clone())
+    r
+}
+
+/// `aim data-folder`.
+fn folder_command(home: str, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let to = text_arg(args, "folder")
+    if to.is_some() && flag(args, "usual") { refuse("Use either folder or usual")? }
+    if flag(args, "usual") { return std.json.encode(use_usual(home)?) }
+    let .Some(folder) = to else { return std.json.encode(folder_report()) }
+    if missing_folder() is .Some(gone) { refuse("Your data folder isn't there, so nothing can be copied from it: $gone. Go back to the usual one first with --usual")? }
+    std.json.encode(use_folder(home, folder)?)
+}

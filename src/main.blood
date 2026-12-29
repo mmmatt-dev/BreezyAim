@@ -1,17 +1,5 @@
 namespace aim
 
-fn home_folder() -> str needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var_non_empty("AIM_HOME") is .Some(path) { return path }
-    if std.os.target() is .Windows { return "${std.sys.Env.var("LOCALAPPDATA") ?? "."}\\breezyaim" }
-    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
-    // Libraries from before the rename to BreezyAim stay where they are.
-    let old = "$data/agenticaimtrainer"
-    let new = "$data/breezyaim"
-    let has_new = (try std.sys.Fs.exists(new)).ok() ?? false
-    let has_old = (try std.sys.Fs.exists(old)).ok() ?? false
-    if has_old && !has_new { old } else { new }
-}
-
 /// Turn command-line words into the JSON arguments that MCP sends.
 fn read_cli(t: Tool, words: [str]) -> std.json.Value fails { Problem } {
     let fields = t.fields()
@@ -104,10 +92,18 @@ fn play_once(home: str, mut look: Look, mut rules: Rules) -> str
 }
 
 /// The game in a window of its own until the player quits. Returns the last run saved.
-fn play_window(home: str, launch: Launch) -> Option<Row>
+fn play_window(first: str, launch: Launch) -> Option<Row>
         needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let home = first.clone()
     let g = Game.open(launch.look)?
     let last = play_session(mut g, home, launch)?
+    while !g.moved.is_empty() {
+        home = std.mem.replace(mut g.moved, "")
+        g.look = read_settings(home)?
+        g.load_images()?
+        g.arrange()
+        last = play_session(mut g, home, Launch { setup: Setup {}, look: g.look.clone() })?
+    }
     let updated = g.updated
     Game.close(move g)?
     if updated { start_again(home)? }
@@ -261,16 +257,26 @@ fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Cl
     }
 }
 
-fn run_cli(home: str, given: Vec<str>) -> str
+fn run_cli(first: str, given: Vec<str>) -> str
         needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let home = first.clone()
     // The system opens an installed game with `open`, and a link or a shared file if there is one.
     let words: Vec<str> = if given.is_empty() || given.len() == 1 && given[0] == "open" { ["browse"] } else { given.clone() }
     let name = words[0].clone()
     if "help --help -h".split(" ").contains(name) { return help() }
     // An update is tried with this before it takes over.
     if name == "version" { return "$RELEASE\n" }
+    // With its drive gone there is nothing to work with, but the player can still choose another folder.
+    if missing_folder() is .Some(gone) && name != "data-folder" {
+        if name != "browse" && name != "open" { fail explain_missing(gone) }
+        let g = Game.open(Look.defaults())?
+        let found = g.missing_page(gone)?
+        Game.close(move g)?
+        home = found ?? { return "" }
+    }
     if name == "open" {
-        if words.len() != 2 { fail Problem { message: "Use aim open LINK, or a $SHARED file" } }
+        if words.len() != 2 { fail Problem { message: "Use aim open LINK, or a $SHARED or $BACKUP file" } }
+        if is_backup(words[1]) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, backup: .Some(screen.path_at(words[1]) ?? words[1].clone()) })?; return "" }
         // A damaged group gets the same page as a damaged replay.
         if (try linked_group(words[1])).ok() is .Some(.Some(file)) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, groups: [file] })? }
         else {

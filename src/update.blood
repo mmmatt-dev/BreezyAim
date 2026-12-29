@@ -117,7 +117,7 @@ fn own_places(home: str) -> Option<Places> needs { std.sys.Env, std.sys.Fs, std.
             let bin = "${std.sys.Env.var("HOME") ?? { return .None }}/.local/bin"
             // Some systems keep homes behind a link.
             if (try std.sys.Fs.resolve("$bin/breezyaim")).ok() != .Some(program) { return .None }
-            .Some(Places { game: "$bin/breezyaim", fresh: "$home/update/BreezyAim", old: "$bin/.breezyaim.old" })
+            .Some(Places { game: "$bin/breezyaim", fresh: "${private_folder(home)}/update/BreezyAim", old: "$bin/.breezyaim.old" })
         }
         _ => .None
     }
@@ -145,7 +145,7 @@ fn blocked() -> str {
 /// Download, check and try the new version, then put it in this one's place. Until the last step nothing has changed, and if that
 /// fails this version goes back.
 fn Online.install(o: Online, u: Update, at: Places, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, updater.System } fails { Problem } {
-    let folder = "${o.home}/update"
+    let folder = "${o.own()}/update"
     let packed = !(std.os.target() is .Windows)
     let to = if packed { "$folder/${u.file}" } else { at.fresh.clone() }
     if packed {
@@ -207,7 +207,7 @@ fn Online.fetch_update(o: Online, u: Update, to: str) needs { std.sys.Process } 
     let out = std.sys.run_bytes(cmd, 0) catch { std.sys.IoError { .. } => { fail Problem { message: if std.os.target() is .Windows { "Updates need curl, which comes with Windows 10 and later" } else { "Updates need curl" } } } }
     if out.status is .Code(0) { return }
     // 23 is a file that can't be written.
-    if out.status is .Code(23) { fail Problem { message: if std.os.target() is .Windows { "The game can't write to its own folder. Move it to another one, such as Downloads, and try again" } else { "Could not write to ${o.home}. Your disk may be full" } } }
+    if out.status is .Code(23) { fail Problem { message: if std.os.target() is .Windows { "The game can't write to its own folder. Move it to another one, such as Downloads, and try again" } else { "Could not write to ${o.own()}. Your disk may be full" } } }
     fail Problem { message: "Could not download the update. ${std.text.from_utf8_lossy(out.stderr).trim()}" }
 }
 

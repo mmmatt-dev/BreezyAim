@@ -1,0 +1,230 @@
+/// Everything of the player's in one file, to keep or to take to another computer. `docs/backups.md` has the format.
+///
+/// It is a ZIP with the same names as in the data folder and a list of every file with its hash, so any program can read it and whatever
+/// copies it later can tell what changed. A run's file never changes and its name is its ID, so runs from any number of computers add up.
+///
+/// `part_of` says which files belong in one. Everything else stays out by itself: logins, uploads on their way, updates, exports,
+/// temporary files and whatever a later version keeps beside them. So a new kind of file has to be added there before it is backed up.
+namespace aim
+
+const BACKUP: str = ".breezybackup"
+/// Change this only if older versions could no longer read the rest. They skip files that they don't know.
+const BACKUP_FORMAT: u64 = 1
+const BACKUP_NOTE: str = "breezyaim-backup.json"
+const BACKUP_FOLDER: str = "BreezyAim backups"
+/// Runs of a minute each for 16,000 hours. Only the list is in memory while a backup is read or written, so its size doesn't matter.
+const MOST_BACKUP_FILES: u64 = 1000000
+const MOST_BACKUP_NOTE: u64 = 268435456
+/// Ten minutes from an 8 kHz mouse in the oldest format take about 5 MB.
+const MOST_RUN_FILE: u64 = 67108864
+const MOST_SMALL_FILE: u64 = 16777216
+
+/// What a player can leave out, in the order that it is restored.
+struct Part { id: str, name: str, about: str }
+const PARTS: [Part; 7] = [
+    Part { id: "runs", name: "Runs and replays", about: "Every saved run, exactly as it was played" }
+    Part { id: "scenarios", name: "Your scenarios", about: "The ones you made, imported or saved as a copy" }
+    Part { id: "tuning", name: "Tuning", about: "Speed, size and the rest that you last used for each scenario" }
+    Part { id: "groups", name: "Groups", about: "Your scenario groups and their order" }
+    Part { id: "settings", name: "Settings", about: "Aim, keys, colours, sounds and replay controls" }
+    Part { id: "computer", name: "Display settings", about: "Display mode, monitor, FPS limit and where your wall pictures are" }
+    Part { id: "benchmarks", name: "Benchmarks", about: "Results and freezes, which are about this computer" }
+]
+const PART_RUNS: u64 = 0
+const PART_SCENARIOS: u64 = 1
+const PART_TUNING: u64 = 2
+const PART_GROUPS: u64 = 3
+const PART_SETTINGS: u64 = 4
+const PART_COMPUTER: u64 = 5
+const PART_BENCHMARKS: u64 = 6
+
+/// Settings that only fit one computer. The rest go with the player.
+const COMPUTER_KEYS: str = "display_mode display enhanced_vsync allow_tearing fps_limit fps_presets wall_image floor_image ceiling_image"
+const COMPUTER_SETTINGS: str = "computer/settings.json"
+
+/// Which parts to take.
+@derive(Copy, Eq) struct Chosen { on: [bool; 7] }
+
+fn Chosen.all() -> Chosen { Chosen { on: [true; 7] } }
+
+/// What moves to any computer. The other two parts would describe the wrong one.
+fn Chosen.portable() -> Chosen { Chosen { on: [true, true, true, true, true, false, false] } }
+
+fn Chosen.names(c: Chosen) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..PARTS.len() { if c.on[i] { out.push(PARTS[i].id.clone()) } }
+    out
+}
+
+/// Parts from the command line, separated by commas.
+fn read_parts(text: Option<str>, usual: Chosen) -> Chosen fails { Problem } {
+    let .Some(list) = text else { return usual }
+    if list.trim() == "all" { return Chosen.all() }
+    let out = Chosen { on: [false; 7] }
+    for word in list.split(",") {
+        let i = std.slice.find_index(PARTS) { p => p.id == word.trim() } ?? { fail Problem { message: "Unknown part '${tidy_name(word)}'. Choose from ${std.text.join(Chosen.all().names(), ", ")} or all" } }
+        out.on[i] = true
+    }
+    out
+}
+
+fn is_backup(path: str) -> bool { std.text.lower(path).ends_with(BACKUP) }
+
+fn lower_hex(text: str, size: u64) -> bool { text.len() == size && all_hex(text) && std.text.lower(text) == text }
+
+/// `middle` of `start` + middle + `end`.
+priv fn middle_of(path: str, start: str, end: str) -> Option<str> {
+    if path.len() <= start.len() + end.len() || !path.starts_with(start) || !path.ends_with(end) { return .None }
+    .Some(path[start.len()..path.len() - end.len()].clone())
+}
+
+/// The part that a file belongs to, by its place in the data folder, or `None` for one that is never backed up or restored. Restoring only
+/// writes to names that this allows, so nothing in a stranger's archive can end up anywhere else.
+fn part_of(path: str) -> Option<u64> {
+    if middle_of(path, "runs/scenarios/", ".json") is .Some(id) { return if lower_hex(id, 20) { .Some(PART_RUNS) } else { .None } }
+    if middle_of(path, "runs/", ".aat") is .Some(id) { return if valid_run_id(id) { .Some(PART_RUNS) } else { .None } }
+    if middle_of(path, "scenarios/", ".json") is .Some(id) { return if lower_hex(id, 64) { .Some(PART_SCENARIOS) } else { .None } }
+    if middle_of(path, "tuning/", ".json") is .Some(id) { return if lower_hex(id, 64) { .Some(PART_TUNING) } else { .None } }
+    if middle_of(path, "bench/baseline-", ".json") is .Some(suite) { return if option_index(SUITES, suite).is_some() { .Some(PART_BENCHMARKS) } else { .None } }
+    match path {
+        "groups.json" => .Some(PART_GROUPS)
+        "settings.json" | "replay-bindings.json" | "replay-presets.json" => .Some(PART_SETTINGS)
+        "bench/latest.json" | "bench/modes.json" | "bench/video.json" | "bench/replay.json" | "freezes.jsonl" => .Some(PART_BENCHMARKS)
+        _ => if path == COMPUTER_SETTINGS { .Some(PART_COMPUTER) } else { .None }
+    }
+}
+
+fn most_for(path: str) -> u64 { if path.ends_with(".aat") { MOST_RUN_FILE } else { MOST_SMALL_FILE } }
+
+@derive(std.Json)
+struct BackupFile { path: str, size: u64, sha256: str }
+
+/// The list in every backup.
+@derive(std.Json)
+struct BackupNote { breezyaim: str, version: u64, game: str, system: str, made: str, parts: Vec<str>, files: Vec<BackupFile> }
+
+/// A backup that is being written.
+struct Packing { zip: ZipOut = ZipOut {}, files: Vec<BackupFile> = [], left_out: Vec<str> = [], runs: u64 = 0 }
+
+/// Replays are packed already, and stay as they are.
+fn Packing.add(mut p: Packing, file: std.sys.AtomicFile, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.zip.put(file, path, bytes, !path.ends_with(".aat"))?
+    p.files.push(BackupFile { path: path.clone(), size: bytes.len(), sha256: hex(std.crypto.sha256(bytes)) })
+}
+
+/// Add one of the player's files as it is. One that can't be read is named, and the rest go on.
+fn Packing.take(mut p: Packing, file: std.sys.AtomicFile, home: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read_regular_bounded("$home/$path", most_for(path)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return }
+        std.sys.IoError { kind, .. } => { p.left_out.push("$path: ${kind.message()}"); return }
+    }
+    p.add(file, path, raw)?
+    if path.ends_with(".aat") { p.runs += 1 }
+}
+
+/// Files that belong in a backup in one folder of the library.
+fn files_in(home: str, folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if !std.sys.Fs.exists("$home/$folder")? { return out }
+    for file in std.sys.Fs.list("$home/$folder")? { if part_of("$folder/${file.name}").is_some() { out.push("$folder/${file.name}") } }
+    out.sort()
+    out
+}
+
+/// The settings that go with the player, or the ones that stay with the computer.
+fn Look.half(l: Look, computer: bool) -> str {
+    let out: Vec<(str, str)> = []
+    for field in l.fields() { if COMPUTER_KEYS.split(" ").contains(field.0) == computer { out.push((field.0.clone(), field.1.clone())) } }
+    std.json.format_pretty(object_json(out)) ?? object_json(out)
+}
+
+fn system_name() -> str { match std.os.target() { .Windows => "windows", .MacOs => "macos", .Wasm => "browser", _ => "linux" } }
+
+/// Write everything chosen to a new backup: all of it or no file at all, on the disk before this returns, and for the player's eyes only.
+/// If there is nothing to back up, there is no file either.
+fn pack_backup(home: str, chosen: Chosen, path: str) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path) ?? ".")?
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let p = try { pack_into(file, home, chosen)? } catch {
+        Problem { message } => { std.sys.AtomicFile.abort(move file); fail Problem { message: message.clone() } }
+        std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } }
+    }
+    if p.files.is_empty() { std.sys.AtomicFile.abort(move file); return p }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+    p
+}
+
+/// Nothing in the library is changed, and a run that finishes meanwhile is either in the backup or not.
+priv fn pack_into(file: std.sys.AtomicFile, home: str, chosen: Chosen) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let p = Packing {}
+    if chosen.on[PART_RUNS] {
+        // The scenarios last: a run is only ever saved after its own, so none is missing from here.
+        for path in files_in(home, "runs")? { p.take(file, home, path)? }
+        for path in files_in(home, "runs/scenarios")? { p.take(file, home, path)? }
+    }
+    if chosen.on[PART_SCENARIOS] {
+        for path in files_in(home, "scenarios")? { p.take(file, home, path)? }
+    }
+    if chosen.on[PART_TUNING] { for path in files_in(home, "tuning")? { p.take(file, home, path)? } }
+    if chosen.on[PART_GROUPS] { p.take(file, home, "groups.json")? }
+    if (chosen.on[PART_SETTINGS] || chosen.on[PART_COMPUTER]) && std.sys.Fs.exists(settings_path(home))? {
+        try {
+            let look = read_settings(home)?
+            if chosen.on[PART_SETTINGS] { p.add(file, "settings.json", std.bytes.of_str(look.half(false)))? }
+            if chosen.on[PART_COMPUTER] { p.add(file, COMPUTER_SETTINGS, std.bytes.of_str(look.half(true)))? }
+        } catch {
+            Problem { message } => { p.left_out.push("settings.json: $message") }
+            _ => ?
+        }
+    }
+    if chosen.on[PART_SETTINGS] {
+        // In today's format, whichever version they are from.
+        if saved_replay_keys(home) is .Some(keys) { p.add(file, "replay-bindings.json", std.bytes.of_str(std.json.encode(keys)))? }
+        if saved_presets(home) is .Some(presets) { p.add(file, "replay-presets.json", std.bytes.of_str(std.json.encode(presets)))? }
+    }
+    if chosen.on[PART_BENCHMARKS] {
+        for path in files_in(home, "bench")? { p.take(file, home, path)? }
+        p.take(file, home, "freezes.jsonl")?
+    }
+    let used: Vec<str> = []
+    for f in p.files { if part_of(f.path) is .Some(i) && !used.contains(PARTS[i].id) { used.push(PARTS[i].id.clone()) } }
+    let note = BackupNote { breezyaim: "backup", version: BACKUP_FORMAT, game: RELEASE.clone(), system: system_name(), parts: used, files: p.files.clone()
+        made: std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ") }
+    let text = std.bytes.of_str(std.json.encode(note))
+    if p.files.len() > MOST_BACKUP_FILES || text.len() > MOST_BACKUP_NOTE { refuse("There are too many files for one backup. Copy the data folder instead")? }
+    p.zip.put(file, BACKUP_NOTE, text, true)?
+    p.zip.finish(file)?
+    p
+}
+
+@derive(std.Json)
+struct BackedUp {
+    path: str, bytes: u64, files: u64, runs: u64, parts: Vec<str>
+    /// Files that couldn't be read, and why.
+    left_out: Vec<str> = []
+}
+
+/// Where backups go if the player doesn't say.
+fn backup_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } { download_folder(home, BACKUP_FOLDER, "backups") }
+
+/// Write a backup to a new file. `to` can also be a folder, which gets one with the date in its name.
+fn back_up(home: str, chosen: Chosen, to: Option<str>) -> BackedUp needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let folder = to.clone() ?? backup_folder(home)
+    let named = to.is_some() && is_backup(folder)
+    if to.is_some() && !named && !(std.sys.Fs.exists(folder)? && std.sys.Fs.stat(folder)?.kind is .Dir) { refuse("Give a folder that exists, or a file name that ends in $BACKUP")? }
+    let path = if named { folder.clone() } else { free_path(folder, "breezyaim-${run_stamp()[..15]}")? }
+    // The one from before may be the only copy of something.
+    if std.sys.Fs.exists(path)? { refuse("$path already exists. Choose another name")? }
+    let p = pack_backup(home, chosen, path)?
+    if p.files.is_empty() { refuse("There is nothing to back up yet")? }
+    let used = Chosen { on: [false; 7] }
+    for f in p.files { if part_of(f.path) is .Some(i) { used.on[i] = true } }
+    BackedUp { path: std.path.resolve(path)?, bytes: std.sys.Fs.stat(path)?.len, files: p.files.len(), runs: p.runs, parts: used.names(), left_out: p.left_out.clone() }
+}
+
+fn free_path(folder: str, stem: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/$stem$BACKUP"
+    let n: u64 = 1
+    while std.sys.Fs.exists(path)? { n += 1; path = "$folder/$stem-$n$BACKUP" }
+    path
+}

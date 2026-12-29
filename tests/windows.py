@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a Windows build without a window: that it starts, replays runs exactly, and only takes updates that we signed.
+"""Check a Windows build without a window: that it starts, replays runs exactly, backs up and restores, and only takes updates that we signed.
 
     python3 tests/windows.py            # builds it first with tools/windows.py. On Linux it runs in Wine, as tools/wine.py does
     python3 tests/windows.py --built    # the one in build/windows
@@ -41,6 +41,39 @@ def replays(exe):
     # Before the player has a run of their own.
     code, said, error = play(exe, 'bench', '--suite=play', '--seconds=0.5', '--repeat=1', '--json', AIM_HOME=str(HERE / 'new home'), AIM_HEADLESS='1')
     check('benchmark', code == 0 and json.loads(said)['result']['play']['fps'] > 0, error or said)
+
+
+def backups(exe):
+    """Back up, restore and move the data folder, with a user folder like many players have. Nothing here touches the real one."""
+    person = HERE / 'Jürgen Groß'
+    usual, moved = person / 'Local/breezyaim', person / 'Stick'
+    shutil.copytree(ROOT / 'tests/runs', usual / 'runs')
+    moved.mkdir()
+    runs = {p.name: p.read_bytes() for p in (usual / 'runs').glob('*.aat')}
+    def same(folder): return {p.name: p.read_bytes() for p in (folder / 'runs').glob('*.aat')} == runs
+
+    file, new = person / 'all.breezybackup', person / 'new'
+    code, said, error = play(exe, 'backup', f'--path={file}', AIM_HOME=str(usual))
+    check('back up', code == 0 and json.loads(said)['runs'] == len(runs), error or said)
+    for _ in range(2):
+        code, said, error = play(exe, 'restore', str(file), AIM_HOME=str(new))
+        check('restore', code == 0 and same(new) and not (new / 'restore-unfinished.json').exists(), error or said)
+
+    # Wine has a user folder of its own whatever it is told, which can have someone's scores in it.
+    own = {'LOCALAPPDATA': windows_path(usual.parent), 'USERPROFILE': windows_path(person)}
+    code, said, error = play(exe, 'data-folder', **own)
+    if code or json.loads(said)['folder'] != own['LOCALAPPDATA'] + r'\breezyaim': return print('skipped: the data folder, because LOCALAPPDATA has no effect here')
+    code, said, error = play(exe, 'data-folder', f'--folder={windows_path(moved)}', **own)
+    check('move the data folder', code == 0 and same(moved) and same(usual), error or said)
+    check('the game uses it', json.loads(play(exe, 'data-folder', **own)[1])['from'] == 'chosen', '')
+    moved.rename(person / 'Away')
+    code, said, error = play(exe, 'runs', **own)
+    check('a missing data folder is no empty library', code == 1 and "isn't there" in error and not moved.exists(), error or said)
+    code, said, error = play(exe, 'data-folder', '--usual', **own)
+    check('back to the usual folder', code == 0 and json.loads(said)['from'] == 'usual', error or said)
+
+
+def windows_path(path): return str(path) if windows.ON_WINDOWS else 'Z:' + str(path).replace('/', '\\')
 
 
 def updates(older, newer, after):
@@ -95,6 +128,7 @@ def main():
         older.write_bytes(offers.edited(exe.read_bytes(), trust))
         newer.write_bytes(offers.edited(exe.read_bytes(), trust | {now: after}))
         replays(exe)
+        backups(exe)
         updates(older, newer, after)
 
 
