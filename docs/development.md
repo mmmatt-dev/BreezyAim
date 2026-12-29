@@ -109,7 +109,7 @@ python3 tools/web.py --no-serve   # only build
 
 This compiles the same game to WebAssembly. It also needs `wasm-ld` from LLD, on PATH or in `.tools/lld-VERSION/bin` in the main checkout. `build/web` is a static site. Whatever hosts it should send the two headers that `tools/web.py` sends, which make the browser's clock finer.
 
-The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, and in the list in `web/main.js` if it suspends. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
+The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list of calls that wait there if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
 
 After changing any of this, play it in a headless Chromium. The test needs Node and the desktop build, which must replay the browser's run to the same digest. Give it a folder to keep pictures.
 
