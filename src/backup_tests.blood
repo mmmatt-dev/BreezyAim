@@ -398,7 +398,7 @@ test "the data folder can move, and is missed when it is gone" {
             std.sys.Fs.rename("$person/drive", "$person/away")?
             assert missing_folder() == .Some(new.clone())
             std.sys.Fs.make_dir_all(new)?
-            let third: Option<str> = try folder_command(new, json("{\"folder\":\"$person/third\"}"))
+            let third: Option<str> = try folder_command(new, json("{\"folder\":\"${person.replace("\\", "/")}/third\"}"))
             assert missing_folder() == .Some(new.clone()) && third.is_none()
             std.sys.Fs.remove_tree("$person/drive")?
             std.sys.Fs.rename("$person/away", "$person/drive")?
