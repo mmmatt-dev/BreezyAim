@@ -12,6 +12,18 @@ Replays keep mouse motion at 1000 Hz. A mouse at that rate or below is saved as 
 
 ## The file
 
+A `.breezy` replay begins with `BZY`, a version byte and the length of the scenario data as a little-endian 32-bit integer. The scenario data comes next, then the replay payload. Older binary `.aat` files and leaderboard submissions use the payload directly.
+
+| Version | Scenario data | Use |
+|---|---|---|
+| 2 | Empty | Private run. Resolve the variant ID in `runs/scenarios`. |
+| 2 | Zstd-compressed built-in ID and optional tuning as JSON | Shared replay. Rebuild the scenario using the built-in defaults or the supplied setup. |
+| 1 | Zstd-compressed scene as JSON | Shared replay with an embedded scenario, including older exports. |
+
+The variant ID in the payload must match the reconstructed scene exactly. Sharing falls back to embedding if an older definition or its tuning cannot be reproduced. Keep released built-in definitions available to the reader when changing the catalog. No network lookup is needed.
+
+### Replay payload
+
 `src/replay.blood` has the exact layout.
 
 | Part | Bytes in a minute | |
@@ -35,7 +47,7 @@ Unpacking a minute takes about 1.1 ms on one core as WebAssembly, and packing ab
 
 ## Shared replays
 
-A `.breezy` file is one run for other people, or a [scenario group](scenario-groups.md#the-file). A run has `BZY`, a version byte, the length of the scenario, the scenario in zstd, then the replay as above. The replay is the copy that leaderboards get, without the player's settings, computer and time played. A minute takes about 10 KB. `src/sharing.blood` has the exact layout.
+Use **Share replay** to send a run to someone. It makes a copy with the same payload as a leaderboard submission, without the player's settings, computer and time played. A [scenario group](scenario-groups.md#the-file) also uses `.breezy` but contains plain JSON. A minute takes about 10 KB. `src/sharing.blood` has the exact layout.
 
 These come from strangers, so opening one checks more than a saved replay needs:
 

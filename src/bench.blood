@@ -634,7 +634,7 @@ fn time_tools_in(folder: str, home: str, s: Saved) -> Vec<(str, Timing)>
     let id = s.meta.run.clone()
     let runs = Runs { folder: "$folder/runs" }
     if id == SAMPLE_RUN { std.sys.Fs.write("${runs.folder}/$id.aat", unpack(SAMPLE))? }
-    else { std.sys.Fs.copy_file("$home/runs/$id.aat", "${runs.folder}/$id.aat")? }
+    else { std.sys.Fs.copy_file(run_path("$home/runs", id)?, "${runs.folder}/$id.aat")? }
     write_scene(runs.folder, s.meta.rules.scene())?
     let run = s.replay(0, 0)?
     for name in "simulate load summary moments turns window_10ms".split(" ") {
@@ -663,7 +663,7 @@ fn time_tools_in(folder: str, home: str, s: Saved) -> Vec<(str, Timing)>
             let saved = runs.save(s.rules, look, run.score, s.events, "player")?
             let _ = results(runs, saved, run, entry)
             times.push(std.sys.Clock.now() - start)
-            std.sys.Fs.remove("${runs.folder}/${saved.run}.aat")?
+            std.sys.Fs.remove("${runs.folder}/${saved.run}$SHARED")?
             runs.rows.truncate(count)
         }
         times.sort()
@@ -692,7 +692,7 @@ fn choose_replay(home: str, runs: Runs, asked: Option<str>) -> str needs { std.s
     else if std.sys.Fs.exists(pin)? {
         let kept = std.json.Value.parse_bytes(std.sys.Fs.read(pin)?) ?? std.json.Value.Null
         run = text_arg(kept, "run") ?? ""
-        if std.sys.Fs.exists("${runs.folder}/$run.aat")? { return run }
+        if std.sys.Fs.exists(run_path(runs.folder, run)?)? { return run }
         run = ""
     }
     if run.is_empty() {

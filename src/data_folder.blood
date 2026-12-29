@@ -104,7 +104,7 @@ fn folder_report() -> FolderReport needs { std.sys.Env, std.sys.Fs } {
 
 fn count_runs(home: str) -> u64 needs { std.sys.Fs } {
     let n: u64 = 0
-    for file in std.sys.Fs.list("$home/runs") ?? { return 0 } { if file.name.ends_with(".aat") { n += 1 } }
+    for file in std.sys.Fs.list("$home/runs") ?? { return 0 } { if run_file(file.name) { n += 1 } }
     n
 }
 

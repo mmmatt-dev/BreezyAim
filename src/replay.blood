@@ -1,4 +1,4 @@
-/// The `.aat` file: one run, without its scenario. All numbers are little-endian.
+/// The replay payload inside `.breezy`, also used directly by leaderboards and older `.aat` files. All numbers are little-endian.
 ///
 /// | Bytes | |
 /// |---|---|

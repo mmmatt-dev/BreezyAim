@@ -48,7 +48,8 @@ fn web_restore(path: str, display: bool, how: Taking) -> str needs { std.tasks.T
 /// Write one saved run to a file for others.
 fn web_share(run: str) -> str needs { std.sys.Fs, Browser } fails { Problem, std.sys.IoError } {
     if !valid_run_id(run) { refuse("There is no such run")? }
-    let raw = saved("$WEB_HOME/runs/$run.aat")?
+    let source = saved("$WEB_HOME/runs/$run$SHARED") ?? saved("$WEB_HOME/runs/$run.aat")?
+    let raw = source.view_of()[library_offset(source)?..]
     let s = if is_old(raw) { open_old(run, raw)? } else {
         let head = read_head(raw)?
         let scene = scene_path("$WEB_HOME/runs", head.scene)

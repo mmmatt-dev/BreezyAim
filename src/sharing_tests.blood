@@ -10,7 +10,7 @@ priv fn packed_up(scene: [u8], replay: [u8]) -> Vec<u8> {
     let packed = std.compress.zstd.compress(scene)
     let out = std.bytes.Bytes.new()
     out.push_str("BZY")
-    out.push_byte(SHARED_FORMAT)
+    out.push_byte(EMBEDDED_FORMAT)
     out.push_u32_le(packed.len().to_u32())
     out.push_bytes(packed)
     out.push_bytes(replay)
@@ -66,6 +66,7 @@ test "what a player wrote about their own scenario isn't shared, but its name is
     let rules = make_rules(own, Setup { duration: .Some(1.0) }, 7, Look.defaults())?
     let run = simulate(rules, hold(900))
     let s = Saved { meta: Meta { run: "", rules: rules.clone(), look: "{}", summary: summarise(run.score), kind: "player", complete: true }, rules: rules.clone(), events: hold(900) }
+    assert s.shared()?.byte(3) == EMBEDDED_FORMAT
     let theirs = open_shared("", s.shared()?)?
     assert theirs.meta.rules.base.about.is_none() && theirs.meta.rules.base.name == "Late night warmup"
     assert theirs.meta.rules.scene().id() == rules.scene().id() && theirs.file_stem().starts_with("late-night-warmup-")
@@ -212,7 +213,7 @@ test "sharing twice keeps one file, and nothing opened from one becomes the play
             let loaded: Option<Saved> = try Runs { folder: "$friend/runs" }.load(file)
             assert loaded.is_none()
             assert Runs.open(friend)?.rows.is_empty() && !std.sys.Fs.exists("$friend/runs")? && !std.sys.Fs.exists("$friend/scenarios")?
-            for bad in ["$home/shared", "$home/none$SHARED", "$home/runs/${row.run}.aat"] { assert (try read_shared(bad)).is_err() }
+            for bad in ["$home/shared", "$home/none$SHARED", "$home/runs/${row.run}$SHARED"] { assert (try read_shared(bad)).is_err() }
             let newest = Runs.open(home)?.load("latest")?
             let odd: Option<str> = try share_run(home, newest, .Some("$home/run.exe"))
             assert odd.is_none() && !std.sys.Fs.exists("$home/run.exe")?
@@ -265,4 +266,57 @@ test "a shared replay opens from the scorecard's button, the desktop and a drop 
             assert Runs.open(friend)?.rows.is_empty() && library(friend)?.len() == breezy_bench().len()
         }
     } }
+}
+
+/// If a built-in changes, keep its old definition available to version 2 readers.
+test "built-in replay IDs keep their original rules" {
+    for pair in [("snapglide", "72f0a65b878bfc41d309"), ("snapglide-novice", "12731ce3bd6956623218"),
+        ("snapglide-easy", "c2b120a40a6114af4d52"), ("snapglide-hard", "e8a6065cfa57eb5eab35"),
+        ("swiftglide", "4eda8381e59206859988"), ("swiftglide-novice", "a657bf4a5e1000c5c0ef"),
+        ("swiftglide-easy", "ac9239b841e2caafde63"), ("swiftglide-hard", "60d31e6a2cedb75b5897"),
+        ("slowglide", "e29c40fb136d9aa50f6d"), ("slowglide-novice", "7887319c47e0f0b659e0"),
+        ("slowglide-easy", "3331c976330421164a05"), ("slowglide-hard", "5d597aec39766de3637d")] {
+        let ref = BuiltinReplay { id: pair.0.clone() }
+        assert ref.scene()?.id() == pair.1
+    }
+}
+
+test "adjusted built-ins travel by ID and tuning and only open with the exact variant" {
+    for base in breezy_bench() {
+        let setup = Setup { speed: 81.25, acceleration: 113.5, distance: 96.21, size: 87.75, duration: .Some(1.25),
+            elevation: .Some(5.1), shape: "pill", racing_line: .Some(true) }
+        let rules = make_rules(base, setup, 7, Look.defaults())?
+        let run = simulate(rules, hold(900))
+        let s = Saved { meta: Meta { run: "", rules: rules.clone(), look: "{}", summary: summarise(run.score), kind: "player", complete: true }, rules: rules.clone(), events: hold(900) }
+        let raw = s.shared()?
+        assert raw.byte(3) == SHARED_FORMAT && std.bytes.load_u32_le(raw, 4) < 200
+        assert open_shared("", raw)?.meta.rules.scene().id() == rules.variant
+        let wrong = BuiltinReplay { id: base.id.clone() ?? "" }
+        assert rejects(breezy_file(SHARED_FORMAT, std.compress.zstd.compress(std.bytes.of_str(std.json.encode(wrong))), replay_in(raw)))
+        assert rejects(breezy_file(SHARED_FORMAT, [], replay_in(raw)))
+        let changed = rules.clone()
+        changed.base.radius = whole(11)
+        assert changed.reference().is_none()
+    }
+}
+
+test "private breezy files and legacy runs restore together with one copy of a scenario" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("mixed-replays")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            lived_in(home)?
+            let row = keep(home, make_rules(breezy_bench()[0], Setup {}, 42, Look.defaults())?, hold(900), "player")?
+            assert rejects(std.sys.Fs.read("$home/runs/${row.run}$SHARED")?)
+            let backup = back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?
+            assert backup.runs == 4
+            let new = "$home/new"
+            assert restore(new, read_backup(backup.path)?, Chosen.portable(), .Keep)?.part("runs").added == 4
+            let runs = Runs.open(new)?
+            assert runs.rows.len() == 4 && std.sys.Fs.list("$new/runs/scenarios")?.len() == 1
+            let s = runs.load(row.run)?
+            assert s.meta.summary.digest == row.digest && s.shared()?.byte(3) == SHARED_FORMAT
+            let _ = s.replay(0, 0)?
+        }
+    }
 }

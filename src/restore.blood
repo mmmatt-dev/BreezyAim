@@ -205,10 +205,13 @@ fn Opened.restore_runs(o: Opened, home: str, how: Taking, mut t: PartReport, mut
         needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
     let scenes: Map<str, Scene> = Map.new()
     let runs: Vec<Held> = []
+    let ids: Set<str> = Set.new()
     let last = ""
     for f in o.files {
         if f.part != PART_RUNS { continue }
-        if f.path.ends_with(".aat") {
+        if run_file(f.path) {
+            // Two extensions for one run must never race each other during parallel restore.
+            if !ids.insert(run_of(f.path)) { r.skip(f.path, "Duplicate run ID"); continue }
             runs.push(f.clone())
             if std.text.cmp(f.path, last) is .Greater { last = f.path.clone() }
             continue
@@ -249,11 +252,11 @@ fn Opened.restore_runs(o: Opened, home: str, how: Taking, mut t: PartReport, mut
     }
 }
 
-priv fn run_of(path: str) -> str { path["runs/".len()..path.len() - 4].clone() }
+priv fn run_of(path: str) -> str { run_stem(path["runs/".len()..]) }
 
 fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, save: bool) -> Fate needs { std.sys.Fs } {
     let run = run_of(f.path)
-    let here = "$home/${f.path}"
+    let here = (try run_path("$home/runs", run)).ok() ?? { return .Different }
     let theirs = try { o.read(f)? } catch {
         Problem { message } => { return .Skipped { why: message.clone() } }
         // The drive with the backup may be gone.
@@ -272,6 +275,7 @@ fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, sa
     let fate = Fate.Added
     if mine is .Some(raw) {
         // One from a newer version of the game only looks damaged.
+        if raw.len() > 3 && raw.byte(0) == 'B' && raw.byte(3) > SHARED_FORMAT { return .Different }
         if raw.len() > 3 && raw.byte(0) == 'A' && raw.byte(1) == 'A' && raw.byte(2) == 'T' && raw.byte(3) != FORMAT { return .Different }
         if (try read_run(home, scenes, run, raw)).ok() is .Some(own) { return if own.same_run(good) { .Had } else { .Different } }
         fate = .Repaired
@@ -290,7 +294,8 @@ fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, sa
 }
 
 /// A run in either format, as `Runs.load` reads it, with its scenario from the backup or from here.
-priv fn read_run(home: str, scenes: Map<str, Scene>, run: str, raw: [u8]) -> Saved needs { std.sys.Fs } fails { Problem } {
+priv fn read_run(home: str, scenes: Map<str, Scene>, run: str, file: [u8]) -> Saved needs { std.sys.Fs } fails { Problem } {
+    let raw = file[library_offset(file)?..]
     let saved = if is_old(raw) { open_old(run, raw)? } else {
         let head = read_head(raw)?
         let scene = scenes.lookup(head.scene) ?? try { read_scene("$home/runs", head.scene)? } catch {

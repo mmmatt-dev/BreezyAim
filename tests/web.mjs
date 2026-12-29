@@ -134,7 +134,7 @@ try {
     // The desktop game must agree with what the browser saved.
     const [name, text, scene, about, title] = await run(`(async () => {
         const files = await import('./files.js')
-        const path = (await files.list()).find(p => p.endsWith('.aat'))
+        const path = (await files.list()).find(p => p.endsWith('.breezy'))
         const bytes = await files.read(path)
         const about = files.about(bytes), scene = new TextDecoder().decode(await files.read(files.sceneOf(about.scene)))
         return [path.split('/').pop(), btoa(Array.from(bytes, b => String.fromCharCode(b)).join('')), scene, about, await files.titled(about)]
@@ -142,7 +142,7 @@ try {
     mkdirSync(join(temp, 'home/runs/scenarios'), { recursive: true })
     writeFileSync(join(temp, 'home/runs/scenarios', `${about.scene}.json`), scene)
     writeFileSync(join(temp, 'home/runs', name), Buffer.from(text, 'base64'))
-    const replayed = JSON.parse(execFileSync(join(root, 'aim'), ['summary', name.replace('.aat', '')], { env: { ...process.env, AIM_HOME: join(temp, 'home') }, encoding: 'utf8' }))
+    const replayed = JSON.parse(execFileSync(join(root, 'aim'), ['summary', name.replace('.breezy', '')], { env: { ...process.env, AIM_HOME: join(temp, 'home') }, encoding: 'utf8' }))
     assert.equal(replayed.verified, true)
     assert.equal(replayed.complete, true)
     assert.equal(replayed.speed, 1000)
@@ -163,7 +163,7 @@ try {
     await until('the replay is downloaded', `!!window.shared`)
     await shoot('shared-replay')
     const [sharedName, sharedText] = await run('shared')
-    execFileSync(join(root, 'aim'), ['share', name.replace('.aat', ''), '--path', join(temp, 'own.breezy')], { env: { ...process.env, AIM_HOME: join(temp, 'home') } })
+    execFileSync(join(root, 'aim'), ['share', name.replace('.breezy', ''), '--path', join(temp, 'own.breezy')], { env: { ...process.env, AIM_HOME: join(temp, 'home') } })
     assert.ok(sharedName.startsWith(`${replayed.scenario.toLowerCase().replaceAll(' ', '-')}-`) && sharedName.endsWith('.breezy'), sharedName)
     assert.deepEqual(Buffer.from(sharedText, 'base64'), readFileSync(join(temp, 'own.breezy')))
 

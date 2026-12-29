@@ -160,7 +160,7 @@ test "the account page joins, hides the name, deletes a score and deletes the ac
         let home = fresh("account-page")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
         let row = played_in(home, "player")?
-        let settings = std.sys.Fs.read("$home/runs/${row.run}.aat")?
+        let settings = std.sys.Fs.read("$home/runs/${row.run}$SHARED")?
         provide { std.sys.Env.Fixed(quiet()) } {
             let scores = "{\"scores\":[{\"board\":\"72f0a65b878bfc41d309\",\"scenario\":\"Snapglide\",\"unit\":\"percent\",\"run\":\"${sha("r")[..32]}\",\"score\":50.5,\"at\":1,\"listed\":true,\"hidden\":false}],\"deleted\":[]}"
             let hidden = TAKES_PART.replace("\"shown_as\":\"Matt\"", "\"shown_as\":\"Player 7\"").replace("\"anonymous\":false", "\"anonymous\":true")
@@ -187,7 +187,7 @@ test "the account page joins, hides the name, deletes a score and deletes the ac
             let changes = asked.filter { a => !a.starts_with("GET") }
             assert std.text.join(changes, ", ") == "PATCH /api/me logged in, PATCH /api/me logged in, DELETE /api/scores/72f0a65b878bfc41d309 logged in, DELETE /api/account logged in"
         }
-        assert std.sys.Fs.read("$home/runs/${row.run}.aat")? == settings && Runs.open(home)?.rows.len() == 1
+        assert std.sys.Fs.read("$home/runs/${row.run}$SHARED")? == settings && Runs.open(home)?.rows.len() == 1
         // Nothing of the login is left on this computer either.
         assert std.sys.Fs.list("$home/online")?.is_empty()
     } }
