@@ -1275,6 +1275,19 @@ test "the GPU draws every screen" {
             g.draw_run(run)
             viewer.draw(mut g.canvas, .None)
             g.keep(mut booth, folder, "viewer-keys")?
+            // The widest presets, one being typed, then one that can't be used.
+            viewer.slow_presets = [1, 12, 33, 99]
+            viewer.zoom_presets = [150, 1275, 400, 2000]
+            viewer.zoom_rate = 1
+            for name in ["viewer-presets", "viewer-preset-edit", "viewer-preset-typed", "viewer-preset-refused"] {
+                if name == "viewer-preset-edit" { viewer.press_preset(.ZoomPreset { n: 1 }, true) }
+                if name == "viewer-preset-typed" { for k in [50u32, 46, 53] { viewer.type_preset(k, k.to_u8(), false) } }
+                if name == "viewer-preset-refused" { for k in [BACKSPACE, BACKSPACE, BACKSPACE, 53, 48, RETURN] { viewer.type_preset(k, if k < 127 { k.to_u8() } else { 0 }, false) } }
+                g.start_canvas()
+                g.draw_run(run)
+                viewer.draw(mut g.canvas, .None)
+                g.keep(mut booth, folder, name)?
+            }
             let lesson = breezy_bench()[0].guide()?
             let normal = lesson.config(g.look, lesson.cues[0].seed)?
             let takes = lesson.takes(g.look)?
@@ -1785,11 +1798,11 @@ test "zoom toggles with a click, holds with its key and magnifies the middle" {
     v.input(key(RIGHT_KEY), p)
     v.input(.KeyUp { sym: RIGHT_KEY, at: 0 }, p)
     assert v.zoomed() && v.ns == 5 * MS
-    for i in 0..ZOOM_TIMES.len() {
+    for i in 0..ZOOM_PRESETS.len() {
         assert v.zoom_rate == i
         let near = camera(0.0, 0.0, v.fov(103.0), 1280.0, 720.0)
         let far = camera(0.0, 0.0, 103.0, 1280.0, 720.0)
-        assert std.f64.abs(near.fx / far.fx - ZOOM_TIMES[i].to_f64()) < 0.000001
+        assert std.f64.abs(near.fx / far.fx - ZOOM_PRESETS[i].to_f64() / 100.0) < 0.000001
         v.input(tap(LEVEL_X + 10.0, 15.0), p)
     }
     v.input(.KeyUp { sym: 'g', at: 0 }, p)
@@ -1808,7 +1821,7 @@ test "zoom toggles with a click, holds with its key and magnifies the middle" {
 test "replay cog selects slow motion speed and zoom level directly and shares them with the toolbar" {
     let p = Place { x: 0.0, y: 0.0, s: 1.0 }
     let v = Viewer { end: 10000 * MS }
-    for i in 0..SLOW_PERCENT.len() {
+    for i in 0..SLOW_PRESETS.len() {
         v.input(tap(560.0, 16.0), p)
         v.input(tap(133.0, -162.0), p)
         v.input(tap(preset_x(i) + 28.0, SLOW_Y + 10.0), p)
@@ -1820,7 +1833,7 @@ test "replay cog selects slow motion speed and zoom level directly and shares th
         v.input(key('f'), p)
         v.tick(1000 * MS)
         v.input(.KeyUp { sym: 'f', at: 0 }, p)
-        assert v.ns - before == SLOW_PERCENT[i] * 10 * MS && !v.running()
+        assert v.ns - before == SLOW_PRESETS[i] * 10 * MS && !v.running()
     }
     v.input(tap(RATE_X + 10.0, 15.0), p)
     v.input(tap(LEVEL_X + 10.0, 15.0), p)
@@ -1841,11 +1854,6 @@ test "replay shortcuts can be changed, swapped, saved and reset" {
         assert v.keys[0] == 'h' && v.keys[10] == SPACE
         save_replay_keys(home, v.keys)?
         assert replay_keys(home) == v.keys
-        save_slow_rate(home, 3)?
-        assert replay_slow_rate(home) == 3
-        assert replay_zoom_rate(home) == 0
-        save_zoom_rate(home, 2)?
-        assert replay_zoom_rate(home) == 2
         std.sys.Fs.remove("$home/replay-bindings.json")?
         std.sys.Fs.write_atomic("$home/replay-shortcuts.json", "[32,1,2,3,4,5,6,7,8,9,10,102,104,103]")?
         let migrated = replay_keys(home)
@@ -1863,6 +1871,61 @@ test "replay shortcuts can be changed, swapped, saved and reset" {
         assert v.keys == REPLAY_KEYS
         v.input(key(ESCAPE), p)
         assert !v.settings
+    }
+}
+
+test "replay presets can be typed, refused, reset and saved" {
+    provide { std.sys.Host } {
+        let home = fresh("presets")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let p = Place { x: 0.0, y: 0.0, s: 1.0 }
+        let v = Viewer { end: 10000 * MS, settings: true }
+        let slow = tap(preset_x(1) + 28.0, SLOW_Y + 10.0)
+        let zoom = tap(preset_x(2) + 28.0, ZOOM_Y + 10.0)
+        // The first click on another preset only selects it.
+        v.input(zoom, p)
+        assert v.zoom_rate == 2 && v.editing == Act.None
+        v.input(zoom, p)
+        for k in "2.5".chars() { v.input(key(k), p) }
+        v.input(key(RETURN), p)
+        assert v.zoom_presets == [200, 300, 250, 600] && v.editing == Act.None && v.settings
+        // The first key replaces the old value. Letters, a second point and a third decimal don't go in.
+        v.input(slow, p)
+        for k in "h0..333".chars() { v.input(key(k), p) }
+        assert v.typed == "0.33" && !v.hidden
+        // Leaving keeps it, and Escape doesn't close the settings.
+        v.input(zoom, p)
+        assert v.slow_presets == [10, 33, 50, 75] && v.editing == Act.ZoomPreset { n: 2 }
+        v.input(key('9'), p)
+        v.input(key(ESCAPE), p)
+        assert v.zoom_presets[2] == 250 && v.settings
+        for bad in ["0", "1", "21", "3", "."] {
+            v.input(zoom, p)
+            for k in bad.chars() { v.input(key(k), p) }
+            v.input(key(RETURN), p)
+            assert v.editing != Act.None && !v.refused.is_empty()
+            v.input(.Blur, p)
+            assert v.editing == Act.None && v.refused.is_empty() && v.zoom_presets[2] == 250
+        }
+        save_presets(home, v.chosen_presets())?
+        let next = Viewer { end: 10000 * MS }
+        next.load_presets(home)
+        assert next.chosen_presets() == v.chosen_presets()
+        v.input(tap(246.0, -25.0), p)
+        let usual = Viewer { end: 10000 * MS }
+        assert v.chosen_presets() == usual.chosen_presets()
+        // A preset outside its range, as in a damaged file.
+        std.sys.Fs.write_atomic("$home/replay-presets.json", "{\"slow\":[10,0,50,75],\"zoom\":[200,300,400,600],\"slow_rate\":2,\"zoom_rate\":2}")?
+        let damaged = Viewer { end: 10000 * MS }
+        damaged.load_presets(home)
+        assert damaged.chosen_presets() == usual.chosen_presets()
+        // Saved before presets could be changed.
+        std.sys.Fs.remove("$home/replay-presets.json")?
+        std.sys.Fs.write_atomic("$home/replay-slow.json", "75")?
+        std.sys.Fs.write_atomic("$home/replay-zoom.json", "4")?
+        let older = Viewer { end: 10000 * MS }
+        older.load_presets(home)
+        assert older.slow_rate == 3 && older.zoom_rate == 2 && older.zoom_presets == ZOOM_PRESETS
     }
 }
 

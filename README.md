@@ -59,7 +59,9 @@ Click **Slow Motion** to watch at a fraction of your current speed (0.25× by de
 
 Click **Zoom** or hold **G** to magnify the view around your crosshair (2× by default). It works while paused too, and the crosshair stays the same size so it doesn't cover the target.
 
-Open the cog to choose the **Slow motion speed** (0.1×, 0.25×, 0.5× or 0.75×) and **Zoom level** (2×, 3×, 4× or 6×). You can also click the value beside either button to cycle through its presets. Your choices apply to all replays and survive restarts.
+Open the cog to choose the **Slow motion speed** (0.1×, 0.25×, 0.5× or 0.75×) and **Zoom level** (2×, 3×, 4× or 6×). To change a preset, click it again once it's selected and type a value: 0.01 to 0.99 for slow motion, or 1.1 to 20 for zoom. **Reset presets** brings back the originals. You can also click the value beside either button to cycle through its presets. Your choices apply to all replays and survive restarts.
+
+![Replay settings with a zoom preset being changed to 2.5x](docs/images/replay-presets.png)
 
 **Space** plays or pauses. Tap **Left / Right** to step back or forward 5 ms. Hold either arrow to move at 1× speed and release to pause. **H** hides the controls and **Esc** goes back. The cog lets you change shortcuts. The slow motion and zoom buttons show your current keys.
 
