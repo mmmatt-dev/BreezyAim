@@ -79,7 +79,7 @@ export async function exportAccount(request: Request, env: Env) {
     const [player, identities, tokens, logins, runs, deleted, groups, replaced] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, name_from, created, leaderboards, chosen, anonymous, profile, banned, hour AS upload_hour, uploads AS uploads_in_hour FROM players WHERE id = ?').bind(id),
         env.DB.prepare('SELECT provider, account, name FROM identities WHERE player = ?').bind(id),
-        env.DB.prepare('SELECT created FROM tokens WHERE player = ? ORDER BY created').bind(id),
+        env.DB.prepare('SELECT created, expires FROM tokens WHERE player = ? ORDER BY created').bind(id),
         env.DB.prepare('SELECT expires, provider, account, name FROM logins WHERE player = ?').bind(id),
         env.DB.prepare(`SELECT r.id AS run, r.board, b.name AS scenario, b.unit, r.score, r.format, r.created, r.best AS listed, r.hidden FROM runs r JOIN boards b ON b.id = r.board
             WHERE r.player = ? ORDER BY r.created`).bind(id),

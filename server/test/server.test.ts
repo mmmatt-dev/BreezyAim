@@ -1,86 +1,14 @@
-// Runs the real Worker and database locally, with a stand-in for Discord.
+// Runs the real Worker and database locally, with stand-ins for Discord and Steam (`local.ts`).
 import { getPlatformProxy } from 'wrangler'
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { AWKWARD, base, boardId, call, folder, from, inBrowser, logIn, nextAddress, publish, run, sample, scene, sha, start, steamAnswer, steamBase, stop, stored, who } from './local.ts'
 
 const here = path.join(import.meta.dirname, '..')
-const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146720Z-8596c2.aat'))
-const boardId = sample.toString('hex', 4, 14)
-const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
-const sha = (data: string | Buffer) => createHash('sha256').update(data).digest()
-/** Players choose their own names. */
-const AWKWARD = '"><script>x</script>&'
-let nameless = false, discord: Server, steam: Server, worker: ChildProcess, base = '', steamBase = '', folder = ''
-
-/** The tests send more than one address may. Each gets its own, as Cloudflare would say it. */
-const realFetch = globalThis.fetch
-let address = '192.0.2.1'
-globalThis.fetch = (where, init) => realFetch(where, { ...init, headers: { 'cf-connecting-ip': address, ...init?.headers as Record<string, string> } })
-beforeEach(() => { address = `192.0.2.${1 + Number(address.split('.')[3])}` })
-
-/** The sample as another play of the same scenario, with its own seed. */
-function run(percent: number, seed: number, change: (raw: Buffer) => void = () => {}) {
-    const raw = Buffer.from(sample)
-    raw.writeBigUInt64LE(BigInt(seed), 14)
-    raw.writeDoubleLE(percent, 47)
-    change(raw)
-    sha(raw.subarray(0, -8)).copy(raw, raw.length - 8, 0, 8)
-    return raw
-}
-
-const listen = (server: Server) => new Promise<number>(done => server.listen(0, '127.0.0.1', () => done((server.address() as AddressInfo).port)))
-async function call(method: string, where: string, token = '', body?: Buffer | object) {
-    const answer = await fetch(base + where, { method, headers: token ? { authorization: `Bearer ${token}` } : {},
-        body: body === undefined ? undefined : Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) })
-    return { status: answer.status, body: await answer.json() as any }
-}
-
-const steamSignature = (answer: URLSearchParams) => sha(answer.get('openid.signed')!.split(',').map(key => `${key}:${answer.get(`openid.${key}`)}`).join('\n')).toString('base64')
-/** Where Steam sends the browser after a login. */
-function steamAnswer(away: URL, account: string) {
-    const back = new URL(away.searchParams.get('openid.return_to')!), id = `${steamBase}/openid/id/${account}`
-    assert.equal(back.origin, away.searchParams.get('openid.realm'))
-    const answer: Record<string, string> = {
-        ns: 'http://specs.openid.net/auth/2.0', mode: 'id_res', op_endpoint: `${steamBase}/openid/login`, claimed_id: id, identity: id, return_to: back.href,
-        response_nonce: `${new Date().toISOString().slice(0, 19)}Z${randomBytes(6).toString('hex')}`, assoc_handle: '1234567890', signed: 'signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle',
-    }
-    for (const [key, value] of Object.entries(answer)) back.searchParams.set(`openid.${key}`, value)
-    back.searchParams.set('openid.sig', steamSignature(back.searchParams))
-    return back.href
-}
-
-/** Log in with a provider in a browser. Returns the page it ends on. */
-async function inBrowser(provider: string, account: string, code: string, more = '') {
-    // Games from before Steam don't say which one.
-    const begun = await fetch(`${base}/login?code=${code}${provider === 'discord' ? '' : `&with=${provider}`}${more}`, { redirect: 'manual' })
-    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!, away = new URL(begun.headers.get('location')!)
-    const back = provider === 'steam' ? steamAnswer(away, account) : `${base}/login/discord?code=${account}&state=${away.searchParams.get('state')}`
-    return (await fetch(back, { headers: { cookie } })).text()
-}
-
-/** What a browser and the game do between them. The account's name is its ID. */
-async function logIn(account: string, provider = 'discord') {
-    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
-    const page = await inBrowser(provider, account, code)
-    assert.ok(page.includes(`${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()), page)
-    assert.match(page, /Logging in makes nothing public.*separate choice/, 'says what logging in does')
-    assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true })
-    const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)![1]!
-    const confirmed = await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
-    assert.equal(confirmed.status, 200)
-    const { body } = await call('POST', '/login/token', '', { secret })
-    assert.ok(body.player)
-    assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true }, 'a login gives one token')
-    return body.token as string
-}
 
 /** Log in and join the leaderboards. */
 async function join(account: string) {
@@ -90,79 +18,14 @@ async function join(account: string) {
 }
 const idOf = async (token: string) => (await call('GET', '/api/me', token)).body.player_id as number
 const shown = async () => (await call('GET', `/api/boards/${boardId}`)).body.entries.map((e: any) => [e.player, e.score])
-const publish = async () => assert.equal((await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)).status, 200)
 const watch = async (id: string) => (await fetch(`${base}/api/runs/${id}`)).status
 
 /** Everything counted so far, but not by day. */
 const counted = () => stored(async env => Object.fromEntries((await env.DB.prepare('SELECT kind, name, sum(people) AS people, sum(uses) AS uses FROM usage GROUP BY kind, name').all<any>()).results.map(row => [`${row.kind} ${row.name}`, [row.people, row.uses]])))
 
-/** Look at or change what the server has stored. */
-async function stored<T>(look: (env: Env) => Promise<T>) {
-    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
-    try { return await look(proxy.env) } finally { await proxy.dispose() }
-}
-
-before(async () => {
-    discord = createServer(async (request, answer) => {
-        let body = ''
-        for await (const part of request) body += part
-        const form = new URLSearchParams(body)
-        const send = (status: number, value: object) => answer.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
-        if (request.url === '/api/v10/oauth2/token') {
-            const right = request.headers.authorization === `Basic ${Buffer.from('app:hush').toString('base64')}` && form.get('redirect_uri') === `${base}/login/discord`
-            return send(right && form.get('code') !== 'bad' ? 200 : 400, { access_token: form.get('code') })
-        }
-        const id = request.headers.authorization!.slice('Bearer '.length)
-        send(200, { id, username: `user${id}`, global_name: id === '77' ? AWKWARD : `Player ${id}` })
-    })
-    const fake = `http://127.0.0.1:${await listen(discord)}`
-    steam = createServer(async (request, answer) => {
-        let body = ''
-        for await (const part of request) body += part
-        const url = new URL(request.url!, steamBase)
-        if (url.pathname === '/openid/login') {
-            const said = new URLSearchParams(body)
-            const right = request.method === 'POST' && said.get('openid.mode') === 'check_authentication'
-            // Steam signs the mode it answered with.
-            said.set('openid.mode', 'id_res')
-            return answer.end(`ns:http://specs.openid.net/auth/2.0\nis_valid:${right && steamSignature(said) === said.get('openid.sig')}\n`)
-        }
-        const id = url.searchParams.get('steamids')!
-        if (url.pathname !== '/ISteamUser/GetPlayerSummaries/v2/' || url.searchParams.get('key') !== 'steamkey') return answer.writeHead(403).end()
-        answer.setHeader('content-type', 'application/json')
-        answer.end(JSON.stringify({ response: { players: nameless ? [] : [{ steamid: id, personaname: `Gamer ${Number(id.slice(-6))}` }] } }))
-    })
-    steamBase = `http://127.0.0.1:${await listen(steam)}`
-    const spare = createServer(), port = await listen(spare)
-    await new Promise(done => spare.close(done))
-    base = `http://127.0.0.1:${port}`
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'breezyaim-server-'))
-    const secrets = path.join(folder, 'env')
-    fs.writeFileSync(secrets, `DISCORD_CLIENT_SECRET=hush\nDISCORD_CLIENT_ID=app\nADMINS=1\nDISCORD_URL=${fake}\nSTEAM_URL=${steamBase}\nSTEAM_API_URL=${steamBase}\nSTEAM_API_KEY=steamkey\n`)
-    const wrangler = path.join(here, 'node_modules/wrangler/bin/wrangler.js')
-    const options = { cwd: here, env: { ...process.env, CI: '1' } }
-    const said: string[] = []
-    const migrate = spawn(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', folder], options)
-    for (const stream of [migrate.stdout, migrate.stderr]) stream.on('data', d => said.push(String(d)))
-    assert.equal(await new Promise(done => migrate.on('close', done)), 0, said.join(''))
-    const viewer = fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8')
-    await stored(env => Promise.all(['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json',
-        'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md', 'replay/index.html', 'replay/replay.wasm'].map(name => env.RELEASES.put(name, name === 'replay/index.html' ? viewer : 'MZ pretend'))))
-    worker = spawn(process.execPath, [wrangler, 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', folder, '--env-file', secrets, '--show-interactive-dev-session=false'], options)
-    for (const stream of [worker.stdout!, worker.stderr!]) stream.on('data', d => said.push(String(d)))
-    for (let i = 0; ; i++) {
-        if ((await fetch(`${base}/api/boards`).catch(() => null))?.ok) break
-        if (i > 200 || worker.exitCode !== null) throw new Error(said.join(''))
-        await new Promise(done => setTimeout(done, 100))
-    }
-})
-
-after(async () => {
-    discord?.close()
-    steam?.close()
-    if (worker && worker.exitCode === null) { worker.kill('SIGINT'); await new Promise(done => worker.on('close', done)) }
-    if (folder) fs.rmSync(folder, { recursive: true, force: true })
-})
+before(start)
+after(stop)
+beforeEach(nextAddress)
 
 test('from login to a moderated leaderboard', async () => {
     const [admin, ann, bob] = [await logIn('1'), await join('2'), await join('3')]
@@ -918,9 +781,9 @@ test('Steam logs players in by itself, and its answers are checked', async () =>
         'a wrong signature': a => a.set('openid.sig', 'forged'),
     }
     for (const [what, change] of Object.entries(bad)) assert.equal(await forge(change), 502, what)
-    nameless = true
+    who.nameless = true
     assert.equal(await forge(() => {}), 502, 'no name')
-    nameless = false
+    who.nameless = false
     assert.equal((await fetch(`${base}/login?with=myspace&code=${'a'.repeat(64)}`)).status, 400)
 })
 
@@ -1178,7 +1041,7 @@ test('made-up reports have limits', async () => {
     let last = 0
     for (let i = 0; i < 45 && last !== 429; i++) last = (await send(`9.0.${i}`)).status
     assert.equal(last, 429)
-    address = '203.0.113.1'
+    from.address = '203.0.113.1'
     for (let i = 100; i < 125; i++) assert.equal((await send(`9.0.${i}`)).status, 200)
     const versions = Object.keys(await counted()).filter(name => name.startsWith('version'))
     assert.equal(versions.length, 40)
