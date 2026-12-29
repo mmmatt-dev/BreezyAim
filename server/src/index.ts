@@ -14,7 +14,8 @@ const KEPT = 3
 const HOUR = 3_600_000
 
 async function boards(env: Env) {
-    const { results } = await env.DB.prepare('SELECT id, name, unit, duration AS duration_ms FROM boards ORDER BY name').all()
+    // A new version of a scenario keeps its name. The website shows the newest first.
+    const { results } = await env.DB.prepare('SELECT id, name, unit, duration AS duration_ms FROM boards ORDER BY name, created DESC').all()
     return json(results, { 'cache-control': 'public, max-age=60' })
 }
 
