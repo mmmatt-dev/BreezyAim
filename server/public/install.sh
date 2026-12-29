@@ -1,12 +1,12 @@
 #!/bin/sh
 # Install or update BreezyAim on Linux, for this user only. It needs no root.
 #
-#   curl -fsSL https://breezyaim.mmmattaus.workers.dev/install.sh | sh
+#   curl -fsSL https://breezyaim.com/install.sh | sh
 #   sh install.sh               from the unpacked download, install that instead
 #   sh install.sh --uninstall   take it off again. Runs and settings stay in ~/.local/share/breezyaim
 set -eu
 
-site=${BREEZYAIM_SITE:-https://breezyaim.mmmattaus.workers.dev}
+site=${BREEZYAIM_SITE:-https://breezyaim.com}
 
 stop() { echo "BreezyAim: $*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
@@ -64,12 +64,12 @@ Categories=Game;
 MimeType=x-scheme-handler/breezyaim;application/x-breezyaim-replay;
 StartupNotify=false
 END
-    # Replays that players send each other.
+    # Replays and scenario groups that players send each other.
     cat > "$kind" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-breezyaim-replay">
-    <comment>BreezyAim replay</comment>
+    <comment>BreezyAim file</comment>
     <icon name="breezyaim"/>
     <glob pattern="*.breezy"/>
   </mime-type>

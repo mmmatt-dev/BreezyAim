@@ -214,6 +214,9 @@ pub fn Window.offer(mut w: Window, words: str) needs { System, std.Unsafe } fail
     if std.os.target() is .Wasm { web.Page.offer(std.bytes.of_str(words)) } else if std.os.target() is .MacOs { w.mac[0].offer(words) } else if std.os.target() is .Windows { w.windows[0].offer(words) } else { w.linux[0].offer(words)? }
 }
 
+/// Give the player a file. Only in a browser tab, which has no folder to save it in.
+pub fn Window.download(w: Window, name: str, bytes: [u8]) needs { System } { if std.os.target() is .Wasm { web.Page.download(std.bytes.of_str(name), bytes) } }
+
 /// The path of the file dropped last.
 pub fn Window.dropped(w: Window) -> str needs { System } { if std.os.target() is .Wasm { web.dropped() } else if std.os.target() is .MacOs { w.mac[0].dropped.clone() } else if std.os.target() is .Windows { w.windows[0].dropped.clone() } else { w.linux[0].dropped.clone() } }
 

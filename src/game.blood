@@ -38,6 +38,8 @@ struct Game {
     graph: bool = false, show_mouse: bool = false
     /// The aimbot key is down.
     helping: bool = false
+    /// Until when in the run, in nanoseconds, to keep saying that the aimbot voids the score after its key is let go.
+    warn_until: u64 = 0
     movement: bool = false, walking: [bool; 4] = [false; 4]
     /// The monitors' names, as of the last look.
     monitors: Vec<str> = []
@@ -57,12 +59,14 @@ struct Game {
     images: [str; 3], usable: [bool; 3] = [false; 3]
     /// What the canvas shows, if it is a run, and how many pictures of one there have been.
     sight: Option<Sight> = .None, drawn: u64 = 0
+    /// The run in play, if it has a racing line, and the path ahead of its target.
+    course: Option<Config> = .None, racing: RacingLine = RacingLine {}
 }
 
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
-    aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], usable: [bool; 3]
+    aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -311,6 +315,7 @@ fn Game.press(mut g: Game, mut events: Vec<Input>, e: screen.Event, elapsed: u64
         g.record(mut events, button_input(p.at, 1, p.down), elapsed)
     } else if p.code == g.look.keys[AIMBOT] {
         if p.down != g.helping { g.record(mut events, button_input(p.at, AIM_BOT, p.down), elapsed) }
+        if g.helping && !p.down { g.warn_until = elapsed * MS + WARN_NS }
         g.helping = p.down
     } else if p.code == g.look.keys[RELOAD] {
         if p.down { g.record(mut events, button_input(p.at, AIM_RELOAD, true), elapsed) }
@@ -333,7 +338,10 @@ fn Game.pause_inputs(mut g: Game, mut events: Vec<Input>, scored: u64) -> u64 ne
     g.end_watch()
     g.stop()
     if g.mode != MODE_WATCH { g.record(mut events, button_input(g.origin + elapsed * MS, 1, false), elapsed) }
-    if g.helping { g.record(mut events, button_input(g.origin + elapsed * MS, AIM_BOT, false), elapsed) }
+    if g.helping {
+        g.record(mut events, button_input(g.origin + elapsed * MS, AIM_BOT, false), elapsed)
+        g.warn_until = elapsed * MS + WARN_NS
+    }
     g.helping = false
     for i in 0..4u64 {
         if g.walking[i] { g.record(mut events, button_input(g.origin + elapsed * MS, WALK + i.to_u32(), false), elapsed) }
@@ -355,11 +363,12 @@ fn Game.set_off(mut g: Game, mut events: Vec<Input>, elapsed: u64, firing: bool)
             if g.walking[i] { g.record(mut events, button_input(g.origin + elapsed * MS, WALK + i.to_u32(), true), elapsed) }
         }
     }
+    if playing && g.helping { g.record(mut events, button_input(g.origin + elapsed * MS, AIM_BOT, true), elapsed) }
     if playing && firing { g.record(mut events, button_input(g.origin + elapsed * MS, 1, true), elapsed) }
 }
 
 /// The ready screen, which shows the run before it starts. The clocks wait until the player starts or leaves.
-fn Game.stand_by(mut g: Game, mut events: Vec<Input>, first: Run, title: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+fn Game.stand_by(mut g: Game, mut events: Vec<Input>, first: Run, c: Config, title: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     g.stop()
     let ed = Editor {}
     g.draw_stand_by(first, title)?
@@ -403,6 +412,7 @@ fn Game.stand_by(mut g: Game, mut events: Vec<Input>, first: Run, title: str) ne
         let start = g.look.pressed(e, START)
         let fired = g.look.pressed(e, FIRE)
         let settings = e is .Key { sym: ESCAPE, repeat: false, .. }
+        let preview = g.mode != MODE_WATCH && g.look.pressed(e, PREVIEW)
         if settings && g.mode == MODE_SESSION { g.to_list = true; return }
         if act != Act.None {
             ed = Editor {}
@@ -412,14 +422,30 @@ fn Game.stand_by(mut g: Game, mut events: Vec<Input>, first: Run, title: str) ne
             if act is .Edit {
                 ed.start(.Seed, "${first.seed}")
                 g.walking = [false; 4]
+                g.helping = false
                 g.draw_ready(first, title, ed)?
                 continue
             }
             if act is .Restart { g.restart_with(.Random); return }
             settings = act is .Open
+            preview = act is .Preview
             if act is .ToList { g.to_list = true; return }
         }
         if !settings && g.wants_restart(e, first.seed) { return }
+        if preview {
+            g.preview_first(c, title)?
+            if g.closed || g.to_list { return }
+            g.draw_stand_by(first, title)?
+            g.sound.rest(g.look)
+            continue
+        }
+        // Holding the aimbot key while starting counts, like the movement keys.
+        if g.mode != MODE_WATCH {
+            let held = g.helping
+            if act == Act.None && press_of(e) is .Some(p) && p.code == g.look.keys[AIMBOT] { g.helping = p.down }
+            if settings || e is .Blur { g.helping = false }
+            if held != g.helping && !settings { g.draw_stand_by(first, title)? }
+        }
         if g.movement && g.mode != MODE_WATCH {
             if press_of(e) is .Some(p) {
                 for i in 0..4u64 { if p.code == g.look.keys[FORWARD + i] { g.walking[i] = p.down } }
@@ -437,6 +463,8 @@ fn Game.prepare(mut g: Game, c: Config, mode: u32) {
     g.walking = [false; 4]
     g.mode = mode
     g.duration = c.duration
+    g.course = if c.line { .Some(c.clone()) } else { .None }
+    g.racing = RacingLine {}
     g.shape = c.shape
     g.last_apply = 0
     g.now = 0
@@ -446,6 +474,7 @@ fn Game.prepare(mut g: Game, c: Config, mode: u32) {
     g.to_list = false
     g.restart = .Default
     g.helping = false
+    g.warn_until = 0
     g.look.sensitivity = c.sensitivity
     g.look.fov = c.fov
 }
@@ -454,7 +483,7 @@ fn Game.prepare(mut g: Game, c: Config, mode: u32) {
 fn Game.ready(mut g: Game, mut events: Vec<Input>, c: Config, mode: u32, title: str) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     g.prepare(c, mode)
     g.title(title)
-    g.stand_by(mut events, Run.new(c), title)?
+    g.stand_by(mut events, Run.new(c), c, title)?
     !g.closed && !g.to_list
 }
 
@@ -667,7 +696,7 @@ fn Game.picture(mut g: Game, run: Run) {
     let size = if g.desk.is_empty() { (1280u32, 720u32) } else { g.desk[0].window.size() }
     let density = if g.desk.is_empty() { 1.0 } else { g.desk[0].window.density() }
     let sight = Sight {
-        aim: run.aim, target: run.target, elapsed: run.score.elapsed, hit: run.score.hit, assisted: run.assisted, mode: g.mode, duration: g.duration, shape: g.shape, meter: g.pace.since
+        aim: run.aim, target: run.target, elapsed: run.score.elapsed, hit: run.score.hit, assisted: run.assisted, warned: g.warns(), mode: g.mode, duration: g.duration, shape: g.shape, meter: g.pace.since
         size: size, density: density, fov: g.look.fov, choices: g.look.choices, numbers: g.look.numbers, usable: g.usable
     }
     if g.sight is .Some(previous) && previous == sight { return }
@@ -690,7 +719,14 @@ fn Game.draw_scene(mut g: Game, run: Run, trail: [Aim], meter_top: f64) {
     if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
     if run.magazine > 0.0 { g.canvas.magazine(run) }
     g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top }, g.pace.text)
+    if g.warns() { g.canvas.toast("Aimbot runs aren't scored", g.look) }
 }
+
+/// How long the aimbot's warning stays after its key is let go.
+const WARN_NS: u64 = 3000 * MS
+
+/// Whether to say that the aimbot voids the score. Previews and replays use it on purpose.
+fn Game.warns(g: Game) -> bool { (g.mode == MODE_PLAY || g.mode == MODE_SESSION) && (g.helping || g.now < g.warn_until) }
 
 fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
     let view = camera(run.aim.yaw, run.aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
@@ -699,6 +735,7 @@ fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
     if run.score.movement { view.boundary = run.limit / run.room_unit }
     g.canvas.room(view, g.look, g.usable)
     let on = run.on_target()
+    if bars { g.draw_racing_line(view, run) }
     if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if bars { .Some(1.0) } else { .None }) } else { g.draw_foes(run, bars) }
     if !trail.is_empty() { g.draw_trail(run.aim, trail) }
     g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, on, g.canvas.d)

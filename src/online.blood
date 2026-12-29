@@ -1,10 +1,12 @@
-/// Leaderboards on the server in `server/`. Runs only go there while the player is logged in, with automatic personal best uploads.
+/// Leaderboards and shared groups on the server in `server/`. Runs only go there while the player is logged in, with automatic personal best uploads.
 ///
 /// Requests go through the system's `curl`, because Blood's own TLS has not been audited yet.
 namespace aim
 
 /// Where the leaderboards are. `AIM_SERVER` names another.
-const SERVER: str = "https://breezyaim.mmmattaus.workers.dev"
+const SERVER: str = "https://breezyaim.com"
+/// Still serves the same site. Games from before the move use it.
+const OLD_SERVER: str = "https://breezyaim.mmmattaus.workers.dev"
 const LOGIN_WAIT_MS: u64 = 600000
 const LOGIN_ASK_MS: u64 = 2000
 
@@ -26,8 +28,11 @@ fn is_local(server: str) -> bool {
     false
 }
 
-/// The header with this server's token. Each server has its own, so that none is ever sent another's.
-fn Online.token_path(o: Online) -> str { "${o.home}/online/${sha(o.server)[0..16]}.header" }
+/// Both official addresses serve the same Worker. Keep the original key for logins and pending uploads.
+fn Online.token_path(o: Online) -> str {
+    let key = if o.server == SERVER { OLD_SERVER.clone() } else { o.server.clone() }
+    "${o.home}/online/${sha(key)[0..16]}.header"
+}
 
 /// A file that other users of this computer cannot read.
 fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -146,6 +151,41 @@ fn Online.submit(o: Online, s: Saved, login: str) -> str needs { std.sys.Fs, std
     std.text.from_utf8_lossy(o.send_as("POST", "/api/runs$points", .Some(s.public_copy()), login)?)
 }
 
+/// What the server takes. A file can be larger.
+const MOST_LINKED: u64 = 524288
+
+/// Put one of the player's groups behind a link, or its newest version behind the link that it has. Returns the link.
+fn Online.share_group(o: Online, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(o.token_path())? { fail Problem { message: "Log in first: aim login" } }
+    let packed = pack_group(o.home, name)?
+    if packed.raw.len() > MOST_LINKED { refuse("This group is too large for a link. Send it as a file")? }
+    let said = std.json.Value.parse_bytes(o.send("POST", "/api/groups", .Some(packed.raw))?) ?? std.json.Value.Null
+    let id = text_arg(said, "group") ?? ""
+    if !is_group_id(id) { fail Problem { message: "The server gave an unreadable answer" } }
+    o.note_link(packed.id, .Some(id.clone()))?
+    "${o.server}/g/$id"
+}
+
+fn Online.stop_group(o: Online, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let groups = collections(o.home)?
+    let at = groups.find_index({ g => std.text.lower(g.name) == std.text.lower(name) }) ?? { fail Problem { message: "Unknown group" } }
+    let .Some(link) = groups[at].link else { fail Problem { message: "This group has no link" } }
+    o.send("DELETE", "/api/groups/$link", .None)?
+    o.note_link(groups[at].id ?? "", .None)?
+}
+
+/// Read them again, because the player may have changed a group during the request.
+priv fn Online.note_link(o: Online, id: str, link: Option<str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups = collections(o.home)?
+    let at = groups.find_index({ g => g.id == .Some(id.clone()) }) ?? { return }
+    groups[at].link = link.clone()
+    store_groups(o.home, groups)?
+}
+
+fn Online.group(o: Online, id: str) -> GroupFile needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    open_group(o.send("GET", "/api/groups/$id", .None)?)?
+}
+
 /// The ID of the leaderboard with this name or ID.
 fn Online.find_board(o: Online, wanted: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     let boards = o.ask("GET", "/api/boards", .None)?
@@ -211,7 +251,7 @@ fn Saved.confirm(s: Saved, raw: [u8]) fails { Problem } {
 
 /// The rules of a new run on a leaderboard's scenario.
 fn Scene.rules(s: Scene, seed: u64, look: Look) -> Rules fails { Problem } {
-    let rules = Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: s.id(), seed: seed, rate: s.rate, size: s.size, duration: s.duration, sensitivity: look.sensitivity, fov: look.fov }
+    let rules = Rules { base: s.base.clone(), shape: s.shape.clone(), version: s.version, variant: s.id(), seed: seed, rate: s.rate, size: s.size, duration: s.duration, line: s.line, sensitivity: look.sensitivity, fov: look.fov }
     rules.played(rules.duration)?
 }
 
@@ -249,7 +289,7 @@ fn Online.check_board(o: Online, id: str) -> Checked needs { std.sys.Fs, std.sys
 /// The commands that use the server. `None` for any other.
 fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         needs { std.tasks.Tasks, Stage, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !"update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
+    if !"import-group share-group update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
     let o = Online.open(home)?
     .Some(match name {
         "update" => o.update(flag(args, "check"))?
@@ -264,6 +304,18 @@ fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
             result
         }
         "logout" => o.logout()?
+        "import-group" => {
+            let id = linked_group_id(need_arg(args, "path")?, o.server) ?? { fail Problem { message: "Use a $SHARED file, or a link that starts with ${o.server}/g/" } }
+            std.json.encode(take_group(home, o.group(id)?, taking(args))?)
+        }
+        "share-group" => {
+            let group = need_arg(args, "group")?
+            if flag(args, "stop") { o.stop_group(group)?; "{\"shared\":false}" }
+            else {
+                let link = o.share_group(group)?
+                "{\"link\":${std.json.encode(link)},\"tuning_left_out\":${std.json.encode(pack_group(home, group)?.tuning_left_out)}}"
+            }
+        }
         "leaderboard" => {
             let path = if text_arg(args, "scenario") is .Some(wanted) { "/api/boards/${o.find_board(wanted)?}" } else { "/api/boards" }
             o.ask("GET", path, .None)?.encode()
@@ -287,8 +339,9 @@ fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         }
         "hide" => {
             let run = need_arg(args, "run")?
-            if run.len() != 32 || !all_hex(run) { fail Problem { message: "Use a run ID from aim leaderboard" } }
-            o.ask("POST", "/api/runs/$run/hide", .Some("{\"hidden\":${!flag(args, "restore")}}"))?.encode()
+            let what = if is_group_id(run) { "groups" } else { "runs" }
+            if what == "runs" && (run.len() != 32 || !all_hex(run)) { fail Problem { message: "Use a run ID from aim leaderboard, or the end of a group's link" } }
+            o.ask("POST", "/api/$what/$run/hide", .Some("{\"hidden\":${!flag(args, "restore")}}"))?.encode()
         }
         _ => o.ask("POST", "/api/players/${whole_arg(args, "player") ?? 0}/ban", .Some("{\"banned\":${!flag(args, "restore")}}"))?.encode()
     })

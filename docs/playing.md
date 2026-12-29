@@ -44,7 +44,7 @@ Click a row to select its scenario. The arena behind the panels shows a still fr
 
 The middle panel shows your personal best, last result, up to 100 scores in chronological order, and your recent runs. The graph covers the range of those scores instead of starting at 0. Scroll the runs with the mouse wheel to see older ones. Click a run to open its scorecard for replay, scrubbing and detailed analysis. Only completed player runs with this exact tuning count. On the scorecard, **This run** shows how your score changed and **Technique** compares your movements with earlier runs.
 
-**Groups** lets you put a scenario into any number of named collections. **New group** starts with the selected scenario. Choose a group name to filter the list, or **All** to see everything again. You choose what to play and how often. Removing a member or deleting a group leaves scenarios and scores intact.
+**Groups** lets you put a scenario into any number of named collections. **New group** starts with the selected scenario. Choose a group name to filter the list, or **All** to see everything again. A group has its own order, which **Move up** and **Move down** change, and [never tells you what to play next](scenario-groups.md#no-playlists). **Share** makes [a link or a file to send to someone](scenario-groups.md#sharing-a-group). Removing a member or deleting a group leaves scenarios and scores intact.
 
 ## Wall scenarios
 
@@ -64,11 +64,15 @@ The left column lists Breezy scenarios first, then your own scenarios. Each vers
 
 **Elevation** shifts the target path up or down at its middle distance. Drag the slider in 5° steps or type any value from −30° to +30°, including decimals. Positive values aim up. Each slider marks its default. Choose **Sphere**, **Pill**, **Wide pill** or **Box**.
 
+**Racing line** shows where the target is about to go, as arrows along its path. They're green where the target moves at full speed and turn gold, then red, as it slows down. Click it to turn it on for a tracking scenario whose target doesn't react to you. Runs with it have their own scores. In **Settings > Theme / Target**, **Racing line length** sets how far ahead it shows, 600 ms to start with, and **Racing line size** changes the arrows. Neither affects your scores. A shorter line gives you more practice at reading the target yourself.
+
+![The Racing line switch below Elevation in the tuning panel](images/racing-line.png)
+
 **Duration** is how long a run lasts, from 1 to 600 seconds. Use the chevrons for five-second steps or click the value to type one. It starts at the scenario's own length, which is a minute for every Breezy scenario. Changing the speed never changes it.
 
 Press **Play** to remember that setup for this version. **Reset** restores the scenario's default tuning and shape. The CLI and MCP `tune` command reads or updates browser preferences. Direct `play` and `simulate` commands use the scenario's original values unless given overrides.
 
-**Save as scenario** gives your adjusted setup a name and its own row, defaults and scores. The new scenario says **Adjusted from** followed by the original name. It plays independently, even if the original changes. Saving while filtering by a group also adds the new scenario to that group.
+**Save as** gives your adjusted setup a name and its own row, defaults and scores. The new scenario says **Adjusted from** followed by the original name. It plays independently, even if the original changes. Saving while filtering by a group also adds the new scenario to that group.
 
 Click the **(i)** beside any Snapglide difficulty in the list to study moments from real Normal runs. **Previous** and **Next** jump straight to a paused example. **Play** runs the clip once. Drag the timeline to pause and scrub in either direction. At the end, choose **Replay** to watch again. Speed starts at 0.25x and cycles through 0.5x, 1x and 0.1x. Every clip, including the three mistakes, is a player's own movement, sampled every 10 ms. The first four follow one turn, and each mistake is a different moment.
 
@@ -80,7 +84,9 @@ The **(i)** works the same way on every **Swiftglide** and **Slowglide** level, 
 
 ![Swiftglide shows the crosshair gliding at the ball's speed with a smooth trail behind it](images/swiftglide-guide.png)
 
-**Preview** shows an aimbot playing the scenario with your current tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the list. Previews don’t save a run or change your scores.
+A scenario opens on its ready screen, which waits for you. Press **Space** to start without firing, or hold the fire button to start with a shot. **Preview**, or **V**, shows an aimbot playing the run you are about to start, with the same seed and tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the ready screen. Previews don’t save a run or change your scores.
+
+![The ready screen with its start, aimbot and preview keys, while the aimbot key is held](images/ready.png)
 
 ![Aimbot preview with replay controls](images/preview.png)
 
@@ -107,7 +113,7 @@ While you are logged in to the [online leaderboards](leaderboards.md), new perso
 
 - **Score** is the percentage of elapsed time spent firing on target, or points in scenarios with their own [scoring](agents.md#targets-guns-and-scoring). **Accuracy** uses only firing time and shows `--` if you never fired. For guns that shoot, it is the share of shots that hit. **On target** includes time with the trigger released. **Average error** is the angle between your aim and the target's center.
 - **Reaction averages** appear in single-target [reflex drills](agents.md#reflex-practice). Each timer starts when the target appears. First motion counts any mouse movement, even if you were already moving. First shot includes misses. First hit measures how long it took to connect. Each average skips targets where that event never happened, so check **Targets hit** alongside it.
-- **Previous best** and **Your runs** use completed player runs on this exact version, speed, size, distance, acceleration, elevation, shape and duration. The seed can vary. Click a row to see its graph. Click **This run** to return to the original graph. The small play button beside each row opens that replay.
+- **Previous best** and **Your runs** use completed player runs on this exact version, speed, size, distance, acceleration, elevation, shape, duration and racing line. The seed can vary. Click a row to see its graph. Click **This run** to return to the original graph. The small play button beside each row opens that replay.
 - **Grade** compares each score with your last 100 scored runs through the open scorecard. **S** marks your all-time best for that setup, including ties. For other scores, **A** is the top 10%, **B** the next 20%, **C** the middle 40%, **D** the next 20% and **F** the bottom 10%. Ties share the higher grade. Assisted runs get no grade.
 - **This run** is a curve of the score you'd get if you played the whole run like each moment. A bell curve centered on that moment weights nearby time most heavily. It counts time without firing as zero and adjusts for the start and end of the run. The white dashes show the graphed run’s score. If you have earlier scores, gold dashes show your personal best including the completed run. On a new record, the two colors alternate along the same line. Hover for the exact value, or click to open the replay paused at that instant. **Run graph** in the replay viewer shows the same curve above the controls.
 - **Watch back** opens the replay two seconds before your best or weakest moment. The first two seconds of a run never count, since you start away from the target.
@@ -133,7 +139,7 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
 
 - **Aim** shows sensitivity as degrees per count, Overwatch, Valorant or cm/360. A count is one step of mouse motion. At 800 DPI, one inch of movement produces roughly 800 counts. Changing units preserves the turn rate. Enter the actual mouse DPI for cm/360 (default 600). The [hip-fire conversions](https://yuvalgg.com/tools/overwatch-to-valorant-sensitivity) use 0.0066 degrees per count per Overwatch unit and 0.07 per Valorant unit. For cm/360 the distance is 914.4 divided by DPI and degrees per count. Mouse acceleration or OS scaling can affect physical results.
 - Use the preset button under sensitivity or FOV to edit up to eight comma-separated values. Use the mouse or Shift and arrows to select text. Each game or unit keeps its own sensitivity presets.
-- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
+- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, preview, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
 - Click a colour to open the **colour box**, which has every preset at once. For any other colour, drag in the square and along the hues, or type or paste six hex digits. The change shows at once. **Enter** keeps it and **Esc** puts the old one back. It works for the room, target, crosshair, outline and menus.
 - **Theme** covers what you see and hear in a run.
   - **Arena** offers grid, tiles, plain, brick, stripes and diamonds. Drop a PNG or BMP up to 2048 × 2048 onto the **Walls**, **Floor** or **Ceiling** row to tile it there. The trainer saves the path, so keep the file in place for replays.
@@ -169,11 +175,11 @@ To watch one that somebody sent you, double-click it, or open it [in a browser](
 
 The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
-Double-clicking works once the [installed game](https://breezyaim.mmmattaus.workers.dev/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share these files yet.
+Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share replays yet.
 
 ### Watching in a browser
 
-Anyone can watch at [the replay viewer](https://breezyaim.mmmattaus.workers.dev/replay/), with nothing to install and no login. It works in current versions of Chrome, Edge, Firefox and Safari, on phones too. Choose a `.breezy` file or drop it on the page. The file stays on your device. **Watch** on the website's leaderboards opens the same viewer.
+Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with nothing to install and no login. It works in current versions of Chrome, Edge, Firefox and Safari, on phones too. Choose a `.breezy` file or drop it on the page. The file stays on your device. **Watch** on the website's leaderboards opens the same viewer.
 
 - It has the game's playback speeds, slow motion, zoom and mouse path, and the same shortcuts: **Space** plays, the arrows step, and holding **F** or **G** slows down or zooms in.
 - The timeline is blue where the player was on target and pink where they weren't. **Graphs** shows the score pace and the distance off target. Click either one to go to that moment.
@@ -182,10 +188,11 @@ Anyone can watch at [the replay viewer](https://breezyaim.mmmattaus.workers.dev/
 
 ### In a browser
 
-[Play on the website](https://breezyaim.mmmattaus.workers.dev/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
+[Play on the website](https://breezyaim.com/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
 
 - Runs and settings are saved in that browser, for that address. Clearing the site's data deletes them. Click **Settings** in the scenario browser and choose **Files** to list your runs. To let an agent look at them, download them and unpack them into the desktop game's `runs` folder.
-- Drop a `.json` scenario on the page to add it. Runs work too, as a `.tar` from the files page or as `.aat` files together with their scenarios from `runs/scenarios`.
+- Played on the old website? In the same browser profile, open [your old files](https://breezyaim.mmmattaus.workers.dev/play/files.html) and choose **Download all runs**. Open [your new files](https://breezyaim.com/play/files.html), choose **Add files** and select the `.tar`. This copies runs and their scenarios. Settings stay on the old site.
+- Drop a `.json` scenario or a `.breezy` scenario group on the page to add it. Runs work too, as a `.tar` from the files page or as `.aat` files together with their scenarios from `runs/scenarios`.
 - On Linux, browsers don't offer mouse movement without your desktop's acceleration. Turn acceleration off there, or your sensitivity won't match the desktop game.
 - Stuck at 30 FPS on a laptop? Chrome, Edge and other Chromium browsers cap every page at 30 while Energy Saver is on, and a page can't override it. Plug in, or turn it off in the browser's settings under **Performance**.
 - Frames follow the screen, so the FPS limit, tearing and monitor settings do nothing, and there is no Performance Lab.
@@ -194,10 +201,10 @@ Anyone can watch at [the replay viewer](https://breezyaim.mmmattaus.workers.dev/
 
 ### Aimbot
 
-Hold the aimbot key to keep the crosshair on the centre of the target. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
+Hold the aimbot key (**B** unless you change it) to keep the crosshair on the centre of the target. You can already hold it on the ready screen. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run, and a message at the top says so. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
 
 ## Your own scenarios
 
-You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list.
+You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one of yours, select it and click **Save/share** and choose **Save file to send**, which saves it in **BreezyAim scenarios** in your downloads. You can also [send a whole group](scenario-groups.md#sharing-a-group).
 
 See the [command reference](agents.md) for launch options, settings examples and replay analysis.

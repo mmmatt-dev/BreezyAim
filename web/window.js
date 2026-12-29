@@ -197,16 +197,16 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     })
     addEventListener('blur', () => { down.clear(); blur() })
 
-    // Files dropped on the page. Pictures go to the setting they land on, and the game starts again to take in a scenario or a run.
+    // Files dropped on the page. Pictures go to the setting they land on, and the game starts again to take in a scenario, a group or a run.
 
     addEventListener('dragover', e => e.preventDefault())
     addEventListener('drop', async e => {
         e.preventDefault()
         const file = e.dataTransfer?.files[0], x = e.clientX * density, y = e.clientY * density
         if (!file) return
-        if (/\.(sce|json|aat|tar)$/i.test(file.name)) {
-            const { runs, scenarios } = await add(e.dataTransfer.files)
-            if (runs || scenarios) location.reload()
+        if (/\.(sce|json|breezy|aat|tar)$/i.test(file.name)) {
+            const { runs, scenarios, groups } = await add(e.dataTransfer.files)
+            if (runs || scenarios || groups) location.reload()
             return
         }
         if (file.size > 32e6) return
@@ -290,6 +290,11 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
             if (document.pointerLockElement) document.exitPointerLock()
         },
         aim_web_offer: (at, n) => { pasted = text(at, n); navigator.clipboard?.writeText(pasted).catch(() => {}) },
+        aim_web_download(at, n, from, size) {
+            const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([bytes(from, size).slice()])), download: text(at, n) })
+            link.click()
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+        },
         aim_web_paste: (at, n) => new TextEncoder().encodeInto(pasted, bytes(at, n)).written,
         aim_web_dropped: (at, n) => new TextEncoder().encodeInto(dropped, bytes(at, n)).written,
         aim_web_picture: (at, w, h, from, n) => paint.picture(at, w, h, bytes(from, n)),

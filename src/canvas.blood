@@ -417,6 +417,18 @@ fn Canvas.hud(mut c: Canvas, look: Look, x: f64, s: Score, duration: u64, state:
     c.opacity = 100
 }
 
+/// A short message in screen pixels, below the middle of the HUD.
+fn Canvas.toast(mut c: Canvas, text: str, look: Look) {
+    let d = c.d
+    let size = std.f64.min(2.0 * d, (c.w - 48.0 * d) / width(BODY, text, 1.0))
+    let wide = width(BODY, text, size) + 13.0 * size
+    let left = std.f64.floor((c.w - wide) / 2.0)
+    let top = std.f64.floor((37.0 + 12.0 * look.numbers[HUD_SIZE].to_f64()) * d)
+    c.box(left - d, top - d, wide + 2.0 * d, 17.0 * size + 2.0 * d, 6.0 * size, c.t.second)
+    c.box(left, top, wide, 17.0 * size, 5.5 * size, DARK)
+    c.glyphs(left + 6.5 * size, top + 5.0 * size, BODY, text, size, ink(WHITE, GLYPH))
+}
+
 /// Lay out the letters of a new HUD, and keep a copy.
 fn Canvas.write_hud(mut c: Canvas, sign: Sign) {
     let d = sign.d

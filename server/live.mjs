@@ -13,6 +13,8 @@ for (const value of [live.name, live.database_name, live.database_id, live.vars?
 // Comments in wrangler.jsonc have lines of their own.
 const config = JSON.parse(fs.readFileSync(path.join(here, 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''))
 config.name = live.name
+// The custom domain is attached in Cloudflare. Older games still log in and update via workers.dev.
+config.workers_dev = true
 Object.assign(config.d1_databases[0], { database_name: live.database_name, database_id: live.database_id })
 Object.assign(config.vars, live.vars)
 // Beside wrangler.jsonc, because its paths start there. Git ignores it.

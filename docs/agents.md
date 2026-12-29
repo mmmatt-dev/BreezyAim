@@ -71,25 +71,27 @@ Run `./aim` to open the scenario browser. Select a scenario with the mouse or ar
 - `--sensitivity` is degrees per relative mouse count, default 0.0508 (30 cm/360 at 600 DPI). `--fov` is horizontal degrees, default 103.
 - `--speed` scales how fast everything happens, including direction changes and jumps, but not how long the run lasts. The timescale uses one part per million resolution.
 - `--duration` is the length of the run in seconds, from 1 to 600. Without it a run lasts the scenario's own `seconds` at any speed. Older runs were stretched by their speed, so 80% took 75 seconds. They keep their variant ID, and `--speed 80 --duration 75` still matches it.
-- `--size` scales target radius. Both percentages accept decimals. Each scenario revision, simulation version and combination of speed, size, distance, acceleration, elevation, shape and duration has its own variant ID.
+- `--size` scales target radius. Both percentages accept decimals. Each scenario revision, simulation version and combination of speed, size, distance, acceleration, elevation, shape, duration and racing line has its own variant ID.
 - `--distance` scales how far away the target is, up to 1000 percent. At 200% it looks half as big and moves half as fast across the screen. Jumps and height keep their real size, so they look smaller too.
 - `--elevation` shifts the path vertically by −30 to +30 degrees at the adjusted middle distance. Positive is up. Use `./aim play Snapglide --elevation -20.5` or the MCP `elevation` field.
+- `--racing-line` shows where the target is about to go. Only tracking scenarios whose target doesn't react to the player have it. It never changes the target's movement, but runs with it have their own variant ID. `./aim settings --racing-line-ms 600 --racing-line-size 100` sets how far ahead it shows and how big its arrows are, which change no scores.
 - `--acceleration` scales how fast strafes speed up and turn, from 0.0001 to 10000 percent. 10000 means instant turns. The top speed and the times of the turns stay the same. It does nothing for targets that never strafe.
 - `--shape` accepts `sphere`, `pill`, `horizontal` or `box`. Pills are twice as long as they are wide. The hit area follows the visible silhouette.
 - `--seed` repeats the target path. Omit it for a new seed.
 
-Use `save-as` to create an independent scenario. Omitted values come from the original's remembered tuning. The saved setup becomes the new scenario's default for the browser, CLI and MCP. Groups filter the library without assigning an order or a run count.
+Use `save-as` to create an independent scenario. Omitted values come from the original's remembered tuning. The saved setup becomes the new scenario's default for the browser, CLI and MCP. Groups filter the library and have an order, but [no run counts](scenario-groups.md#no-playlists).
 
 ```sh
 ./aim save-as NAME "Practice Lite" --speed 83.5 --size 115
 ./aim group create "Warm up" --scenario "Practice Lite"
 ./aim group add "Warm up" --scenario NAME
+./aim group move "Warm up" --scenario NAME --position 1
 ./aim groups
 ./aim group remove "Warm up" --scenario NAME
 ./aim group delete "Warm up"
 ```
 
-The corresponding MCP tools are `save_scenario_as`, `edit_scenario_group` and `list_scenario_groups`. Deleting a group leaves its members in the library.
+The corresponding MCP tools are `save_scenario_as`, `edit_scenario_group` and `list_scenario_groups`. Deleting a group leaves its members in the library. To send one to someone or add theirs, see [sharing a group](scenario-groups.md#cli-and-mcp).
 
 Wall scenarios accept `--targets 5 --hits 3 --mode switching --wobble` with `play`, `simulate`, `preview`, `tune` and `save-as`. Use `--mode clicking --wobble=false` to restore single shots and still targets. The same MCP fields are `targets` (1 to 12), `hits` (1 to 100), `mode` and `wobble`. The returned `wall` object records the mode as a `switching` boolean.
 
@@ -231,7 +233,7 @@ For one target with `delay` or `lifetime`, the scorecard and `./aim summary ID` 
 
 ### Sharing a scenario
 
-`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer.
+`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Save/share** in the scenario browser makes the same file. To send several at once, [share a group](scenario-groups.md#sharing-a-group).
 
 ## Settings
 

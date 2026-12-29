@@ -8,3 +8,16 @@ test "a link only ever names a run" {
         assert linked_run(bad).is_none()
     }
 }
+
+test "a link to a group only names one on our own server" {
+    let id = "0123456789abcdef"
+    let site = "https://breezy.test"
+    assert linked_group_id("breezyaim://group/$id", "") == .Some(id.clone()) && linked_group_id("$site/g/$id", site) == .Some(id.clone())
+    for bad in ["", id.clone(), "/g/$id", "breezyaim://group/", "breezyaim://group/$id/", "breezyaim://group/${id}0", "breezyaim://group/${std.text.upper(id)}", "breezyaim://replay/$id"
+        "https://breezy.test.other/g/$id", "https://other/g/$id", "$site/g/../${id[3..]}", "$site/g/$id?x"] {
+        assert linked_group_id(bad, site).is_none()
+    }
+    for host in [SERVER, OLD_SERVER] { assert linked_group_id("$host/g/$id", SERVER) == .Some(id.clone()) && linked_group_id("$host/g/$id", site).is_none() }
+    assert linked_group_id("$OLD_SERVER/g/$id/", SERVER).is_none()
+    assert linked_group_id("/g/$id", "").is_none() && linked_group_id("$site/g/$id", "").is_none()
+}

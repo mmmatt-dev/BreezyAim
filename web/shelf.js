@@ -51,10 +51,11 @@ async function show() {
 by('all').onclick = async () => pack('breezyaim-runs.tar', (await files.list()).filter(p => p.startsWith(RUNS) && p.endsWith('.aat')))
 
 async function add(list) {
-    const { runs, scenarios, alone, refused } = await files.add(list)
+    const { runs, scenarios, groups, alone, refused } = await files.add(list)
     const said = []
     if (runs) said.push(`Added ${runs} run${runs > 1 ? 's' : ''}.`)
     if (scenarios) said.push(`${scenarios} scenario${scenarios > 1 ? 's' : ''} will be in the list when you press Play, if the game can play ${scenarios > 1 ? 'them' : 'it'}.`)
+    if (groups) said.push(`Press Play to add the group${groups > 1 ? 's' : ''}.`)
     if (alone.length) said.push(`Add ${alone.join(', ')} together with the scenario file from runs/scenarios.`)
     if (refused.length) said.push(`Couldn't use ${refused.join(', ')}.`)
     by('said').textContent = said.join(' ')

@@ -8,27 +8,16 @@
  * Discord's own token never leaves this file, and is dropped once we know who the player is.
  */
 import { json, readBody, readJson, Refused } from './http'
+import { escape, page } from './page'
 import { hex, sha256 } from './replay'
 
 const MINUTES = 10 * 60_000
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)))
 const hash = async (text: string) => hex(await sha256(text))
 const isHash = (text: unknown): text is string => typeof text === 'string' && /^[0-9a-f]{64}$/.test(text)
-const escape = (text: string) => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 /** What the player compares. The game shows the same eight characters. */
 const short = (code: string) => `${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()
 
-/** The same bar as in public/*.html. */
-const NAV = '<header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards">Leaderboards</a><a href="/download">Download</a><a href="/play/">Play in browser</a></nav></header>'
-
-function page(title: string, body: string, status = 200, headers: Record<string, string> = {}) {
-    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><link rel="stylesheet" href="/style.css">${NAV}<main><h1>${title}</h1>${body}</main></html>`, {
-        status, headers: {
-            'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
-            'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers,
-        },
-    })
-}
 const again = (why: string, status = 400) => page('Login didn’t work', `<p>${escape(why)}</p><p>Run <code>aim login</code> again.</p>`, status)
 
 const callback = (url: URL) => `${url.origin}/login/discord`

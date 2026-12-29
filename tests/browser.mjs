@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 
 export const root = resolve(import.meta.dirname, '..')
-export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309'
+export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309', GROUP = '0123456789abcdef'
 export const RUN = join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')
 export const sleep = ms => new Promise(go => setTimeout(go, ms))
 
@@ -21,6 +21,7 @@ export async function site() {
             '/api/boards': () => JSON.stringify([about]),
             [`/api/boards/${BOARD}`]: () => JSON.stringify({ ...about, entries: [{ rank: 1, run: LINKED, player_id: 1, player: 'Ann', score: 50, at: 0 }] }),
             [`/api/boards/${BOARD}/scene`]: () => readFileSync(join(root, 'tests/runs/scenarios', `${BOARD}.json`)),
+            [`/api/groups/${GROUP}`]: () => JSON.stringify({ breezy: 'group', version: 1, id: 'linked-1', name: 'From a link', members: [{ builtin: 'slowglide', name: 'Slowglide' }] }),
             [`/api/runs/${LINKED}`]: () => readFileSync(RUN),
         }
         if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')

@@ -1,6 +1,6 @@
 # Online leaderboards
 
-This is a prototype, hosted at https://breezyaim.mmmattaus.workers.dev. `AIM_SERVER` points the game at another server.
+This is a prototype, hosted at https://breezyaim.com. `AIM_SERVER` points the game at another server.
 
 In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
@@ -22,7 +22,7 @@ While you're logged out, nothing is submitted. If you signed in before automatic
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` still open the browser version instead.
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
 
 A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord ID and display name, and nothing else from Discord.
 
@@ -39,6 +39,8 @@ Anyone can write a program that talks to a public server, and any key hidden in 
 - It must be of a scenario that an admin published, with the same settings.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
+- A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
+
 It doesn't simulate runs, so a made-up score can get in. The game does simulate each replay before showing it and refuses one that doesn't match its score.
 
 ## Moderating
@@ -49,7 +51,8 @@ Players whose Discord ID is in `ADMINS` can use these:
 ./aim publish latest              # open a leaderboard for this run's scenario and settings
 ./aim check-board "NAME"          # simulate the top 100 and list wrong scores
 ./aim hide RUN_ID                 # the player's next best takes its place
-./aim ban PLAYER_ID
+./aim hide GROUP_ID               # the end of a group's link, to take it down
+./aim ban PLAYER_ID               # their runs and group links
 ./aim hide RUN_ID --restore       # both can be undone
 ```
 
@@ -59,7 +62,7 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 
 ## Hosting
 
-`server/` is a Cloudflare Worker with scores and replay keys in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket. It needs a Cloudflare account with R2 enabled and a Discord application.
+`server/` is a Cloudflare Worker with scores, replay keys and group links in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has the shared groups under `groups/`. It needs a Cloudflare account with R2 enabled and a Discord application.
 
 Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after logging in from `server/`. For downloads of the game, also create `breezyaim-releases`. Otherwise remove just the `RELEASES` entry in `wrangler.jsonc`.
 

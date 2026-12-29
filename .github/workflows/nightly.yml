@@ -238,6 +238,11 @@ jobs:
           npm run live -- deploy | sed '/env\./d'
       - name: Check that it answers
         run: |
-          for page in / /download /releases/windows.json; do
-              curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output /dev/null "https://breezyaim.mmmattaus.workers.dev$page"
+          # The desktop client does not follow redirects, including on the old address.
+          for host in breezyaim.com breezyaim.mmmattaus.workers.dev; do
+              for page in / /download /play/ /api/boards /releases/windows.json; do
+                  url="https://$host$page"
+                  status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null --write-out '%{http_code}' "$url")
+                  [[ "$status" == 200 ]] || { echo "$url returned $status"; exit 1; }
+              done
           done

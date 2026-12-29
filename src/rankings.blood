@@ -119,10 +119,14 @@ fn read_board(raw: [u8], id: str) -> Board fails { Problem } {
 enum Request {
     Replay { id: str, entry: Standing }
     Run { run: str }
+    Group { id: str }
+    /// Put the player's group with this name online, or take it off again.
+    ShareGroup { name: str }
+    StopGroup { name: str }
     SignIn
     SignOut
 }
-enum Answer { Replay { saved: Saved }, Message { text: str } }
+enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Message { text: str } }
 
 fn submission(text: str) -> str fails { Problem } {
     let reply = std.json.Value.parse(text) ?? { fail damaged() }
@@ -147,13 +151,16 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
             .Replay { saved: saved }
         }
         .Run { run } => .Replay { saved: o.load(run)? }
+        .Group { id } => .Group { file: o.group(id)? }
+        .ShareGroup { name } => .Message { text: o.share_group(name)? }
+        .StopGroup { name } => { o.stop_group(name)?; .Message { text: "The link no longer works" } }
         .SignIn => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(stop)? }
         .SignOut => { let _ = o.logout()?; .Message { text: "Logged out" } }
     }
 }
 
 fn Game.online_page(mut g: Game, title: str, info: str, buttons: Vec<Button>, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
-    g.message_page("Online leaderboards", title, info, buttons, hot)?
+    g.message_page("BreezyAim online", title, info, buttons, hot)?
 }
 
 fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: Vec<Button>, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
@@ -169,7 +176,7 @@ fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: 
 /// Keep pumping the window during curl requests. Only the browser login waits for user interaction.
 fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
-    let info = if job is .SignIn { "Finish signing in with Discord in your browser. Press Esc to cancel." } else { "Contacting the leaderboard server..." }
+    let info = if job is .SignIn { "Finish signing in with Discord in your browser. Press Esc to cancel." } else { "Contacting the server..." }
     if g.shelf.board.loading == .None { g.online_page(title, info, [], .None)? }
     let done = std.sync.Atomic.new(false)
     let stop = std.sync.Atomic.new(false)
@@ -255,6 +262,7 @@ fn Game.run_online_action(mut g: Game, id: str, act: Act)
     match answer {
         .Message { text } => { g.shelf.board.notice = text.clone(); g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())? }
         .Replay { saved } => { g.watch_online(saved)? }
+        .Group { .. } => {}
     }
 }
 
