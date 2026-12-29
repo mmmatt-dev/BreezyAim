@@ -129,8 +129,11 @@ fn load_any(home: str, run: str) -> Saved needs { std.tasks.Tasks, std.sys.Fs, s
 }
 
 /// Where the **Share replay** button puts files, as easy to find as a download. A library of its own keeps them to itself.
-fn share_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    let own = "$home/shared"
+fn share_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } { download_folder(home, SHARE_FOLDER, "shared") }
+
+/// The folder `name` in the player's downloads, or `inside` the library.
+fn download_folder(home: str, name: str, inside: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = "$home/$inside"
     if std.sys.Env.var_non_empty("AIM_HOME").is_some() { return own }
     let person = (if std.os.target() is .Windows { std.sys.Env.var_non_empty("USERPROFILE") } else { std.sys.Env.var_non_empty("HOME") }) ?? { return own }
     let downloads = "$person/Downloads"
@@ -138,7 +141,7 @@ fn share_folder(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
         let settings = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$person/.config"
         if (try std.sys.Fs.read("$settings/user-dirs.dirs")).ok() is .Some(raw) { downloads = named_downloads(std.text.from_utf8_lossy(raw), person) ?? downloads }
     }
-    if (try std.sys.Fs.exists(downloads)).ok() ?? false { "$downloads/$SHARE_FOLDER" } else { own }
+    if (try std.sys.Fs.exists(downloads)).ok() ?? false { "$downloads/$name" } else { own }
 }
 const SHARE_FOLDER: str = "BreezyAim replays"
 

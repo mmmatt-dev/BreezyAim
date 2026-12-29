@@ -86,6 +86,7 @@ Use `./aim report` to reopen the page. The [benchmark guide](docs/benchmarks.md)
 - [Playing BreezyAim](docs/playing.md) covers controls, scoring, custom textures and your own scenarios.
 - [CLI and MCP](docs/agents.md) covers agent setup, replay analysis and simulations.
 - [Online leaderboards](docs/leaderboards.md) covers playing, moderating and hosting them.
+- [Accounts and privacy](docs/accounts.md) covers what is uploaded, what others can see and how to delete it.
 - [Development](docs/development.md) covers building, testing and finding your way around the Blood source.
 
 ## Contributing

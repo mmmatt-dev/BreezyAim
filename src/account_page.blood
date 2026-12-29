@@ -1,0 +1,281 @@
+/// The Account page: who is logged in, what is public, and how to change or delete it.
+namespace aim
+
+/// One thing on the page, with what it means and at most one button.
+struct FormRow { title: str, about: str, label: str = "", act: Act = .None }
+
+struct Form { title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", scroll: f64 = 0.0 }
+
+const FORM_ROWS: u64 = 5
+const FORM_TOP: f64 = 74.0
+const FORM_STEP: f64 = 39.0
+
+fn Form.first(s: Form) -> u64 { first_row(s.scroll, s.rows.len(), FORM_ROWS) }
+
+fn Form.all_buttons(s: Form) -> Vec<Button> {
+    let out = s.buttons.clone()
+    let first = s.first()
+    for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
+        let row = s.rows[i]
+        if !row.label.is_empty() { out.push(Button { act: row.act, x: 434.0, y: FORM_TOP + FORM_STEP * (i - first).to_f64() + 5.0, w: 112.0, label: row.label.clone() }) }
+    }
+    out
+}
+
+fn Game.draw_form(mut g: Game, s: Form, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_page()
+    let t = g.canvas.t
+    g.canvas.heading(24.0, 18.0, "Account", 1.6, t.main)
+    g.canvas.text(24.0, 49.0, cut(ascii(s.title), 60), WHITE)
+    let y: f64 = if s.rows.is_empty() { 82.0 } else { 62.0 }
+    for line in s.about { g.canvas.fit_note(24.0, y, 528.0, ascii(line), t.second); y += 14.0 }
+    let first = s.first()
+    for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
+        let row = s.rows[i]
+        let top = FORM_TOP + FORM_STEP * (i - first).to_f64()
+        g.canvas.box(20.0, top, 536.0, 34.0, 6.0, t.tile)
+        g.canvas.text(30.0, top + 7.0, cut(ascii(row.title), 48), WHITE)
+        g.canvas.fit_note(30.0, top + 21.0, 392.0, ascii(row.about), t.muted)
+    }
+    g.canvas.scrollbar(561.0, FORM_TOP, FORM_STEP * FORM_ROWS.to_f64() - 5.0, first, FORM_ROWS, s.rows.len())
+    if !s.note.is_empty() { g.canvas.fit_note(24.0, 273.0, 528.0, ascii(s.note), t.second) }
+    g.canvas.buttons(s.all_buttons(), hot, s.chosen)
+    g.show()?
+}
+
+/// Show it until the player picks something. Escape and closing the window go back.
+fn Game.form(mut g: Game, mut s: Form) -> Act needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let hot = Act.None
+    loop {
+        g.draw_form(s, hot)?
+        loop {
+            let e = g.wait()?
+            let p = page_place(g.canvas)
+            match e {
+                .Close => { g.closed = true; return .Back }
+                .Key { sym: ESCAPE, .. } => { return .Back }
+                .Redraw => { break }
+                .Button { button: 1, down: true, x, y, .. } => {
+                    let act = hit(s.all_buttons(), p, x, y)
+                    if act != .None { return act }
+                }
+                .Point { x, y } => {
+                    g.mouse = [x, y]
+                    let over = hit(s.all_buttons(), p, x, y)
+                    if over != hot { hot = over; break }
+                }
+                .Wheel { dy, .. } => {
+                    if !scroll(mut s.scroll, dy.to_f64(), s.rows.len(), FORM_ROWS) { continue }
+                    hot = hit(s.all_buttons(), p, g.mouse[0], g.mouse[1])
+                    break
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn back_button(label: str) -> Button { Button { act: .Back, x: 24.0, y: 287.0, w: 92.0, label: label.clone() } }
+
+/// A question with its consequences. Going back is the safe answer, so that is the one that stands out when something gets deleted.
+fn question(title: str, about: Vec<str>, action: str, act: Act, deletes: bool) -> Form {
+    Form { title: title.clone(), about: about.clone(), chosen: if deletes { .Back } else { act }
+        buttons: [Button { act: .Back, x: 24.0, y: 180.0, w: 108.0, label: "Cancel" }, Button { act: act, x: 142.0, y: 180.0, w: 176.0, label: action.clone() }] }
+}
+
+fn login_form(note: str) -> Form {
+    let s = question("You're not logged in", LOGIN_NOTICE.lines(), "Log in with Discord", .LogIn, false)
+    s.buttons[0].label = "Back"
+    s.note = note.clone()
+    s
+}
+
+/// Joining always says what becomes public. Sending what was saved before is a button of its own.
+fn join_form(a: Account) -> Form {
+    let lines = PUBLIC_NOTICE.lines()
+    lines.push("You'll be shown as ${a.shown_as}. To show a number instead, go back and choose Hide name first.")
+    lines.push("From now on, new personal bests on scenarios that have a leaderboard are uploaded by themselves.")
+    lines.push("Runs you've already finished stay private unless you include your saved bests.")
+    Form { title: "Join the leaderboards?", about: lines, chosen: .Join { saved: false }, buttons: [
+        Button { act: .Back, x: 24.0, y: 180.0, w: 92.0, label: "Cancel" }
+        Button { act: .Join { saved: false }, x: 126.0, y: 180.0, w: 156.0, label: "Join with new runs" }
+        Button { act: .Join { saved: true }, x: 292.0, y: 180.0, w: 200.0, label: "Join with saved bests too" }] }
+}
+
+fn account_form(a: Account, c: Choice, note: str) -> Form {
+    let on = a.leaderboards == .Some(true)
+    let rows: Vec<FormRow> = [
+        if on { FormRow { title: "Leaderboards: on", about: "New personal bests are uploaded. Your scores and full replays are public.", label: "Turn off", act: .Leave } }
+        else if a.leaderboards.is_some() { FormRow { title: "Leaderboards: off", about: "Nothing is uploaded, and nobody else can see your scores or replays.", label: "Join", act: .Join { saved: false } } }
+        else { FormRow { title: "Leaderboards: not joined", about: "Nothing new is uploaded. Any scores you already had there stay until you choose.", label: "Choose", act: .Join { saved: false } } }
+        FormRow { title: "Shown as ${a.shown_as}", about: if a.anonymous { "Leaderboards show a number instead of your name." } else { "Leaderboards show your name from Discord." }
+            label: if a.anonymous { "Show name" } else { "Hide name" }, act: .Name }
+        if !on { FormRow { title: "Runs on this computer", about: "They stay private, and stay here if you log out or delete your account." } }
+        else if c.since.is_empty() { FormRow { title: "Runs on this computer", about: "Your saved personal bests count too." } }
+        else { FormRow { title: "Runs on this computer", about: "Only runs finished since ${stamp_text(c.since)} UTC can be uploaded.", label: "Add saved bests", act: .AddSaved } }
+        FormRow { title: "Your scores", about: "See what you have on the leaderboards, and delete any of it.", label: "See scores", act: .Scores }
+        FormRow { title: "Your data", about: "Save everything the server has about you, with your replays.", label: "Export", act: .Export }
+    ]
+    if a.banned { rows[0] = FormRow { title: "This account is banned", about: "Its scores aren't shown and it can't upload. You can still export or delete your data." } }
+    let with = if a.providers.is_empty() { "" } else { " with ${capital(a.providers[0])}" }
+    Form { title: "Logged in as ${a.player}$with", rows: rows, chosen: if a.leaderboards.is_none() && !a.banned { .Join { saved: false } } else { .None }, note: note.clone()
+        buttons: [back_button("Back"), Button { act: .LogOut, x: 334.0, y: 287.0, w: 92.0, label: "Log out" }, Button { act: .DeleteAccount, x: 434.0, y: 287.0, w: 118.0, label: "Delete account" }] }
+}
+
+/// One leaderboard on the page of scores. The server keeps up to three runs on each.
+struct ScoreLine { board: str, title: str, deleted: bool = false }
+
+fn Submissions.lines(all: Submissions) -> Vec<ScoreLine> {
+    let out: Vec<ScoreLine> = []
+    for s in all.scores { if !out.any({ l => l.board == s.board }) { out.push(ScoreLine { board: s.board.clone(), title: s.scenario.clone() }) } }
+    for d in all.deleted { if !out.any({ l => l.board == d.board }) { out.push(ScoreLine { board: d.board.clone(), title: d.scenario.clone(), deleted: true }) } }
+    out
+}
+
+fn score_label(score: f64, unit: str) -> str { if unit == "points" { plain(round_to(score, 3)) } else { percent(score) } }
+
+fn scores_form(all: Submissions, note: str) -> Form {
+    let lines = all.lines()
+    let s = Form { title: "Your scores on the server", note: note.clone(), buttons: [back_button("Back")] }
+    for n in 0..lines.len() {
+        let l = lines[n]
+        if l.deleted {
+            let score = ""
+            for d in all.deleted { if d.board == l.board { score = score_label(d.score, d.unit) } }
+            s.rows.push(FormRow { title: "${cut(l.title, 32)}: deleted", about: "Only a run that beats $score goes up. Restore lets your saved best go up again.", label: "Restore", act: .Restore { n: n } })
+            continue
+        }
+        let count: u64 = 0
+        let hidden: u64 = 0
+        let best = ""
+        let listed = false
+        for r in all.scores {
+            if r.board != l.board { continue }
+            count += 1
+            if r.hidden { hidden += 1 }
+            if best.is_empty() || r.listed { best = score_label(r.score, r.unit); listed = r.listed }
+        }
+        let about = if listed { "Public" } else if hidden == count { "Hidden by a moderator" } else { "Only you can see it" }
+        s.rows.push(FormRow { title: "${cut(l.title, 32)}: $best", about: "$about. $count ${if count == 1 { "replay" } else { "replays" }} on the server.", label: "Delete", act: .DeleteScore { n: n } })
+    }
+    if lines.is_empty() { s.about = ["You have no scores on the server."] }
+    if !all.scores.is_empty() { s.buttons.push(Button { act: .DeleteScores, x: 434.0, y: 287.0, w: 118.0, label: "Delete all" }) }
+    s
+}
+
+/// Leave the page as it is while the server answers.
+fn Game.ask_server(mut g: Game, o: Online, job: Request) -> Answer
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    g.shelf.board.loading = .Account
+    defer { g.shelf.board.loading = .None }
+    g.request(o, job, "Account")?
+}
+
+/// What came of it, for the line at the bottom of the page.
+fn Game.do_online(mut g: Game, o: Online, job: Request) -> str
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    // Names, scores and replays on the boards seen so far may all have changed.
+    g.shelf.board.reload()
+    try { if g.ask_server(o, job)? is .Message { text } { text.clone() } else { "" } } catch { Problem { message } => message.clone() }
+}
+
+fn Game.account_page(mut g: Game, o: Online)
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let note = ""
+    let known: Option<Account> = .None
+    defer { g.shelf.board.look(o.choice()) }
+    while !g.closed {
+        if o.login_id()?.is_empty() {
+            known = .None
+            if g.form(mut login_form(note))? != .LogIn { return }
+            note = try { if g.request(o, .SignIn, "Log in with Discord")? is .Message { text } { text.clone() } else { "" } } catch { Problem { message } => message.clone() }
+            continue
+        }
+        if known.is_none() {
+            g.draw_form(Form { title: "Asking the server about your account..." }, .None)?
+            let problem = try {
+                if g.ask_server(o, .Account)? is .Account { account } { known = .Some(account.clone()) }
+                ""
+            } catch { Problem { message } => message.clone() }
+            if known.is_none() {
+                if o.login_id()?.is_empty() { note = problem; continue }
+                let s = question("Your account can't be shown right now", [problem, "Runs on this computer aren't affected."], "Try again", .RefreshBoard, false)
+                s.buttons[0].label = "Back"
+                s.buttons.push(Button { act: .LogOut, x: 328.0, y: 180.0, w: 108.0, label: "Log out" })
+                match g.form(mut s)? {
+                    .LogOut => { note = g.do_online(o, .SignOut) }
+                    .RefreshBoard => {}
+                    _ => { return }
+                }
+                continue
+            }
+        }
+        let .Some(a) = known.clone() else { continue }
+        let act = g.form(mut account_form(a, o.choice(), note))?
+        note = ""
+        match act {
+            .Join => {
+                let .Join { saved } = g.form(mut join_form(a))? else { continue }
+                note = g.do_online(o, .Join { saved: saved })
+                g.shelf.board.sync = true
+            }
+            .AddSaved => {
+                let lines = PUBLIC_NOTICE.lines()
+                lines.push("This uploads your saved personal best on every scenario that has a leaderboard, if it beats your score there.")
+                if g.form(mut question("Upload the bests saved on this computer?", lines, "Upload saved bests", .Confirm, false))? != .Confirm { continue }
+                note = g.do_online(o, .Join { saved: true })
+                g.shelf.board.sync = true
+            }
+            .Leave => {
+                let lines: Vec<str> = ["Uploading stops, and nobody else can see your scores or replays any more.", "The server keeps them, so they come back if you join again. To delete them, choose See scores."]
+                if g.form(mut question("Turn the leaderboards off?", lines, "Turn off", .Confirm, false))? != .Confirm { continue }
+                note = g.do_online(o, .Leave)
+            }
+            .Name => { note = g.do_online(o, .Name { hide: !a.anonymous }) }
+            .Scores => { note = g.scores_page(o)? }
+            .Export => { note = g.do_online(o, .Export { folder: o.export_folder() }) }
+            .LogOut => { note = g.do_online(o, .SignOut) }
+            .DeleteAccount => {
+                let lines: Vec<str> = ["Your login, scores and replays are deleted from the server. This can't be undone.", "Runs, scores and settings on this computer stay.",
+                    "Copies of public replays that other people have downloaded can't be taken back."]
+                if g.form(mut question("Delete the account of ${a.player}?", lines, "Delete account", .Confirm, true))? != .Confirm { continue }
+                note = g.do_online(o, .DeleteAccount { account: a.clone() })
+            }
+            _ => { return }
+        }
+        // Whatever happened, show what the server says now.
+        known = .None
+    }
+}
+
+/// Returns why it closed by itself, if it did.
+fn Game.scores_page(mut g: Game, o: Online) -> str
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let note = ""
+    let down: f64 = 0.0
+    while !g.closed {
+        let all = try { if g.ask_server(o, .Scores)? is .Scores { all } { all.clone() } else { return "" } } catch { Problem { message } => { return message.clone() } }
+        let lines = all.lines()
+        let s = scores_form(all, note)
+        s.scroll = down
+        let act = g.form(mut s)?
+        down = s.scroll
+        note = ""
+        match act {
+            .DeleteScore { n } => {
+                let about: Vec<str> = ["Your score and replays there are deleted from the server. This can't be undone.", "Your runs on this computer stay, and the game won't upload this score again. A better one will still go up."]
+                if g.form(mut question("Delete your score on ${lines[n].title}?", about, "Delete score", .Confirm, true))? == .Confirm { note = g.do_online(o, .DeleteScores { board: lines[n].board.clone() }) }
+            }
+            .DeleteScores => {
+                let about: Vec<str> = ["All your scores and replays are deleted from the server. This can't be undone.", "Your runs on this computer stay, and the game won't upload these scores again. Better ones will still go up,", "unless you turn the leaderboards off."]
+                if g.form(mut question("Delete all your scores?", about, "Delete all scores", .Confirm, true))? == .Confirm { note = g.do_online(o, .DeleteScores { board: "" }) }
+            }
+            .Restore { n } => {
+                note = g.do_online(o, .Restore { board: lines[n].board.clone() })
+                g.shelf.board.sync = true
+            }
+            _ => { return "" }
+        }
+    }
+    ""
+}

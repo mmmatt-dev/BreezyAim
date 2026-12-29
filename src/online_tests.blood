@@ -71,22 +71,22 @@ test "leaderboard submission distinguishes a rank from an unchanged best" {
     assert (try submission("{}")).is_err()
 }
 
-test "leaderboard controls work without local scores and logging in says what will be public" {
+test "leaderboard controls work without local scores, and the account opens from there and from the top" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
         provide { std.sys.Env.Fixed(quiet()) } {
             let g = Game.open(plain_look())?
             let list: Vec<Entry> = [entry("A", 0)]
             g.typed.push(tap(640.0, 124.0))
             g.typed.push(tap(550.0, 644.0))
-            assert g.browse(mut list, 0, "")? is .Online { act: .Discord, .. }
+            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
             assert g.shelf.board.open && g.shelf.board.pending
-            keys(mut g, [RETURN, ESCAPE])
-            assert !g.prompt_online("Log in?", PUBLIC_NOTICE, "Log in")?
-            // Cancelling the notice opens no browser and leaves the player logged out.
+            let p = page_place(g.canvas)
+            g.typed.push(tap(p.x + 330.0 * p.s, p.y + 12.0 * p.s))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
+            // Going back opens no browser and leaves the player logged out.
             keys(mut g, [ESCAPE])
-            g.sign_in(Online { home: "/nowhere", server: "http://127.0.0.1:9" }, "Log in?")?
-            assert !g.shelf.board.logged_in && PUBLIC_NOTICE.contains("public") && PUBLIC_NOTICE.contains("automatically")
-            assert g.typed.is_empty()
+            g.account_page(Online { home: "/nowhere", server: "http://127.0.0.1:9" })?
+            assert !g.shelf.board.logged_in && g.typed.is_empty()
         }
     } }
 }

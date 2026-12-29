@@ -4,18 +4,19 @@ This is a prototype, hosted at https://breezyaim.mmmattaus.workers.dev. `AIM_SER
 
 In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
-Choose **Log in with Discord** and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. There is no code to confirm. Signing in automatically uploads your saved personal best for each published setup if it beats your online score or you have no score there. New personal bests upload as you play. Your scores and replays are public under your Discord name. The login screen says so before anything opens. Choose **Log out** to stop.
+Select **Account**, choose **Log in with Discord** and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. There is no code to confirm. Logging in makes nothing public. To take part, choose **Join** under **Account**. New personal bests then upload as you play, and anyone can see them with their full replays. You can include the bests you had already saved, hide your name, delete scores or leave. [Accounts and privacy](accounts.md) explains each of these.
 
 - The run is saved on your computer first and uploaded in the background, so you can go straight into the next one.
-- The results screen shows your rank, or that your earlier best still stands. If the upload fails, the run stays saved. The game checks your bests again the next time you open it while signed in.
+- The results screen shows your rank, or that your earlier best still stands. If the upload fails, the run stays saved. The game checks your bests again the next time you open it.
 - Only runs that you play to the end count. Restarted runs, aimbot runs, simulations and replays you watch are never sent.
 - Scenarios and settings without a leaderboard stay on your computer.
 - Closing the game lets a waiting upload finish without keeping the window open.
 
-While you're logged out, nothing is submitted. If you signed in before automatic uploads of saved personal bests were introduced, log out and back in to enable them.
+Unless you have joined, nothing is submitted. If you logged in before joining became a separate choice, your public scores are still up, but new ones wait until you [choose](accounts.md#accounts-from-before-the-choice).
 
 ```sh
 ./aim login                               # check the matching code in the browser
+./aim join-leaderboards                   # new personal bests become public
 ./aim leaderboard                         # list them
 ./aim leaderboard --scenario "NAME"       # the top 100
 ./aim play-online "NAME"                  # one run, exactly as it is ranked
@@ -34,9 +35,10 @@ The whole top 100 comes in one request, so scrolling sends none. The game keeps 
 
 Anyone can write a program that talks to a public server, and any key hidden in the game could be taken out of it. So the server doesn't try to recognise the game. It only does things that are no use for anything else:
 
-- Uploads need a login, and each player can send 60 an hour.
+- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour.
 - A file must be a whole, undamaged replay of at most 256 KB, from a finished run that the aimbot didn't touch.
 - It must be of a scenario that an admin published, with the same settings.
+- It must beat any score that the player deleted there.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
 It doesn't simulate runs, so a made-up score can get in. The game does simulate each replay before showing it and refuses one that doesn't match its score.
@@ -75,11 +77,13 @@ Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after lo
 
 From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
 
+Migration `0003_accounts.sql` separates accounts from the leaderboards. Apply it before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
+
 ### The official server
 
 `wrangler.jsonc` is for your own copy. The **Nightly** workflow [deploys the official server](development.md#releasing-a-version). To do it by hand, its database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
 
-Accounts are separate from how players log in. To add Steam, give `server/src/login.ts` a second provider and store its accounts in `identities`.
+Accounts are separate from how players log in. See [adding Steam or another login](accounts.md#adding-steam-or-another-login).
 
 ## Working on it
 

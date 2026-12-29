@@ -160,7 +160,12 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     // A paused run has Resume there, and comes first.
     if s.paused.is_empty() && s.update is .Some(u) { out.push(Button { act: .Update, x: 341.0, y: 2.0, w: 126.0, label: "Update to ${u.version}" }) }
     if s.paused.is_empty() && TIMED { out.push(Button { act: .Performance, x: if s.update.is_some() { 247.0 } else { 379.0 }, y: 2.0, w: 88.0, label: "Benchmark" }) }
-    if !(std.os.target() is .Wasm) { for online in [false, true] { out.push(score_tab(online)) } }
+    if !(std.os.target() is .Wasm) {
+        // Left of whatever else is up there.
+        let left = if !s.paused.is_empty() { 365.0 } else if s.update.is_some() { if TIMED { 247.0 } else { 341.0 } } else if TIMED { 379.0 } else { 473.0 }
+        out.push(Button { act: .Account, x: left - 82.0, y: 2.0, w: 76.0, label: "Account" })
+        for online in [false, true] { out.push(score_tab(online)) }
+    }
     if s.board.open { s.board.buttons(mut out) }
     else if s.index.lookup(entries[at].variant) is .Some(k) {
         let count = s.records[k].runs.len()
@@ -470,7 +475,7 @@ fn Game.paint_browser(mut g: Game, entries: Vec<Entry>, at: u64, hot: Act, ed: E
     let p = page_place(g.canvas)
     g.canvas.frame(p.x, p.y, p.s)
     g.canvas.title(0.0, -1.0, 119.0)
-    if !g.shelf.paused.is_empty() { g.canvas.fit_note(143.0, 10.0, 213.0, g.shelf.paused, WHITE) }
+    if !g.shelf.paused.is_empty() { g.canvas.fit_note(127.0, 10.0, 150.0, g.shelf.paused, WHITE) }
     let custom = CHOICES[WALLS].1.split(" ").len() - 1
     let photo = g.look.choices[WALLS].to_u64() == custom || g.look.choices[FLOOR].to_u64() == custom || g.look.choices[CEILING].to_u64() == custom
     g.canvas.glass(0.0, 31.0, 188.0, 288.0, if photo { 78 } else { 65 })
@@ -752,7 +757,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Update => { return .Update { at: at } }
             .Performance => { return .Performance { at: at } }
-            .Discord | .WatchOnline => { return .Online { at: at, act: act } }
+            .Account | .WatchOnline => { return .Online { at: at, act: act } }
             .Groups => { g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
             .Filter { n } => {
                 g.shelf.select(n)

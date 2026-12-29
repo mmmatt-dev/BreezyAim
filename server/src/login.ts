@@ -68,6 +68,9 @@ async function whoIs(code: string, url: URL, env: Env): Promise<{ id: string, na
     return { id: user.id, name: (typeof user.global_name === 'string' && user.global_name || user.username).slice(0, 32) }
 }
 
+/** All that is kept of a login once its account is gone, and only if it was banned. */
+export const loginHash = (provider: string, account: string) => hash(`${provider}:${account}`)
+
 /** The player behind an account, made on their first login. Another provider only needs its own name here. */
 async function playerFor(db: D1Database, provider: string, account: string, name: string): Promise<number> {
     const find = () => db.prepare('SELECT player FROM identities WHERE provider = ? AND account = ?').bind(provider, account).first<number>('player')
@@ -76,10 +79,16 @@ async function playerFor(db: D1Database, provider: string, account: string, name
         await db.prepare('UPDATE players SET name = ? WHERE id = ? AND name <> ?').bind(name, known, name).run()
         return known
     }
+    // Random, because SQLite would give the ID of a deleted account to the next player. It also doesn't say who joined when.
+    const id = 1_000_000_000 + crypto.getRandomValues(new Uint32Array(1))[0]!
+    const banned = await loginHash(provider, account)
     // In one transaction, so two first logins at once can't make two players.
     await db.batch([
-        db.prepare('INSERT INTO players (name, created) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND account = ?)').bind(name, Date.now(), provider, account),
-        db.prepare('INSERT INTO identities (provider, account, player) SELECT ?, ?, last_insert_rowid() WHERE changes() = 1').bind(provider, account),
+        db.prepare(`INSERT INTO players (id, name, created, banned) SELECT ?, ?, ?, EXISTS (SELECT 1 FROM banned_logins WHERE hash = ?)
+            WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND account = ?)`).bind(id, name, Date.now(), banned, provider, account),
+        db.prepare('INSERT INTO identities (provider, account, player) SELECT ?, ?, ? WHERE changes() = 1').bind(provider, account, id),
+        // The player carries the ban again, so an admin can lift it.
+        db.prepare('DELETE FROM banned_logins WHERE hash = ?').bind(banned),
     ])
     return (await find())!
 }
@@ -108,7 +117,7 @@ async function back(request: Request, url: URL, env: Env) {
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,
     } })
     return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
-<p>Your game automatically uploads existing and future personal bests for leaderboard scenarios. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
+<p><strong>Logging in makes nothing public.</strong> We keep your Discord ID and display name so that you can log in again. Joining the leaderboards is a separate choice in the game, under <strong>Account</strong>. <a href="/privacy">What we store and what others can see</a></p>
 <p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
 <form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
         200, { 'set-cookie': clear })
@@ -146,16 +155,28 @@ export async function login(request: Request, url: URL, env: Env): Promise<Respo
     }
 }
 
-export interface Player { id: number, name: string, admin: boolean }
+export interface Player {
+    id: number, name: string, admin: boolean, banned: boolean, providers: string[]
+    /** Whether they take part, or null if they haven't said. */
+    leaderboards: boolean | null
+    chosen: number | null, anonymous: boolean
+}
 
-/** Who sent this request. The game sends its token with every one that needs a player. */
-export async function whoSent(request: Request, env: Env): Promise<Player> {
+/** Who sent this request. The game sends its token with every one that needs a player. Only what concerns their own data is open to banned players. */
+export async function whoSent(request: Request, env: Env, orBanned = false): Promise<Player> {
     const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
-    const row = token && await env.DB.prepare(`SELECT p.id, p.name, p.banned, (SELECT account FROM identities WHERE player = p.id AND provider = 'discord') AS discord
-        FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?`).bind(await hash(token)).first<{ id: number, name: string, banned: number, discord: string | null }>()
+    const [found, identities] = token ? await env.DB.batch([
+        env.DB.prepare('SELECT p.id, p.name, p.banned, p.leaderboards, p.chosen, p.anonymous FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?1').bind(await hash(token)),
+        env.DB.prepare('SELECT i.provider, i.account FROM tokens t JOIN identities i ON i.player = t.player WHERE t.hash = ?1 ORDER BY i.provider').bind(await hash(token)),
+    ]) : []
+    const row = found?.results[0] as { id: number, name: string, banned: number, leaderboards: number | null, chosen: number | null, anonymous: number } | undefined
     if (!row) throw new Refused(401, 'Log in first: aim login')
-    if (row.banned) throw new Refused(403, 'This account is banned')
-    return { id: row.id, name: row.name, admin: row.discord !== null && env.ADMINS.split(/\s+/).includes(row.discord) }
+    if (row.banned && !orBanned) throw new Refused(403, 'This account is banned')
+    const logins = identities!.results as { provider: string, account: string }[]
+    return {
+        id: row.id, name: row.name, banned: !!row.banned, anonymous: !!row.anonymous, chosen: row.chosen, leaderboards: row.leaderboards === null ? null : !!row.leaderboards,
+        admin: logins.some(l => l.provider === 'discord' && env.ADMINS.split(/\s+/).includes(l.account)), providers: logins.map(l => l.provider),
+    }
 }
 
 export async function logout(request: Request, env: Env) {

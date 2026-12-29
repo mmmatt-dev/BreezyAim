@@ -830,7 +830,7 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
                         g.shelf.board.fetch(q, r.entry.variant, false)
                     }
                     .RefreshBoard => { g.shelf.board.fetch(q, r.entry.variant, true) }
-                    .WatchOnline | .Discord => { return .Online { act: hot } }
+                    .WatchOnline | .Account => { return .Online { act: hot } }
                     .Share => { return .Share }
                     .ToList => { return .Library }
                     .Open => { return .Watch { previous: r.previous(), ms: 0 } }
