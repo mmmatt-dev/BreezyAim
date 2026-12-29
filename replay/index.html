@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Watch a replay | BreezyAim</title>
+<meta name="description" content="Watch a BreezyAim replay in your browser. Open a .breezy file or a run from the leaderboards, with nothing to install.">
+<meta property="og:title" content="Watch a BreezyAim replay">
+<meta property="og:description" content="Slow it down, zoom in and see where the player was on target. Nothing to install.">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="page.css">
+<link rel="preload" href="viewer.css" as="style">
+<link rel="preload" href="replay.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="modulepreload" href="viewer.js">
+<link rel="modulepreload" href="engine.js">
+<link rel="modulepreload" href="painter.js">
+<link rel="modulepreload" href="keys.js">
+<link rel="modulepreload" href="shaders.js">
+<header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards">Leaderboards</a><a href="/download">Download</a><a href="/play/">Play in browser</a></nav></header>
+<main id="page">
+<section id="welcome">
+<h1>Watch a replay</h1>
+<p>Open a <code>.breezy</code> file to watch it here, or drop it anywhere on this page. It stays on your device.</p>
+<p><button id="choose">Choose a file</button> <a class="button plain" href="/leaderboards">Watch a top run</a></p>
+<p id="problem" role="alert" hidden></p>
+<p class="small">To get a file, choose <strong>Share replay</strong> in the game after a run.</p>
+</section>
+<breezy-replay id="viewer" keys="page" autoplay fill hidden><p slot="problem"><button id="other">Open a file</button> <a class="button plain" href="/leaderboards">Leaderboards</a></p></breezy-replay>
+</main>
+<input id="file" type="file" accept=".breezy" hidden>
+<div id="drop" hidden><strong>Drop it to watch</strong></div>
+<noscript><p>The replay viewer needs JavaScript.</p></noscript>
+<script type="module" src="page.js"></script>
+</html>

@@ -170,16 +170,16 @@ const TYPES: Record<string, string> = {
     frag: 'text/plain; charset=utf-8', wasm: 'application/wasm', png: 'image/png', ttf: 'font/ttf',
 }
 
-/** A file of the browser version, which `tools/release.py web` keeps up to date with the other versions. */
-async function play(name: string, request: Request, env: Env) {
+/** A file of the browser version or the replay viewer, which `tools/release.py web` keeps up to date with the other versions. */
+async function built(folder: string, name: string, request: Request, env: Env) {
     const type = /^[\w-]+\.[a-z]+$/.test(name) ? TYPES[name.split('.')[1]!] : undefined
-    const file = type && await env.RELEASES.get(`play/${name}`, { onlyIf: request.headers })
+    const file = type && await env.RELEASES.get(`${folder}/${name}`, { onlyIf: request.headers })
     if (!file) throw new Refused(404, 'Not found')
     // The names stay the same between versions, so browsers ask each time whether theirs is still the newest.
     const headers = {
         'content-type': type, etag: file.httpEtag, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff',
-        // These two make the browser's clock finer.
-        'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp',
+        // These two make the browser's clock finer for the game.
+        ...folder === 'play' && { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' },
     }
     return 'body' in file ? new Response(file.body, { headers }) : new Response(null, { status: 304, headers })
 }
@@ -187,9 +187,10 @@ async function play(name: string, request: Request, env: Env) {
 async function route(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname.startsWith('/releases/')) return release(url.pathname.slice('/releases/'.length), env)
+    const [, folder, slash, file] = request.method === 'GET' && url.pathname.match(/^\/(play|replay)(\/(.*))?$/) || []
     // The page finds its files beside it, so its address has to end in a slash.
-    if (request.method === 'GET' && url.pathname === '/play') return Response.redirect(`${url.origin}/play/`, 301)
-    if (request.method === 'GET' && url.pathname.startsWith('/play/')) return play(url.pathname.slice('/play/'.length) || 'index.html', request, env)
+    if (folder && !slash) return Response.redirect(`${url.origin}/${folder}/${url.search}`, 301)
+    if (folder) return built(folder, file || 'index.html', request, env)
     const answered = await login(request, url, env)
     if (answered) return answered
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []

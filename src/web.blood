@@ -124,9 +124,7 @@ fn linked_replay(run: str) -> Saved needs { Browser } fails { Problem } {
     if run.len() != 32 || !all_hex(run) { fail Problem { message: "This link doesn't lead to a replay" } }
     let raw = fetched("/api/runs/$run")?
     let head = read_head(raw)?
-    let scene = std.json.decode_bytes<Scene>(fetched("/api/boards/${head.scene}/scene")?) ?? { fail Problem { message: "The leaderboard's scenario is damaged" } }
-    if scene.id() != head.scene { fail Problem { message: "The leaderboard's scenario is damaged" } }
-    verify_online(run, raw, head, scene)?
+    read_online(run, raw, head, fetched("/api/boards/${head.scene}/scene")?)?
 }
 
 /// Watch the run that the website linked to. The page then goes back to the leaderboard.
@@ -166,20 +164,4 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     let g = Game.open(look)?
     let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look })?
     Game.close(move g)?
-}
-
-/// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
-@export("aim_web_run") pub fn web_run() -> i32 {
-    provide { std.Unsafe } {
-        provide { Browser, std.sys.Net.Live, std.sys.MemFs, std.tasks.PoolTasks, PageClock, PageRandom, PageEnv, PageStdio, PageProcess, screen.System, speaker.System, meter.System, updater.System } {
-            try {
-                unpack_home()?
-                provide { PageFs } { web_session()? }
-                1
-            } catch {
-                Problem { message } => { std.sys.Stdio.eprintln(message); 0 }
-                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 0 }
-            }
-        }
-    }
 }

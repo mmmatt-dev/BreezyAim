@@ -81,7 +81,7 @@ before(async () => {
     assert.equal(await new Promise(done => migrate.on('close', done)), 0, said.join(''))
     const game = path.join(folder, 'game')
     fs.writeFileSync(game, 'MZ pretend')
-    for (const name of ['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json', 'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md']) {
+    for (const name of ['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json', 'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md', 'replay/index.html', 'replay/replay.wasm']) {
         const put = spawn(process.execPath, [wrangler, 'r2', 'object', 'put', `breezyaim-releases/${name}`, '--local', '--persist-to', folder, '--file', game], options)
         for (const stream of [put.stdout, put.stderr]) stream.on('data', d => said.push(String(d)))
         assert.equal(await new Promise(done => put.on('close', done)), 0, said.join(''))
@@ -221,6 +221,20 @@ test('the browser version is served with the headers it needs', async () => {
     const bare = await fetch(`${base}/play`, { redirect: 'manual' })
     assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/play/`])
     for (const name of ['main.js', 'notes.md', '..%2fnotes.txt', '../releases/notes.txt']) assert.equal((await fetch(`${base}/play/${name}`)).status, 404, name)
+})
+
+test('the replay viewer is served too, without the headers of the game', async () => {
+    for (const [name, type] of [['', 'text/html; charset=utf-8'], ['replay.wasm', 'application/wasm']]) {
+        const file = await fetch(`${base}/replay/${name}`)
+        assert.equal(await file.text(), 'MZ pretend')
+        assert.equal(file.headers.get('content-type'), type)
+        assert.equal(file.headers.get('cross-origin-opener-policy'), null)
+        assert.equal(file.headers.get('cross-origin-embedder-policy'), null)
+    }
+    const bare = await fetch(`${base}/replay?run=12&t=3`, { redirect: 'manual' })
+    assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/replay/?run=12&t=3`])
+    // Each folder only has its own.
+    for (const name of ['aim.wasm', 'viewer.js', '..%2fplay%2faim.wasm']) assert.equal((await fetch(`${base}/replay/${name}`)).status, 404, name)
 })
 
 test('the pages share a nav, and unknown paths are not served', async () => {
