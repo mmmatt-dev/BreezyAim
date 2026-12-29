@@ -8,7 +8,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { after, before, test } from 'node:test'
+import { after, before, beforeEach, test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 
 const here = path.join(import.meta.dirname, '..')
@@ -19,6 +19,12 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 /** Players choose their own names. */
 const AWKWARD = '"><script>x</script>&'
 let nameless = false, discord: Server, steam: Server, worker: ChildProcess, base = '', steamBase = '', folder = ''
+
+/** The tests send more than one address may. Each gets its own, as Cloudflare would say it. */
+const realFetch = globalThis.fetch
+let address = '192.0.2.1'
+globalThis.fetch = (where, init) => realFetch(where, { ...init, headers: { 'cf-connecting-ip': address, ...init?.headers as Record<string, string> } })
+beforeEach(() => { address = `192.0.2.${1 + Number(address.split('.')[3])}` })
 
 /** The sample as another play of the same scenario, with its own seed. */
 function run(percent: number, seed: number, change: (raw: Buffer) => void = () => {}) {
@@ -322,7 +328,7 @@ test('only finished replays get in', async () => {
         ['someone’s holiday photo', randomBytes(5000)], ['empty', Buffer.alloc(0)], ['damaged', damaged], ['cut short', run(50, 9).subarray(0, 4000)],
         ['another format', run(50, 9, r => { r[3] = 9 })], ['aimbot', run(50, 9, r => { r[46] = 1 })], ['unfinished', run(50, 9, r => { r[46] = 2 })],
         ['too short a run', run(50, 9, r => { r.writeUInt32LE(500, 38) })], ['no inputs', run(50, 9, r => { r.writeUInt32LE(0xffffffff, 55) })],
-        ['over 100%', run(101, 9)], ['not a number', run(NaN, 9)],
+        ['over 100%', run(101, 9)], ['more notes than the game writes', run(50, 9, r => { r.writeUInt32LE(1025, 55) })], ['not a number', run(NaN, 9)],
     ]
     for (const [name, raw] of refused) assert.equal((await call('POST', '/api/runs', token, raw)).status, 400, name)
     assert.equal((await call('POST', '/api/runs', token, Buffer.alloc(300 * 1024))).status, 413)
@@ -330,6 +336,18 @@ test('only finished replays get in', async () => {
     let last = 0
     for (let i = 0; i < 60 && last !== 429; i++) last = (await call('POST', '/api/runs', token, Buffer.alloc(9))).status
     assert.equal(last, 429)
+})
+
+test('one address can only ask so often, and an upload past the limit writes nothing', async () => {
+    const token = await join('72'), id = await idOf(token)
+    await stored(env => env.DB.prepare('UPDATE players SET hour = ?, uploads = 60 WHERE id = ?').bind(Math.floor(Date.now() / 3_600_000), id).run())
+    assert.equal((await call('POST', '/api/runs', token, Buffer.alloc(9))).status, 429)
+    assert.equal(await stored(env => env.DB.prepare('SELECT uploads FROM players WHERE id = ?').bind(id).first('uploads')), 60)
+    const ask = async (ip: string) => { const answer = await fetch(`${base}/api/nope`, { headers: { 'cf-connecting-ip': ip } }); await answer.text(); return answer.status }
+    const statuses = await Promise.all(Array.from({ length: 320 }, (_, i) => ask(`2001:db8:0:7::${(i + 1).toString(16)}`)))
+    assert.ok(statuses.includes(429), 'a home has many addresses')
+    assert.equal(await ask('2001:db8:0:8::1'), 404)
+    assert.equal(await ask('2001:db8::1'), 404)
 })
 
 test('a login needs the browser and the game that started it', async () => {
