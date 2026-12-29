@@ -282,7 +282,7 @@ test "keys swap, wait for a press and reset by page" {
             g.typed.push(.Button { button: 5, down: true, x: 0.0, y: 0.0, at: 0 })
             keys(mut g, [RETURN])
             assert g.settings_menu(.None)? is .Done
-            assert g.look.keys == [SPACE, MOUSE | 1, 'p', 'r', MOUSE | 5, 'e', 'w', 'a', 's', 'd', 't']
+            assert g.look.keys == [SPACE, MOUSE | 1, 'p', 'r', MOUSE | 5, 'e', 'w', 'a', 's', 'd', 't', 'v']
 
             // Reset only touches the open page.
             keys(mut g, [RIGHT_KEY, TAB, 'r', RETURN])
@@ -337,6 +337,38 @@ test "fire and aimbot keys, inverted aim, and what a pause lets go of" {
             g.live = [key('r')]
             assert g.frame(mut events, 0, Run.new(c))?.is_some() && g.restart is .Default
             Game.close(move g)?
+        }
+    } }
+}
+
+test "the ready screen previews the run, and an aimbot key held there warns and counts" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let c = test_config()?
+            for mode in [MODE_PLAY, MODE_SESSION] {
+                g.prepare(c, mode)
+                let p = g.stand_by_place()
+                let button = tap(p.x + 236.0 * p.s, p.y + (g.extras_y() + 10.0) * p.s)
+                for open in [key('v'), button] {
+                    let events: Vec<Input> = []
+                    // Leave the preview, then start as usual without firing.
+                    g.live = [key(ESCAPE)]
+                    g.typed = [open, key(SPACE)]
+                    assert g.ready(mut events, c, mode, "Test")?
+                    assert g.live.is_empty() && g.typed.is_empty() && events.is_empty() && g.mode == mode && !g.warns()
+                }
+                let events: Vec<Input> = []
+                g.typed = [key('b'), key(SPACE)]
+                assert g.ready(mut events, c, mode, "Test")? && g.warns()
+                assert events.len() == 1 && events[0].button == AIM_BOT && events[0].down == 1
+                // The warning outlasts the key for a while, but not for the whole run.
+                g.live = [.KeyUp { sym: 'b', at: 0 }]
+                g.frame(mut events, 0, Run.new(c))?
+                assert !g.helping && g.warns() && events[1].button == AIM_BOT && events[1].down == 0
+                g.now = WARN_NS
+                assert !g.warns()
+            }
         }
     } }
 }
@@ -1245,6 +1277,16 @@ test "the GPU draws every screen" {
                 g.draw_stand_by(Run.new(c), "Snapglide")?
                 g.keep(mut booth, folder, e.0)?
             }
+            g.mode = MODE_PLAY
+            g.helping = true
+            g.draw_stand_by(Run.new(c), "Snapglide")?
+            g.keep(mut booth, folder, "ready-aimbot")?
+            g.helping = false
+            let walk = make_rules(movement_drills()[0], Setup {}, 5, g.look)?.engine()
+            g.prepare(walk, MODE_SESSION)
+            g.draw_stand_by(Run.new(walk), movement_drills()[0].name)?
+            g.keep(mut booth, folder, "ready-movement")?
+            g.prepare(c, MODE_SESSION)
             g.start_canvas()
             g.draw_run(run)
             let viewer = Viewer { ns: 420 * MS, end: c.duration * MS }
@@ -2056,13 +2098,13 @@ test "a scenario file dropped on the browser is imported, and previewed without 
             std.sys.Fs.write_atomic("$home/sent.json", definition(fixture("Two Tap Draft")?).replace("Two Tap Draft", "From a friend"))?
             let g = Game.open(plain_look())?
             g.clip = "$home/sent.json"
-            // Import it, preview it, pause and seek, then go back and quit.
-            g.typed = [.Drop { x: 100.0, y: 100.0 }, menu_tap(0.0, 0.0), tap(920.0, 637.0), key(ESCAPE), .Close]
+            // Import it, preview it from the ready screen, pause and seek, then go back and quit.
+            g.typed = [.Drop { x: 100.0, y: 100.0 }, key(RETURN), key('v'), key(ESCAPE), .Close]
             g.live = [key(SPACE), key(REPLAY_KEYS[2]), key(ESCAPE)]
             assert play_session(mut g, home, Launch { setup: Setup {}, look: plain_look() })?.is_none()
             assert Runs.open(home)?.rows.is_empty()
             assert lookup(home, "from a friend")?.arms().ammo == 8.0
-            assert g.live.is_empty() && g.typed.len() <= 1
+            assert g.live.is_empty() && g.typed.is_empty()
             // A file that is no scenario leaves the list as it was.
             std.sys.Fs.write_atomic("$home/sent.json", "nonsense")?
             g.closed = false

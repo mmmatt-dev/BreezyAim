@@ -28,7 +28,7 @@ struct Entry {
 }
 
 /// `Changed` is back from the settings, for them to be saved.
-@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Preview { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 } }
+@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 } }
 
 fn page_place(c: Canvas) -> Place {
     let s = menu_scale(c, PAGE_W + 12.0, PAGE_H + 12.0)
@@ -150,8 +150,7 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
         area(.Groups, 132.0, 73.0, 49.0, 15.0)
         area(.Reset, 530.0, 90.0, 39.0, 18.0)
         Button { act: .SaveAs, x: 397.0, y: 261.0, w: 170.0, label: "Save as scenario" }
-        Button { act: .Preview, x: 397.0, y: 287.0, w: 58.0, label: "Preview" }
-        Button { act: .Apply, x: 461.0, y: 287.0, w: 106.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
+        Button { act: .Apply, x: 397.0, y: 287.0, w: 170.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
     ]
     if !s.paused.is_empty() { out.push(Button { act: .Resume, x: 365.0, y: 2.0, w: 101.0, label: if s.paused_key == entries[at].key { "Resume  [Esc]" } else { "Resume" } }) }
     for i in 0..std.num.min(2, s.groups.len()) {
@@ -771,7 +770,6 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                 g.shelf.open = entries[at].section(level)
                 g.look.choices[LIST_BY] = if level { 1 } else { 0 }
             }
-            .Preview => { return .Preview { at: at } }
             .Open => {
                 return match g.settings_menu(.None)? { .Closed => Pick.Leave, .Performance => Pick.Performance { at: at }, _ => Pick.Changed { at: at } }
             }
