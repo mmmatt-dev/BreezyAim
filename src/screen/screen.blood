@@ -181,7 +181,7 @@ pub fn Window.watch_lag(mut w: Window, on: bool) { if std.os.target() is .Linux 
 pub fn Window.take_lag(mut w: Window) -> Option<u64> { if std.os.target() is .Linux { w.linux[0].lag.take() } else { .None } }
 
 /// Note when each frame was shown. Linux only.
-pub fn Window.time_frames(mut w: Window) { if std.os.target() is .Linux { w.linux[0].timed = true } }
+pub fn Window.time_frames(mut w: Window, enabled: bool) { if std.os.target() is .Linux { w.linux[0].timed = enabled } }
 /// When each frame shown had last looked for input, and when it was shown.
 pub fn Window.landed(w: Window) -> Vec<(u64, u64)> { if std.os.target() is .Linux { w.linux[0].landed.clone() } else { [] } }
 /// When we last looked for input, how many frames are on their way to the screen, and the time between refreshes.
