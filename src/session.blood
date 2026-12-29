@@ -294,11 +294,11 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
     }
     if !arrived.load(.Acquire) {
         // Offline, so don't make the player wait for another try.
-        if first is .Some(r) { return_report(home, r) }
+        if first is .Some(r) { return_report(home, g.look, r) }
         return last
     }
     let now = today()
-    if g.counting && take_report(home, g.look, now.0, now.1) is .Some(r) && !((try Online.open(home)).ok() is .Some(o) && o.report(r.body)) { return_report(home, r) }
+    if g.counting && take_report(home, g.look, now.0, now.1) is .Some(r) && !((try Online.open(home)).ok() is .Some(o) && o.report(r.body)) { return_report(home, g.look, r) }
     last
 }
 
@@ -346,7 +346,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     g.usage_notice(home)?
     while !g.closed {
         g.keep_uses(home)
-        if std.os.target() is .Wasm { web_report(g) }
+        if std.os.target() is .Wasm { web_report(mut g) }
         q.relay()
         let resume = false
         let trial: Option<Reading> = .None

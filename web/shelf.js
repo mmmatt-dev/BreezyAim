@@ -150,6 +150,7 @@ async function look(file) {
 }
 
 async function restore(how) {
+    let shown = false
     by('preview').hidden = true
     await during('Restoring. Keep this page open…', async far => {
         // So that the browser doesn't throw it all away when the disk fills up. It may say no.
@@ -161,8 +162,11 @@ async function restore(how) {
         if (report.copy_of_yours) words.push('What you had is kept below.')
         by('did').textContent = words.join(' ')
         await done()
+        // While it still says that it's busy, so that the note about a restore that was cut short never stands beside this.
+        await show()
+        shown = true
     })
-    await show()
+    if (!shown) await show()
 }
 /** The preview is over, so a reload shouldn't bring it back. */
 async function done() {
@@ -302,9 +306,10 @@ async function add(list) {
     let later = []
     list = [...list]
     await during('Adding files…', async () => {
-        const said = [], { runs, had, scenarios, groups, alone, differ, refused, ...more } = await files.add(list)
+        const said = [], { runs, had, scenarios, groups, alone, differ, refused, held, ...more } = await files.add(list)
         later = more.later
         if (runs) said.push(`Added ${count(runs, 'run')}.`)
+        if (held) said.push('They aren’t uploaded by themselves. To put your saved bests on the leaderboards, use Add saved bests on the Account page.')
         if (had) said.push(`You have ${count(had, 'run')} of these already.`)
         if (scenarios) said.push(`${count(scenarios, 'scenario')} will be in the list when you press Play, if the game can play ${scenarios > 1 ? 'them' : 'it'}.`)
         if (groups) said.push(`Press Play to add the group${groups > 1 ? 's' : ''}.`)

@@ -279,6 +279,8 @@ fn Game.account_page(mut g: Game, o: Online)
                     "Copies of public replays that other people have downloaded can't be taken back."]
                 if g.form(mut question("Delete the account of ${a.player}?", lines, "Delete account", .Confirm, true))? != .Confirm { continue }
                 note = g.do_online(o, .DeleteAccount { account: a.clone() })
+                // Their links may have gone with it.
+                if o.login_id()?.is_empty() { g.shelf.groups = collections(o.home)? }
             }
             _ => { return }
         }

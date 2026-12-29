@@ -47,7 +47,7 @@ test "a report that didn't arrive goes with the next one" {
             note_uses(home, look, ["settings"])
             let .Some(r) = take_report(home, look, A_DAY, 202612) else { fail Problem { message: "No report" } }
             note_uses(home, look, ["settings", "search"])
-            return_report(home, r)
+            return_report(home, look, r)
             let next = next_report(home, look, A_DAY, 202612)
             assert next.contains("\"new\"") && next.contains("\"settings\": [2,1]") && next.contains("\"search\": [1,1]")
         }
@@ -69,6 +69,53 @@ test "turning usage stats off stops them and forgets what was waiting" {
             assert read_usage(home).names.is_empty() && take_report(home, look, A_DAY, 202612).is_none()
             // Without a window there's no notice, so tests and agents' simulations never count.
             assert !can_report(home)
+        }
+    }
+}
+
+test "a report that comes back after usage stats were turned off is forgotten too" {
+    provide { std.sys.Host } {
+        let home = fresh("usage-off-late")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let look = Look.defaults()
+            write_usage(home, UsageCounts { told: true })
+            note_uses(home, look, ["settings"])
+            let .Some(r) = take_report(home, look, A_DAY, 202612) else { fail Problem { message: "No report" } }
+            look.choices[USAGE_STATS] = 1
+            return_report(home, look, r)
+            assert read_usage(home).told && read_usage(home).names.is_empty()
+            // The command line turns them off as completely as the game does.
+            note_uses(home, Look.defaults(), ["search"])
+            assert read_usage(home).names.len() == 1
+            settings_command(home, json("{\"usage_stats\":\"off\"}"))?
+            assert read_usage(home).names.is_empty()
+            settings_command(home, json("{\"usage_stats\":\"on\"}"))?
+            assert !next_report(home, Look.defaults(), A_DAY, 202612).contains("search")
+        }
+    }
+}
+
+test "restoring a backup never turns usage stats back on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("usage-backup")?
+        let mine = fresh("usage-restore")?
+        defer { for f in [home, mine] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(mine)) } {
+            let look = Look.defaults()
+            look.sensitivity = 0.031
+            write_settings(home, look)?
+            let on = read_backup(back_up(home, Chosen.all(), .Some("$home/on$BACKUP"))?.path)?
+            look.choices[USAGE_STATS] = 1
+            write_settings(home, look)?
+            let off = read_backup(back_up(home, Chosen.all(), .Some("$home/off$BACKUP"))?.path)?
+            settings_command(mine, json("{\"usage_stats\":\"off\"}"))?
+            restore(mine, on, Chosen.portable(), .Replace)?
+            assert read_settings(mine)?.sensitivity == 0.031 && !read_settings(mine)?.shares_usage()
+            // Having turned them off does come along.
+            settings_command(mine, json("{\"usage_stats\":\"on\"}"))?
+            restore(mine, off, Chosen.portable(), .Replace)?
+            assert !read_settings(mine)?.shares_usage()
         }
     }
 }

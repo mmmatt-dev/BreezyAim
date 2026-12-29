@@ -113,14 +113,14 @@ fn Rankings.receive(mut r: Rankings, q: BoardQueue) -> bool needs { std.sys.Cloc
 }
 
 /// Only wake on a timer while the player can see that something is on its way.
-fn Game.board_event(mut g: Game, q: BoardQueue, waiting: bool) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+fn Game.board_event(mut g: Game, q: BoardQueue, waiting: bool) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     q.relay()
     if g.shelf.board.collect(q) { return .Redraw }
     // The page wakes the game with a redraw when a worker has answered.
     if std.os.target() is .Wasm {
         if g.shelf.board.receive(q) { return .Redraw }
         let e = g.wait()?
-        if e is .Redraw { q.relay(); g.shelf.board.receive(q); g.shelf.board.collect(q) }
+        if e is .Redraw { if g.reported.is_some() { g.web_reported() }; q.relay(); g.shelf.board.receive(q); g.shelf.board.collect(q) }
         return e
     }
     loop {

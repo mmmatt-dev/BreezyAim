@@ -123,11 +123,11 @@ fn take_report(home: str, look: Look, day: u64, month: u64) -> Option<UsageRepor
     .Some(UsageReport { before: before, body: "{\"version\":\"$RELEASE\",\"system\":\"$system\",\"first\":${std.json.encode(first)},\"features\":${object_json(features)},\"scenarios\":${object_json(scenarios)}}" })
 }
 
-/// It didn't arrive, so it goes with the next one.
-fn return_report(home: str, r: UsageReport) needs { std.sys.Env, std.sys.Fs } {
+/// It didn't arrive, so it goes with the next one, unless the player has turned them off since.
+fn return_report(home: str, look: Look, r: UsageReport) needs { std.sys.Env, std.sys.Fs } {
     let now = read_usage(home)
     let u = r.before.clone()
-    for i in 0..now.names.len() { u.add(now.names[i], now.times[i]) }
+    if look.shares_usage() { for i in 0..now.names.len() { u.add(now.names[i], now.times[i]) } } else { u.names.clear(); u.times.clear() }
     write_usage(home, u)
 }
 

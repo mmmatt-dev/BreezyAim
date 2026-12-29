@@ -117,7 +117,7 @@ After changing any of this, play it in a headless Chromium. The test needs Node 
 
 ```sh
 python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs
-(cd server && npm ci) && node tests/online.mjs   # accounts, leaderboards and links, after the same build
+(cd server && npm ci) && node tests/online.mjs   # accounts, switching between them, leaderboards, links and usage stats, after the same build
 node tests/files.mjs   # backups, restoring and shared replays on the files page
 ```
 
