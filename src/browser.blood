@@ -20,7 +20,7 @@ struct Entry {
     still: Option<Run> = .None, cached: Option<Setup> = .None, problem: str = ""
     name: str, first: u64, shape: u64
     /// The original's own acceleration is `accel`, or 0 if it never strafes.
-    acceleration: f64 = 100.0, accel: f64 = 3200.0, distance: f64 = 100.0, elevation: f64 = 0.0
+    acceleration: f64 = 100.0, accel: f64 = 3200.0, distance: f64 = 100.0, elevation: f64 = 0.0, line: bool = false
     wall: Option<Wall> = .None, general: bool = false
     speed: f64, size: f64
     /// The built-in type it belongs to, if any, and its place in LEVELS.
@@ -59,6 +59,8 @@ const SETUP_DISTANCE: u64 = 2
 const SETUP_ACCEL: u64 = 3
 const SETUP_DURATION: u64 = 5
 const SETUP_ELEVATION: u64 = 6
+/// Only for scenarios whose path is known ahead.
+const SETUP_LINE: u64 = 7
 
 fn slider_field(row: u64) -> Field {
     if row == SETUP_ELEVATION { .Elevation } else if row == SETUP_ACCEL { .Accel } else { .Distance }
@@ -153,14 +155,15 @@ fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> V
 }
 
 fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
+    let own = !entries[at].base.builtin()
     let out: Vec<Button> = [
         settings_button(MODE_LIST)
         area(.Search, 7.0, 53.0, 174.0, 17.0)
         area(.Filter { n: 0 }, 7.0, 73.0, 28.0, 15.0)
         area(.Groups, 132.0, 73.0, 49.0, 15.0)
         area(.Reset, 530.0, 90.0, 39.0, 18.0)
-        Button { act: .SaveAs, x: 397.0, y: 261.0, w: 170.0, label: if entries[at].base.builtin() { "Save as scenario" } else { "Save or share" } }
-        Button { act: .Apply, x: 397.0, y: 287.0, w: 170.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
+        Button { act: .SaveAs, x: 397.0, y: 287.0, w: if own { 70.0 } else { 58.0 }, label: if own { "Save/share" } else { "Save as" } }
+        Button { act: .Apply, x: if own { 473.0 } else { 461.0 }, y: 287.0, w: if own { 94.0 } else { 106.0 }, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
     ]
     if !s.paused.is_empty() { out.push(Button { act: .Resume, x: 365.0, y: 2.0, w: 101.0, label: if s.paused_key == entries[at].key { "Resume  [Esc]" } else { "Resume" } }) }
     for i in 0..std.num.min(2, s.groups.len()) {
@@ -184,6 +187,7 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
         out.push(area(.FireMode, 456.0, setup_top(3), 114.0, SETUP_STEP))
         out.push(area(.Wobble, 456.0, setup_top(4), 114.0, SETUP_STEP))
     } else {
+        if entries[at].base.foreseen() { out.push(area(.RacingLine, 456.0, setup_top(SETUP_LINE), 114.0, SETUP_STEP)) }
         out.push(area(.Edit { field: .Speed }, 477.0, setup_top(0), 72.0, SETUP_STEP))
         for row in [SETUP_DISTANCE, SETUP_ACCEL, SETUP_ELEVATION] {
             if row == SETUP_ACCEL && entries[at].accel == 0.0 { continue }
@@ -412,7 +416,7 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
         c.chip(tuning_tab(true), "General", hot, e.general)
     } else { c.loud(397.0, 96.0, "Tuning", WHITE) }
     c.note_to(567.0, 97.0, "Reset", if hot == .Reset { WHITE } else { t.second })
-    let values: [(str, str); 7] = [("Speed", "${digits(e.speed, 8)}%"), ("Target size", "${digits(e.size, 8)}%"), ("Distance", "${digits(e.distance, 5)}%"), ("Acceleration", e.accel_name()), ("Shape", shape_name(e.shape)), ("Duration", "${digits(e.duration, 6)}s"), ("Elevation", "${digits(e.elevation, 4)} deg")]
+    let values: [(str, str); 8] = [("Speed", "${digits(e.speed, 8)}%"), ("Target size", "${digits(e.size, 8)}%"), ("Distance", "${digits(e.distance, 5)}%"), ("Acceleration", e.accel_name()), ("Shape", shape_name(e.shape)), ("Duration", "${digits(e.duration, 6)}s"), ("Elevation", "${digits(e.elevation, 4)} deg"), ("Racing line", if e.line { "On" } else { "Off" })]
     let wall = e.wall.is_some() && !e.general
     if wall {
         let w = e.wall ?? Wall {}
@@ -421,7 +425,7 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
         values[3] = ("Mode", if w.switching { "Target Switching" } else { "Clicking" })
         values[4] = ("Wobble", if w.wobble { "On" } else { "Off" })
     }
-    let count: u64 = if wall { 6 } else { 7 }
+    let count: u64 = if wall { 6 } else if e.base.foreseen() { 8 } else { 7 }
     for i in 0..count {
         let top = setup_top(i)
         let lit = (i == 0 && hot == Act.Edit { field: .Speed }) || (i == 1 && hot == Act.Edit { field: .Size }) || (i == SETUP_DURATION && hot == Act.Edit { field: .Duration })
@@ -429,6 +433,8 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
         c.pane(456.0, top + 1.0, 114.0, 19.5, 5.0, ink(t.tile, see_through(70)))
         if wall && (i == 3 || i == 4) {
             c.chip(area(if i == 3 { Act.FireMode } else { Act.Wobble }, 456.0, top + 1.0, 114.0, 19.5), values[i].1, hot, false)
+        } else if !wall && i == SETUP_LINE {
+            c.chip(area(.RacingLine, 456.0, top + 1.0, 114.0, 19.5), values[i].1, hot, e.line)
         } else if !wall && (i == SETUP_DISTANCE || i == SETUP_ELEVATION || (i == SETUP_ACCEL && e.accel != 0.0)) {
             let field = slider_field(i)
             let along = if i == SETUP_ELEVATION { stop_along(ELEVATION_STOPS, e.elevation) } else if i == SETUP_ACCEL { stop_along(ACCEL_STOPS, e.acceleration) } else { stop_along(DISTANCE_STOPS, e.distance) }
@@ -860,6 +866,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Tuning { general } => { entries[at].general = general }
             .WallStep { .. } | .FireMode | .Wobble => { entries[at].adjust_wall(act) }
+            .RacingLine => { entries[at].line = !entries[at].line }
             .Reset => { entries[at].reset() }
             .Speed { up } => { entries[at].speed = nudge(entries[at].speed, up) }
             .Size { up } => { entries[at].size = nudge(entries[at].size, up) }

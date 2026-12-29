@@ -153,7 +153,7 @@ fn definition(s: Scenario) -> str {
     "{\"name\":${std.json.encode(s.name)},\"about\":${std.json.encode(about)},\"seconds\":${s.seconds.text()},\"radius\":${s.radius.text()},\"near\":${s.near.text()},\"far\":${s.far.text()},\"height\":${s.height.text()}$more,\"pattern\":${std.json.encode(s.pattern)}${if s.source != "builtin" && s.id is .Some(id) { ",\"id\":${std.json.encode(id)}" } else { "" }}}"
 }
 
-const COPY_KEYS: str = "elevation duration based_on setup wall hits switching wobble shape size distance acceleration fb_max fb_min gravity interval jump lr_max lr_min source switch_ms timescale"
+const COPY_KEYS: str = "elevation racing_line duration based_on setup wall hits switching wobble shape size distance acceleration fb_max fb_min gravity interval jump lr_max lr_min source switch_ms timescale"
 
 fn check_keys(v: std.json.Value, copy: bool) fails { Problem } {
     if v is .Object { keys, values } {

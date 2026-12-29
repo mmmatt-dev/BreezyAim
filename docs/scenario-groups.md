@@ -30,11 +30,11 @@ Open **Groups** in the scenario browser and click **Share** beside a group.
 
 Before it adds a group, the game shows what is new and asks. Your own groups and scenarios never wait for that: they are saved as soon as you make them.
 
-The group has your own scenarios in it, including adjusted copies you made with **Save as scenario**, with their names and descriptions. Whoever gets it needs nothing else. Your scores, settings and runs aren't in it.
+The group has your own scenarios in it, including adjusted copies you made with **Save as**, with their names and descriptions. Whoever gets it needs nothing else. Your scores, settings and runs aren't in it.
 
-Tuning that you haven't saved as a scenario stays on your computer, and the game tells you when that happens. Choose **Save as scenario** and add the copy to the group to share it.
+Tuning that you haven't saved as a scenario stays on your computer, and the game tells you when that happens. Choose **Save as** and add the copy to the group to share it.
 
-To send just one scenario of your own, select it, click **Save or share** and choose **Save file to send**. That makes a `.json` file, which works the same as [one from the CLI](agents.md#sharing-a-scenario). Built-in scenarios only have **Save as scenario** there, because everyone has them.
+To send just one scenario of your own, select it, click **Save/share** and choose **Save file to send**. That makes a `.json` file, which works the same as [one from the CLI](agents.md#sharing-a-scenario). Built-in scenarios only have **Save as** there, because everyone has them.
 
 ### If you have some of it already
 

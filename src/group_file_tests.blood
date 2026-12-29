@@ -110,6 +110,22 @@ test "a scenario named like a built-in one keeps its name, and only the built-in
     }
 }
 
+test "a shared scenario keeps its racing line, and one that can't have it is refused" {
+    provide { std.sys.Host } {
+        let home = fresh("group racing line")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let friend = "$home/friend"
+        let own = save_copy(home, lookup(home, "Snapglide")?, Setup { racing_line: .Some(true) }, "With a line")?
+        store_groups(home, [Collection { name: "Lines", members: [own.member_key()] }])?
+        let raw = pack_group(home, "Lines")?.raw
+        let _ = take_group(friend, open_group(raw)?, .Keep)?
+        let got = lookup(friend, own.id ?? "")?
+        assert got.text() == own.text() && got.defaults().racing_line == .Some(true)
+        let bad: Option<GroupFile> = try open_group(std.bytes.of_str(std.text.from_utf8_lossy(raw).replace("\"racing_line\": true", "\"racing_line\": 7")))
+        assert bad.is_none() && std.text.from_utf8_lossy(raw).contains("\"racing_line\": true")
+    }
+}
+
 test "scenarios can share a name, and the player's own scenarios and groups stay" {
     provide { std.sys.Host } {
         let home = fresh("group names")?
@@ -297,7 +313,7 @@ test "groups and scenarios are exported with a click, and added by a drop or by 
             g.typed = [tap(150.0, 165.0)]
             type_in(mut g, "two taps")
             keys(mut g, [RETURN])
-            for e in [menu_page(480.0, 272.0), menu_page(220.0, 219.0), menu_page(195.0, 266.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
+            for e in [menu_page(430.0, 298.0), menu_page(220.0, 219.0), menu_page(195.0, 266.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
             g.typed.push(.Close)
             assert play_session(mut g, home, launch)?.is_none() && g.typed.is_empty()
             assert std.sys.Fs.exists("$home/shared/warm-up.breezy")? && read_sheet(std.sys.Fs.read("$home/shared/two-taps.json")?)?.text() == lookup(home, "Two taps")?.text()

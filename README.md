@@ -35,7 +35,7 @@ Every built-in scenario comes in four groups. Choose **Breezy** for the original
 
 ![Scenarios grouped by type, recent runs and tuning controls in the scenario browser](docs/images/browser.png)
 
-Try **87.5% speed** and a **110% target**. Choose **Save as scenario** to give this setup its own name. Add it to a group with other scenarios you want to practise together, and [send the group to a friend](docs/scenario-groups.md) as a link or a file. Runs last a minute at any speed unless you change **Duration**. Each combination of speed, size, distance, acceleration, elevation, shape and duration keeps its own high score, so your original record stays intact.
+Try **87.5% speed** and a **110% target**. Choose **Save as** to give this setup its own name. Add it to a group with other scenarios you want to practise together, and [send the group to a friend](docs/scenario-groups.md) as a link or a file. Runs last a minute at any speed unless you change **Duration**. Each combination of speed, size, distance, acceleration, elevation, shape and duration keeps its own high score, so your original record stays intact.
 
 Want another shot at exactly the same turns? Replace NAME with a scenario from `./aim list` and run the same command twice. The seed fixes the path.
 

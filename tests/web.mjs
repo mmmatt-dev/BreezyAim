@@ -320,7 +320,7 @@ try {
     await click(...at(195, 266))
     await click(...at(195, 266))
     await key('ArrowDown', 'ArrowDown', 40)
-    await click(...at(480, 272))
+    await click(...at(430, 298))
     await click(...at(220, 219))
     await until('the scenario is downloaded', `downloads.length === 2`)
     await shoot('shared-scenario')
