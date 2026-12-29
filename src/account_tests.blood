@@ -143,6 +143,18 @@ test "a deleted score can't come back by itself, and says why" {
     assert question("", [], "Delete", .Confirm, true).chosen == .Back
 }
 
+test "everything on the account page is in view without scrolling" {
+    let a = example_account()
+    for on in [Option<bool>.None, .Some(false), .Some(true)] {
+        let form = account_form(Account { leaderboards: on, ..a.clone() }, Choice {}, "")
+        let shown = form.all_buttons()
+        for row in form.rows { assert row.label.is_empty() || shown.any({ b => b.act == row.act }) }
+        assert form.rows.len() <= FORM_ROWS
+    }
+    // The last row stays clear of the note below it.
+    assert FORM_TOP + FORM_STEP * FORM_ROWS.to_f64() <= 273.0
+}
+
 test "the account page joins, hides the name, deletes a score and deletes the account, and local runs stay" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
         let home = fresh("account-page")?

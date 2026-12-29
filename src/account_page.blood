@@ -7,9 +7,10 @@ struct FormRow { title: str, about: str, label: str = "", act: Act = .None }
 /// With `drops`, a file or folder dropped on it is `.Import`.
 struct Form { heading: str = "Account", drops: bool = false, title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", scroll: f64 = 0.0 }
 
-const FORM_ROWS: u64 = 5
+/// Enough for every row of the Account page. Only lists that can grow, like scores, have to scroll.
+const FORM_ROWS: u64 = 6
 const FORM_TOP: f64 = 74.0
-const FORM_STEP: f64 = 39.0
+const FORM_STEP: f64 = 33.0
 
 fn Form.first(s: Form) -> u64 { first_row(s.scroll, s.rows.len(), FORM_ROWS) }
 
@@ -18,7 +19,7 @@ fn Form.all_buttons(s: Form) -> Vec<Button> {
     let first = s.first()
     for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
         let row = s.rows[i]
-        if !row.label.is_empty() { out.push(Button { act: row.act, x: 434.0, y: FORM_TOP + FORM_STEP * (i - first).to_f64() + 5.0, w: 112.0, label: row.label.clone() }) }
+        if !row.label.is_empty() { out.push(Button { act: row.act, x: 434.0, y: FORM_TOP + FORM_STEP * (i - first).to_f64() + 3.5, w: 112.0, label: row.label.clone() }) }
     }
     out
 }
@@ -34,11 +35,11 @@ fn Game.draw_form(mut g: Game, s: Form, hot: Act) needs { Stage, std.sys.Clock }
     for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
         let row = s.rows[i]
         let top = FORM_TOP + FORM_STEP * (i - first).to_f64()
-        g.canvas.box(20.0, top, 536.0, 34.0, 6.0, t.tile)
-        g.canvas.text(30.0, top + 7.0, cut(ascii(row.title), 48), WHITE)
-        g.canvas.fit_note(30.0, top + 21.0, 392.0, ascii(row.about), t.muted)
+        g.canvas.box(20.0, top, 536.0, 29.0, 6.0, t.tile)
+        g.canvas.text(30.0, top + 5.0, cut(ascii(row.title), 48), WHITE)
+        g.canvas.fit_note(30.0, top + 17.5, 392.0, ascii(row.about), t.muted)
     }
-    g.canvas.scrollbar(561.0, FORM_TOP, FORM_STEP * FORM_ROWS.to_f64() - 5.0, first, FORM_ROWS, s.rows.len())
+    g.canvas.scrollbar(561.0, FORM_TOP, FORM_STEP * FORM_ROWS.to_f64() - 4.0, first, FORM_ROWS, s.rows.len())
     if !s.note.is_empty() { g.canvas.fit_note(24.0, 273.0, 528.0, ascii(s.note), t.second) }
     g.canvas.buttons(s.all_buttons(), hot, s.chosen)
     g.show()?
