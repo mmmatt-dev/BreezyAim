@@ -43,7 +43,7 @@ Under **Account > Public profile**, or with `./aim account --profile`, a player 
 
 ## Shared scenarios and groups
 
-A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [group with one in it](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Links to built-in scenarios need no account and store nothing. `./aim my-links` lists the rest. Deleting the account deletes them. An export has them, and merging two accounts keeps every link working.
+A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [group with one in it](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Links to built-in scenarios need no account and store nothing. `./aim my-links` lists the rest. Leaving the leaderboards doesn't take them down, but **Stop sharing link** does. Deleting the account deletes them. An export has them, and merging two accounts keeps every link working.
 
 ## Leaving, deleting and exporting
 
