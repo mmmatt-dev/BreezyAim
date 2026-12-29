@@ -64,12 +64,12 @@ Categories=Game;
 MimeType=x-scheme-handler/breezyaim;application/x-breezyaim-replay;
 StartupNotify=false
 END
-    # Replays that players send each other.
+    # Replays and scenario groups that players send each other.
     cat > "$kind" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-breezyaim-replay">
-    <comment>BreezyAim replay</comment>
+    <comment>BreezyAim file</comment>
     <icon name="breezyaim"/>
     <glob pattern="*.breezy"/>
   </mime-type>

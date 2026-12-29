@@ -243,7 +243,7 @@ fn forget_old(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     remove_old(at)
 }
 
-/// On Windows an update replaces the game but not what its installer told Windows, so let `.breezy` replays open in it too. The same as in
+/// On Windows an update replaces the game but not what its installer told Windows, so let `.breezy` files open in it too. The same as in
 /// `tools/windows/setup.iss`. A copy that was never installed stays out of the registry.
 fn keep_registered(game: str) needs { std.sys.Fs, std.sys.Process } {
     let end = std.text.rfind(game, "\\") ?? { return }
@@ -257,7 +257,7 @@ fn keep_registered(game: str) needs { std.sys.Fs, std.sys.Process } {
 
 /// Keys and their values.
 fn replay_type(game: str) -> [(str, str); 4] {
-    [(".breezy", "BreezyAim.Replay"), ("BreezyAim.Replay", "BreezyAim replay"), ("BreezyAim.Replay\\DefaultIcon", "$game,0")
+    [(".breezy", "BreezyAim.Replay"), ("BreezyAim.Replay", "BreezyAim file"), ("BreezyAim.Replay\\DefaultIcon", "$game,0")
         ("BreezyAim.Replay\\shell\\open\\command", "\"$game\" open \"%1\"")]
 }
 

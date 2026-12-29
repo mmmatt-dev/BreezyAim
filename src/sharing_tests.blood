@@ -226,9 +226,9 @@ test "shared files go to the player's downloads, whatever those are called" {
         defer { let _ = (try std.sys.Fs.remove_tree(person)).ok() }
         let env = std.sys.EnvMap.from([("HOME", person.clone()), ("USERPROFILE", person.clone())]) ?? std.sys.EnvMap.empty()
         provide { std.sys.Env.Fixed(env) } {
-            assert share_folder("/library") == "/library/shared"
+            assert share_folder("/library", SHARE_FOLDER) == "/library/shared"
             std.sys.Fs.make_dir_all("$person/Downloads")?
-            assert share_folder("/library") == "$person/Downloads/$SHARE_FOLDER"
+            assert share_folder("/library", SHARE_FOLDER) == "$person/Downloads/$SHARE_FOLDER"
         }
     }
     assert named_downloads("# note\nXDG_DESKTOP_DIR=\"/d\"\nXDG_DOWNLOAD_DIR=\"$$HOME/Mes fichiers\"\n", "/home/a") == .Some("/home/a/Mes fichiers")

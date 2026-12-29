@@ -1,7 +1,8 @@
 /// Links and files that open the game. An installed game registers both with the system.
 ///
-/// Links such as `breezyaim://replay/RUN` come from the website's leaderboards. Any page can send one, so they name a run on the
-/// leaderboard server and nothing else. Files are replays that someone shared (`sharing.blood`).
+/// Links such as `breezyaim://replay/RUN` and `breezyaim://group/ID` come from the website. Any page can send one, so they name a run
+/// or a shared group on our own server and nothing else. Files are replays (`sharing.blood`) and scenario groups
+/// (`group_file.blood`) that someone shared.
 namespace aim
 
 const REPLAY_LINK: str = "breezyaim://replay/"
@@ -13,6 +14,28 @@ fn linked_run(link: str) -> Option<str> {
     if run.len() == 32 && all_hex(run) { .Some(run) } else { .None }
 }
 
+const GROUP_LINK: str = "breezyaim://group/"
+const GROUP_ID: u64 = 16
+
+fn is_group_id(id: str) -> bool { id.len() == GROUP_ID && all_hex(id) }
+
+/// The shared group that a link names. `server` also allows the link's page, which is what players send each other. Both official
+/// addresses serve the same pages.
+fn linked_group_id(link: str, server: str) -> Option<str> {
+    let page = "$server/g/"
+    let old = "$OLD_SERVER/g/"
+    if server == SERVER && link.starts_with(old) { return linked_group_id("$page${link[old.len()..]}", server) }
+    let id = if link.starts_with(GROUP_LINK) { link[GROUP_LINK.len()..].clone() } else if !server.is_empty() && link.starts_with(page) { link[page.len()..].clone() } else { return .None }
+    if is_group_id(id) { .Some(id) } else { .None }
+}
+
+/// The group that a link or a file leads to, or `None` if that is something else.
+fn Game.group_from(mut g: Game, home: str, link: str) -> Option<GroupFile>
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    let id = linked_group_id(link, "") ?? { return linked_group(link)? }
+    if g.request(Online.open(home)?, .Group { id: id }, "Opening group")? is .Group { file } { .Some(file) } else { .None }
+}
+
 /// Whether macOS has handed the open game a link or a file. Other systems start another copy of the game for each. The scenario
 /// browser opens it. Replays, guides and scorecards give way to it, but a run doesn't.
 fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked() }
@@ -21,12 +44,12 @@ fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked(
 fn Game.watch_from(mut g: Game, home: str, link: str)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
     if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?)? }
-    let .Some(run) = linked_run(link) else { fail Problem { message: "This link doesn't lead to a replay" } }
+    let .Some(run) = linked_run(link) else { fail Problem { message: "This link doesn't lead to a replay or a group" } }
     let answer = g.request(Online.open(home)?, .Run { run: run }, "Opening replay")?
     if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
 }
 
-/// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
+/// `aim open LINK`, which the system runs for a link or a shared replay. A group opens the scenario browser instead. The player may never have opened the game, so a problem gets a page.
 fn open_link(home: str, link: str)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
@@ -53,7 +76,7 @@ fn Game.show_broken_link(mut g: Game, problem: str) needs { Stage, std.sys.Clock
     let info = std.text.join(broken(ascii(problem), 76), "\n")
     let hot = Act.None
     loop {
-        g.message_page("Replay", "Can't open this replay", info, buttons, hot)?
+        g.message_page("BreezyAim", "Can't open this", info, buttons, hot)?
         match g.wait()? {
             .Close | .Key { sym: ESCAPE | RETURN, .. } => { return }
             .Button { button: 1, down: true, x, y, .. } => { if hit(buttons, page_place(g.canvas), x, y) == .Back { return } }

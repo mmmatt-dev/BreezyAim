@@ -74,10 +74,10 @@ function* unpacked(tar) {
     }
 }
 
-/** Take runs and scenarios from outside, also out of a tar. The game imports scenarios when it starts. A run needs the scenario it was
+/** Take runs and scenarios from outside, also out of a tar. The game imports scenarios and groups when it starts. A run needs the scenario it was
  *  played on, from `runs/scenarios`, and `alone` lists those without. */
 export async function add(list) {
-    const said = { runs: 0, scenarios: 0, alone: [], refused: [] }, all = [], runs = []
+    const said = { runs: 0, scenarios: 0, groups: 0, alone: [], refused: [] }, all = [], runs = []
     for (const file of list) {
         const bytes = new Uint8Array(await file.arrayBuffer())
         if (/\.tar$/i.test(file.name)) all.push(...unpacked(bytes)); else all.push({ name: file.name, bytes })
@@ -86,6 +86,8 @@ export async function add(list) {
         const name = path.split('/').pop()
         if (SCENE.test(name)) await store(sceneOf(name.slice(0, 20)), bytes)
         else if (/\.json$/i.test(name) && bytes.length <= 8 << 20) { await store(`/aim/inbox/${name}`, bytes); said.scenarios++ }
+        // A group is JSON. A shared replay ends the same, and only the desktop game opens those.
+        else if (/\.breezy$/i.test(name) && bytes.length <= 2 << 20 && /^\s*\{/.test(text(bytes.subarray(0, 64)))) { await store(`/aim/inbox/${name}`, bytes); said.groups++ }
         else if (NAME.test(name) && about(bytes)) runs.push({ name, bytes })
         else said.refused.push(name)
     }

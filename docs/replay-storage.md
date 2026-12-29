@@ -35,7 +35,7 @@ Unpacking a minute takes about 1.1 ms on one core as WebAssembly, and packing ab
 
 ## Shared replays
 
-A `.breezy` file is one run for other people: `BZY`, a version byte, the length of the scenario, the scenario in zstd, then the replay as above. The replay is the copy that leaderboards get, without the player's settings, computer and time played. A minute takes about 10 KB. `src/sharing.blood` has the exact layout.
+A `.breezy` file is one run for other people, or a [scenario group](scenario-groups.md#the-file). A run has `BZY`, a version byte, the length of the scenario, the scenario in zstd, then the replay as above. The replay is the copy that leaderboards get, without the player's settings, computer and time played. A minute takes about 10 KB. `src/sharing.blood` has the exact layout.
 
 These come from strangers, so opening one checks more than a saved replay needs:
 

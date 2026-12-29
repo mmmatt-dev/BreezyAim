@@ -79,18 +79,19 @@ Run `./aim` to open the scenario browser. Select a scenario with the mouse or ar
 - `--shape` accepts `sphere`, `pill`, `horizontal` or `box`. Pills are twice as long as they are wide. The hit area follows the visible silhouette.
 - `--seed` repeats the target path. Omit it for a new seed.
 
-Use `save-as` to create an independent scenario. Omitted values come from the original's remembered tuning. The saved setup becomes the new scenario's default for the browser, CLI and MCP. Groups filter the library without assigning an order or a run count.
+Use `save-as` to create an independent scenario. Omitted values come from the original's remembered tuning. The saved setup becomes the new scenario's default for the browser, CLI and MCP. Groups filter the library and have an order, but [no run counts](scenario-groups.md#no-playlists).
 
 ```sh
 ./aim save-as NAME "Practice Lite" --speed 83.5 --size 115
 ./aim group create "Warm up" --scenario "Practice Lite"
 ./aim group add "Warm up" --scenario NAME
+./aim group move "Warm up" --scenario NAME --position 1
 ./aim groups
 ./aim group remove "Warm up" --scenario NAME
 ./aim group delete "Warm up"
 ```
 
-The corresponding MCP tools are `save_scenario_as`, `edit_scenario_group` and `list_scenario_groups`. Deleting a group leaves its members in the library.
+The corresponding MCP tools are `save_scenario_as`, `edit_scenario_group` and `list_scenario_groups`. Deleting a group leaves its members in the library. To send one to someone or add theirs, see [sharing a group](scenario-groups.md#cli-and-mcp).
 
 Wall scenarios accept `--targets 5 --hits 3 --mode switching --wobble` with `play`, `simulate`, `preview`, `tune` and `save-as`. Use `--mode clicking --wobble=false` to restore single shots and still targets. The same MCP fields are `targets` (1 to 12), `hits` (1 to 100), `mode` and `wobble`. The returned `wall` object records the mode as a `switching` boolean.
 
@@ -232,7 +233,7 @@ For one target with `delay` or `lifetime`, the scorecard and `./aim summary ID` 
 
 ### Sharing a scenario
 
-`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer.
+`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Save/share** in the scenario browser makes the same file. To send several at once, [share a group](scenario-groups.md#sharing-a-group).
 
 ## Settings
 
