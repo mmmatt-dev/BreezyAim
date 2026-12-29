@@ -8,7 +8,7 @@ namespace aim
 const STRIP: u64 = 480
 
 struct Embed {
-    s: Saved, c: Config, index: ReplayIndex, run: Run, trail: Vec<Aim> = [], v: Viewer, g: Game, whole: Overview
+    s: Saved, c: Config, index: ReplayIndex, run: Run, trail: Trail = Trail {}, v: Viewer, g: Game, whole: Overview
     strip: Strip
 }
 
@@ -133,7 +133,7 @@ fn Embed.frame(mut e: Embed, elapsed: u64, w: u32, h: u32, d: f64) {
     e.v.tick(elapsed)
     let fov = e.index.seek(mut e.run, e.c, e.s.events, e.v.ns)
     e.g.look.fov = filled_fov(e.v.fov(fov), w.to_f64(), h.to_f64())
-    e.index.trace(mut e.trail, e.v, e.run, e.s.events)
+    e.index.trace(mut e.trail, e.v, e.run, e.c, e.s.events)
     e.g.canvas.d = d
     e.g.canvas.start(w, h)
     e.g.draw_arena(e.run, true, e.trail)
