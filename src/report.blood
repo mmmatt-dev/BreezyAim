@@ -14,6 +14,12 @@ fn write_report(home: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.
 
 /// Open the page in the player's browser without waiting for it.
 fn open_page(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Wasm {
+        let cmd = std.sys.command("open")
+        std.sys.arg(mut cmd, path)
+        let _ = std.sys.Process.run_status(cmd)?
+        return
+    }
     if std.os.target() is .Windows {
         // Opens a page or a file with whatever the player uses for it, and unlike `start` reads nothing else into it.
         let cmd = std.sys.command("rundll32.exe")

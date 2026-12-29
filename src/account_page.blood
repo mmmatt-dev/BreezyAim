@@ -199,7 +199,13 @@ fn Game.do_online(mut g: Game, o: Online, job: Request) -> str
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     // Names, scores and replays on the boards seen so far may all have changed.
     g.shelf.board.reload()
-    try { if g.ask_server(o, job)? is .Message { text } { text.clone() } else { "" } } catch { Problem { message } => message.clone() }
+    try {
+        match g.ask_server(o, job)? {
+            .Message { text } => text.clone()
+            .Download { name, raw } => { if !g.desk.is_empty() { g.desk[0].window.download(name, raw) }; "Downloaded $name" }
+            _ => ""
+        }
+    } catch { Problem { message } => message.clone() }
 }
 
 fn Game.account_page(mut g: Game, o: Online)

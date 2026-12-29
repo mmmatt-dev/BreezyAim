@@ -401,6 +401,7 @@ fn Runs.history(runs: Runs, scenario: Option<str>, variant: Option<str>, limit: 
     out
 }
 
+@derive(std.Json)
 struct Past { id: str, score: f64 }
 struct Earlier { best: Option<f64> = .None, recent: Vec<f64> = [], history: Vec<Past> = [] }
 

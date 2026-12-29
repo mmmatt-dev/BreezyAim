@@ -230,7 +230,6 @@ fn Game.change_link(mut g: Game, name: str, act: Act) -> str
         g.share(link)?
         return "Copied a link${if pack_group(g.shelf.home, name)?.tuning_left_out.is_empty() { "" } else { ", without your unsaved tuning" }}"
     }
-    if std.os.target() is .Wasm { refuse("Links to your own scenarios need the desktop game")? }
     if !std.sys.Fs.exists(o.token_path())? {
         if act == .CopyLink { g.account_page(o)? }
         if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }
@@ -318,7 +317,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     g.shelf = Shelf { home: home.clone(), groups: collections(home)? }
     g.shelf.scores(runs)
     g.shelf.looking = !g.desk.is_empty() && can_update(home)
-    if !(std.os.target() is .Wasm) && (try Online.open(home)).ok() is .Some(o) {
+    if (try Online.open(home)).ok() is .Some(o) {
         g.shelf.board.look(o.choice())
         q.sync_bests(o, runs)
     }
@@ -348,6 +347,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     while !g.closed {
         g.keep_uses(home)
         if std.os.target() is .Wasm { web_report(g) }
+        q.relay()
         let resume = false
         let trial: Option<Reading> = .None
         if !ready {
@@ -537,7 +537,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     try {
                         if g.shelf.overlay is .Share { n } {
                             let name = g.shelf.groups[n].name.clone()
-                            g.shelf.note = if act == .SaveFile { g.send_group(name)? } else if std.os.target() is .Wasm && !g.shelf.can_link() { "" } else { g.change_link(name, act)? }
+                            g.shelf.note = if act == .SaveFile { g.send_group(name)? } else { g.change_link(name, act)? }
                             g.shelf.reload(name)?
                             if std.mem.replace(mut g.shelf.board.sync, false) { q.sync_bests(Online.open(home)?, runs) }
                         } else if act == .SaveFile { g.shelf.note = g.send_scenario(list.entries[at].base, list.entries[at].setup() != list.entries[at].base.defaults())? }

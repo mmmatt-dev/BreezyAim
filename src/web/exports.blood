@@ -1,6 +1,17 @@
 /// What `web/main.js` calls. `src/web.blood` does the work.
 namespace aim.web
 
+/// Runs in a worker of the page until the page ends it, for one thing after another that the leaderboard server is asked.
+@export("aim_web_serve") pub fn serve() -> i32 {
+    provide { std.Unsafe } {
+        provide { aim.Browser, std.sys.MemFs, aim.PageClock, aim.PageRandom, aim.PageEnv, aim.PageStdio, aim.PageProcess } {
+            try { provide { aim.PageFs } { aim.web_serve()? }; 1 } catch {
+                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 0 }
+            }
+        }
+    }
+}
+
 /// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
 @export("aim_web_run") pub fn run() -> i32 {
     provide { std.Unsafe } {

@@ -1,5 +1,7 @@
 // Starts the game: aim.wasm with the page's window, sound and files behind it.
+import { errands } from './errands.js'
 import * as files from './files.js'
+import { bytes, calls, held, memory, start as run, text } from './host.js'
 import * as sound from './sound.js'
 import { open } from './window.js'
 
@@ -21,55 +23,49 @@ function stop(title, text) {
     document.getElementById('game').hidden = true
 }
 
-let memory
 const lines = []
-/** The game's memory at `at`, which moves when it grows. */
-const bytes = (at, n) => new Uint8Array(memory.buffer, at >>> 0, n >>> 0)
-const text = (at, n) => new TextDecoder().decode(bytes(at, n))
 
-/** Get something from the leaderboard server for the game. A size below zero means that it is why there is nothing. */
-async function ask(path) {
-    let why = 'Could not reach the leaderboard server'
-    try {
-        const answer = await fetch(path)
-        if (answer.ok) return files.hold(new Uint8Array(await answer.arrayBuffer()))
-        why = (await answer.json()).error || why
-    } catch (e) { console.warn(e) }
-    return -files.hold(new TextEncoder().encode(why))
+/** Wait for what the player may give up on with Escape. The picture stays as it is meanwhile, because the game can't draw another. */
+async function patient(page, act) {
+    const gone = new AbortController(), key = e => { if (e.key === 'Escape') gone.abort() }
+    addEventListener('keydown', key)
+    page.still(true)
+    try { return await act(gone.signal) } finally {
+        removeEventListener('keydown', key)
+        page.still(false)
+    }
+}
+
+/** Log in in a window of its own, which says on a channel how it went. This page can't look into it, because it's isolated from other windows. */
+function login(what, gone) {
+    const [code, path] = what.split('\n'), channel = new BroadcastChannel('breezyaim-login')
+    return new Promise(go => {
+        channel.onmessage = ({ data }) => { if (data?.code === code) go(data.how === 'done' ? 0 : 3) }
+        gone.addEventListener('abort', () => go(1))
+        setTimeout(go, 600000, 3)
+        if (!window.open(path, '_blank', 'popup,width=560,height=780')) go(2)
+    }).finally(() => channel.close())
 }
 
 async function start() {
     if (!WebAssembly.Suspending) return stop('Your browser is too old for this', 'BreezyAim needs WebAssembly JSPI. Use a current desktop version of Chrome or Edge.')
     const [scene, room, paint] = await Promise.all(['scene.vert', 'room.vert', 'scene.frag'].map(async name => (await fetch(name)).text()))
-    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory: () => memory, bytes, text, keep: files.store, add: files.add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
+    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory, bytes, text, keep: files.store, add: files.add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
     await files.open()
-    const env = {
-        ...page.calls, ...sound.calls(() => memory),
-        aim_web_wall: () => Date.now(),
-        aim_web_zone: ms => -60 * new Date(ms).getTimezoneOffset(),
-        aim_web_random: (at, n) => { crypto.getRandomValues(bytes(at, n)) },
-        aim_web_log: (at, n) => { const line = text(at, n); console.error(line); lines.push(line) },
-        aim_web_find: (at, n) => files.find(text(at, n)),
-        aim_web_take: (at, n) => { bytes(at, n).set(files.held()) },
-        aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
-        aim_web_erase: (at, n) => files.erase(text(at, n)),
-        aim_web_paths: () => files.paths(),
-        aim_web_linked: () => files.hold(new TextEncoder().encode(linked)),
-        aim_web_fetch: (at, n) => ask(text(at, n)),
-        aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
-    }
-    for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
-        env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])
-    }
     // Reloading later is for playing, not for opening the link again.
     if (linked) history.replaceState(null, '', location.pathname)
     const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
-    // The Mac's callbacks are always exported, and they mention two calls that only a Mac has.
-    for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for browsers`) }
-    const { exports } = await WebAssembly.instantiate(module, { env })
-    memory = exports.memory
-    const fine = await WebAssembly.promising(exports.aim_web_run)()
+    const away = errands(module, page.wake)
+    const fine = await run(module, {
+        ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act)),
+        aim_web_linked: () => held(linked),
+        aim_web_login: (at, n) => { const what = text(at, n); return patient(page, gone => login(what, gone)) },
+        aim_web_show: (at, n) => { window.open(text(at, n), '_blank', 'noopener') },
+        aim_web_hand: (lane, at, n) => away.hand(lane, text(at, n)),
+        aim_web_replies: () => held(away.take()),
+        aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
+    }, 'aim_web_run')
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')
     location.href = 'files.html'
 }

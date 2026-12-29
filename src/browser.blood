@@ -127,10 +127,8 @@ fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> V
         let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else if s.overlay is .Share | .ShareScenario { "Back" } else { "Cancel" } }]
         if s.overlay is .Share | .ShareScenario {
             let linked = if s.overlay is .Share { n } { s.groups[n].link.is_some() } else { !s.link.is_empty() }
-            if s.can_link() {
-                out.push(Button { act: .CopyLink, x: 155.0, y: 110.0, w: 118.0, label: "Copy link" })
-                if linked { out.push(Button { act: .StopLink, x: 279.0, y: 110.0, w: 141.0, label: "Stop sharing link" }) }
-            }
+            out.push(Button { act: .CopyLink, x: 155.0, y: 110.0, w: 118.0, label: "Copy link" })
+            if linked { out.push(Button { act: .StopLink, x: 279.0, y: 110.0, w: 141.0, label: "Stop sharing link" }) }
             out.push(Button { act: .SaveFile, x: 155.0, y: 182.0, w: 118.0, label: "Save file" })
             return out
         }
@@ -154,9 +152,6 @@ fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> V
     s.list_buttons(entries, at, visible)
 }
 
-/// Whether the dialog can make a link. A browser tab has no login, and only a player's own things need one.
-fn Shelf.can_link(s: Shelf) -> bool { !(std.os.target() is .Wasm) || s.overlay is .Share { n } && builtin_group_link("", s.groups[n]).is_some() }
-
 fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
     let out: Vec<Button> = [
         settings_button(MODE_LIST)
@@ -175,9 +170,7 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     // A paused run has Resume there, and comes first.
     if s.paused.is_empty() && s.update is .Some(u) { out.push(Button { act: .Update, x: 341.0, y: 2.0, w: 126.0, label: "Update to ${u.version}" }) }
     if s.paused.is_empty() && TIMED { out.push(Button { act: .Performance, x: if s.update.is_some() { 247.0 } else { 379.0 }, y: 2.0, w: 88.0, label: "Benchmark" }) }
-    if !(std.os.target() is .Wasm) {
-        for online in [false, true] { out.push(score_tab(online)) }
-    }
+    for online in [false, true] { out.push(score_tab(online)) }
     if s.board.open { s.board.buttons(mut out) }
     else if s.index.lookup(entries[at].variant) is .Some(k) {
         let count = s.records[k].runs.len()
@@ -243,11 +236,9 @@ fn Canvas.chip(mut c: Canvas, b: Button, title: str, hot: Act, active: bool) {
 
 fn Canvas.browser_scores(mut c: Canvas, s: Shelf, e: Entry, hot: Act) needs { std.sys.Clock } {
     let t = c.t
-    if !(std.os.target() is .Wasm) {
-        for online in [false, true] {
-            c.chip(score_tab(online), if online { "Leaderboard" } else { "Your runs" }, hot, s.board.open == online)
-        }
-    } else { c.loud(203.0, 40.0, "Your runs", WHITE) }
+    for online in [false, true] {
+        c.chip(score_tab(online), if online { "Leaderboard" } else { "Your runs" }, hot, s.board.open == online)
+    }
     if s.board.open { c.rankings(s.board, hot); return }
     let .Some(k) = s.index.lookup(e.variant) else {
         c.label_in(288.0, 124.0, "No runs for this setup yet", WHITE)
@@ -477,11 +468,8 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
         c.fit_note(155.0, 78.0, 263.0, if s.overlay is .Share { n } { ascii(s.groups[n].name) } else { e.name.clone() }, t.main)
         // Without a player's own scenarios nothing goes online.
         let free = s.overlay is .Share { n } && s.groups[n].link.is_none() && builtin_group_link("", s.groups[n]).is_some()
-        if !s.can_link() { c.note(155.0, 116.0, "The desktop game can also make a link.", t.muted) }
-        else {
-            c.note(155.0, 96.0, if free { "The link lists the scenarios. Nothing is uploaded." } else if group { "Copying the link again puts your latest changes behind it." } else { "The link has your tuning too, and always leads to this version." }, WHITE)
-            c.note(155.0, 138.0, if free { "Anyone with it can add the group." } else if group { "Anyone with it can add the group. It shows your name." } else { "Anyone with it can add the scenario. It shows your name." }, t.muted)
-        }
+        c.note(155.0, 96.0, if free { "The link lists the scenarios. Nothing is uploaded." } else if group { "Copying the link again puts your latest changes behind it." } else { "The link has your tuning too, and always leads to this version." }, WHITE)
+        c.note(155.0, 138.0, if free { "Anyone with it can add the group." } else if group { "Anyone with it can add the group. It shows your name." } else { "Anyone with it can add the scenario. It shows your name." }, t.muted)
         c.note(155.0, 168.0, "Or send it yourself. A friend can drop the file on their game.", WHITE)
         c.note(155.0, 210.0, if group { "Your own scenarios are included. Scores and settings aren't." } else { "Your tuning, scores and settings aren't in the file." }, t.muted)
         if error.is_empty() { c.fit_note(155.0, 242.0, 264.0, ascii(s.note), t.main) }

@@ -1,4 +1,4 @@
-/// The centre pane of the desktop scenario browser.
+/// The centre pane of the scenario browser.
 namespace aim
 
 const BOARD_ROWS: u64 = 10
@@ -206,7 +206,10 @@ enum Request {
     Export { folder: str }
     DeleteAccount { account: Account }
 }
-enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Scenario { shared: SharedScenario }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer } }
+enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Scenario { shared: SharedScenario }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer }
+    /// For the player's downloads, in a browser tab.
+    Download { name: str, raw: Vec<u8> }
+}
 
 fn submission(text: str) -> str fails { Problem } {
     let reply = std.json.Value.parse(text) ?? { fail damaged() }
@@ -238,8 +241,8 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Scenario { link } => .Scenario { shared: o.scenario(link)? }
         .ShareScenario { base, setup, seed } => .Message { text: o.share_scenario(base, setup, seed)? }
         .StopLink { id } => { o.stop_link(id)?; .Message { text: "The link no longer works" } }
-        .SignIn { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam }, stop)? }
-        .Link { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam, link: true }, stop)? }
+        .SignIn { steam } => o.window_login(BrowserLogin { steam: steam }, stop)?
+        .Link { steam } => o.window_login(BrowserLogin { steam: steam, link: true }, stop)?
         .Merge { offer } => {
             let .Added { account } = o.finish_link(offer.secret, offer.ticket, .Some(offer.player_id))? else { fail Problem { message: "Login expired. Try again." } }
             .Message { text: if account.leaderboards == .Some(true) { "Merged. All your scores are in this account now." } else { "Merged. The leaderboards aren't on for this account. Join to show your scores." } }
@@ -255,7 +258,7 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Scores => .Scores { all: o.submissions()? }
         .DeleteScores { board } => { let _ = o.delete_scores(board)?; .Message { text: "Deleted from the server. Your runs on this computer are still here." } }
         .Restore { board } => { let _ = o.restore_score(board)?; .Message { text: "Your saved best can go up again." } }
-        .Export { folder } => .Message { text: "Saved in ${o.export(folder)?.path}" }
+        .Export { folder } => if std.os.target() is .Wasm { .Download { name: "breezyaim-account.zip", raw: o.export_zip(folder)? } } else { .Message { text: "Saved in ${o.export(folder)?.path}" } }
         .DeleteAccount { account } => { o.delete_account(account)?; .Message { text: "Your account is deleted. Your runs on this computer are still here." } }
     }
 }
@@ -274,10 +277,11 @@ fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: 
     g.show()?
 }
 
-/// Keep pumping the window during curl requests. Only the browser login waits for user interaction.
+/// Keep pumping the window during curl requests. Only the browser login waits for user interaction. A browser tab has no second thread, so
+/// there the page waits instead, and gives up on Escape.
 fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
-    let info = if job is .SignIn { steam } | .Link { steam } { "Finish logging in with ${provider_name(steam)} in your browser. Press Esc to cancel." } else { "Contacting the server..." }
+    let info = if job is .SignIn { steam } | .Link { steam } { "Finish logging in with ${provider_name(steam)} in ${if std.os.target() is .Wasm { "the new window" } else { "your browser" }}. Press Esc to cancel." } else { "Contacting the server..." }
     if g.shelf.board.loading == .None { g.online_page(title, info, [], .None)? }
     let done = std.sync.Atomic.new(false)
     let stop = std.sync.Atomic.new(false)
@@ -292,6 +296,11 @@ fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
         }
         let pumped = try g.pump_request(done, stop, title, info)
         let result = std.tasks.Task.join_ok(move work)
+        if std.os.target() is .Wasm && !g.desk.is_empty() {
+            // Clicks and keys from meanwhile were not meant for what comes next.
+            g.desk[0].pump(0)?
+            while g.poll().is_some() {}
+        }
         if pumped is .Err(e) { fail Problem { message: e.message.clone() } }
         match result { .Ok(answer) => answer.clone(), .Err(e) => { fail Problem { message: e.message.clone() } } }
     }
@@ -362,7 +371,8 @@ fn Game.run_online_action(mut g: Game, id: str, act: Act)
         if act is .Join { return g.ask_join(o)? }
         let .LogIn { steam } = act else { return }
         let title = "Log in with ${provider_name(steam)}"
-        let _ = g.request(o, .SignIn { steam: steam }, title)?
+        let said = g.request(o, .SignIn { steam: steam }, title)?
+        if o.login_id()?.is_empty() { if said is .Message { text } { g.shelf.board.notice = text.clone() }; return }
         // They may have joined already, on another computer.
         if !g.closed { let _ = g.request(o, .Account, title)? }
         g.shelf.board.sync = true

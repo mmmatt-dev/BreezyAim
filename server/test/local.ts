@@ -36,7 +36,7 @@ export function steamAnswer(away: URL, account: string) {
 
 /** Look at or change what the server has stored. */
 export async function stored<T>(look: (env: Env) => Promise<T>) {
-    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
+    const proxy = await getPlatformProxy<Env>({ configPath: path.join(here, 'wrangler.jsonc'), persist: { path: path.join(folder, 'v3') } })
     try { return await look(proxy.env) } finally { await proxy.dispose() }
 }
 
@@ -94,7 +94,8 @@ export async function logIn(account: string, provider = 'discord') {
 
 export const publish = async () => assert.equal((await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)).status, 200)
 
-export async function start() {
+/** `files` are more of what a release has, by name. */
+export async function start(files: Record<string, Buffer> = {}) {
     discord = createServer(async (request, answer) => {
         let body = ''
         for await (const part of request) body += part
@@ -141,6 +142,7 @@ export async function start() {
     const viewer = fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8')
     await stored(env => Promise.all(['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json',
         'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md', 'replay/index.html', 'replay/replay.wasm'].map(name => env.RELEASES.put(name, name === 'replay/index.html' ? viewer : 'MZ pretend'))))
+    await stored(async env => { for (const [name, raw] of Object.entries(files)) await env.RELEASES.put(name, new Uint8Array(raw)) })
     // Just before it's used, because the tests' files run at the same time.
     const spare = createServer(), port = await listen(spare)
     await new Promise(done => spare.close(done))
@@ -154,9 +156,14 @@ export async function start() {
     }
 }
 
+/** As if the player were offline. */
+export async function hangUp() {
+    if (worker && worker.exitCode === null) { worker.kill('SIGINT'); await new Promise(done => worker.on('close', done)) }
+}
+
 export async function stop() {
     discord?.close()
     steam?.close()
-    if (worker && worker.exitCode === null) { worker.kill('SIGINT'); await new Promise(done => worker.on('close', done)) }
+    await hangUp()
     if (folder) fs.rmSync(folder, { recursive: true, force: true })
 }
