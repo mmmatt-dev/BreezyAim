@@ -217,6 +217,67 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal((await call('GET', '/api/me', bob)).status, 401)
 })
 
+const group = (more: object = {}) => ({ breezy: 'group', version: 1, id: 'warm-up-1', name: 'Warm <b>up</b>', members: [{ builtin: 'snapglide', name: 'Snapglide' }, { scenario: { name: 'Dots & "lines"', id: 'dots-1', radius: 32 } }], ...more })
+
+test('a link to a group gives the exact file, and its player can update or remove it', async () => {
+    const [admin, ann, bob] = [await logIn('1'), await logIn('31'), await logIn('32')]
+    // Another JSON library would write 32.0 as 32, which has other leaderboards.
+    const file = Buffer.from(JSON.stringify(group(), null, 2).replace('32', '32.0'))
+    assert.equal((await call('POST', '/api/groups', '', file)).status, 401)
+    const { group: id } = (await call('POST', '/api/groups', ann, file)).body
+    assert.match(id, /^[0-9a-f]{16}$/)
+    const get = async () => { const answer = await fetch(`${base}/api/groups/${id}`); return { status: answer.status, file: Buffer.from(await answer.arrayBuffer()) } }
+    assert.deepEqual((await get()).file, file)
+    const shown = await fetch(`${base}/g/${id}`), text = await shown.text()
+    assert.equal(shown.status, 200)
+    for (const part of ['Warm &#60;b&#62;up&#60;/b&#62;', 'Dots &#38; &#34;lines&#34;', 'from Player 31', `breezyaim://group/${id}`, `/play/?group=${id}`]) assert.ok(text.includes(part), part)
+    assert.ok(!text.includes('<b>'))
+
+    // The same group again keeps its link. Someone else's copy gets its own.
+    const newer = Buffer.from(JSON.stringify(group({ name: 'Newer' })))
+    assert.equal((await call('POST', '/api/groups', ann, newer)).body.group, id)
+    assert.deepEqual((await get()).file, newer)
+    const other = (await call('POST', '/api/groups', bob, newer)).body.group
+    assert.notEqual(other, id)
+    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
+    try { assert.equal((await proxy.env.REPLAYS.list({ prefix: 'groups/' })).objects.length, 2, 'the replaced file is gone') } finally { await proxy.dispose() }
+
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, bob, { hidden: true })).status, 403)
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, admin, { hidden: true })).status, 200)
+    assert.deepEqual([(await get()).status, (await fetch(`${base}/g/${id}`)).status], [404, 404])
+    assert.equal((await call('POST', '/api/groups', ann, newer)).status, 403, 'sharing it again does not bring it back')
+    assert.equal((await call('DELETE', `/api/groups/${id}`, ann)).status, 200)
+    await call('POST', `/api/groups/${id}/hide`, admin, { hidden: false })
+    assert.equal((await get()).status, 200)
+
+    const { player_id } = (await call('GET', '/api/me', bob)).body
+    await call('POST', `/api/players/${player_id}/ban`, admin, { banned: true })
+    assert.equal((await fetch(`${base}/g/${other}`)).status, 404)
+    await call('POST', `/api/players/${player_id}/ban`, admin, { banned: false })
+
+    assert.equal((await call('DELETE', `/api/groups/${id}`, bob)).status, 403)
+    for (let i = 0; i < 2; i++) assert.equal((await call('DELETE', `/api/groups/${id}`, ann)).status, 200)
+    assert.equal((await get()).status, 404)
+    for (const where of ['/g/', '/g/zz', '/g/../api/me', '/api/groups/12']) assert.notEqual((await fetch(base + where)).status, 200, where)
+})
+
+test('only groups get in, and only so many', async () => {
+    const token = await logIn('33')
+    const refused: [string, unknown][] = [
+        ['a list', []], ['another file', { breezy: 'replay' }], ['a newer format', group({ version: 2 })], ['no ID', group({ id: '' })], ['a path', group({ id: '../x' })],
+        ['no name', group({ name: ' ' })], ['a long name', group({ name: 'é'.repeat(17) })], ['a turned name', group({ name: 'a\u202eb' })], ['empty', group({ members: [] })],
+        ['too many', group({ members: Array(201).fill({ builtin: 'a', name: 'A' }) })], ['nameless', group({ members: [{ scenario: {} }] })], ['nothing', group({ members: [null] })],
+    ]
+    for (const [name, file] of refused) assert.equal((await call('POST', '/api/groups', token, file as object)).status, 400, name)
+    assert.equal((await call('POST', '/api/groups', token, Buffer.from('{'))).status, 400)
+    assert.equal((await call('POST', '/api/groups', token, Buffer.alloc(513 * 1024, 32))).status, 413)
+    // Refused files count towards the hour's limit, so this takes another player.
+    const eager = await logIn('34')
+    for (let i = 0; i < 50; i++) assert.equal((await call('POST', '/api/groups', eager, group({ id: `g-${i}` }))).status, 200)
+    assert.equal((await call('POST', '/api/groups', eager, group({ id: 'one-more' }))).status, 409)
+    assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
+})
+
 test('only finished replays get in', async () => {
     const token = await join('4')
     await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
@@ -387,7 +448,7 @@ test('a deleted score stays deleted until it is beaten or restored, whichever ga
     assert.equal((await call('POST', `/api/scores/${boardId}/restore`, token)).status, 200)
     assert.equal((await call('POST', '/api/runs', token, run(45, 3104))).body.accepted, true)
     assert.deepEqual((await call('DELETE', '/api/scores', await logIn('33'))).body, { deleted: 0, replays: 0 })
-    const files = await stored(async env => [(await env.REPLAYS.list()).objects.length, await env.DB.prepare('SELECT count(*) AS n FROM runs').first('n')])
+    const files = await stored(async env => [(await env.REPLAYS.list()).objects.filter(file => !file.key.startsWith('groups/')).length, await env.DB.prepare('SELECT count(*) AS n FROM runs').first('n')])
     assert.equal(files[0], files[1], 'no file is left behind')
 })
 
@@ -422,7 +483,7 @@ test('an export has everything about its player, and only that', async () => {
     assert.deepEqual([(await replay(other)).status, (await replay('')).status], [404, 401])
     // A table that knows players has to be in the export and in what deleting an account clears.
     const tables = await stored(async env => (await env.DB.prepare("SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'player' ORDER BY m.name").all<{ name: string }>()).results.map(t => t.name))
-    assert.deepEqual(tables, ['deleted_scores', 'identities', 'logins', 'runs', 'tokens'])
+    assert.deepEqual(tables, ['deleted_scores', 'identities', 'logins', 'runs', 'shared_groups', 'tokens'])
 })
 
 test('deleting an account leaves nothing behind and touches nobody else', async () => {
@@ -504,10 +565,10 @@ test('files that could not be deleted are deleted later, but not ones that are s
 test('accounts from before the choice keep what was public and publish nothing more', async () => {
     // The migration itself, on a database as it was.
     const db = new DatabaseSync(':memory:'), migration = (n: string) => db.exec(fs.readFileSync(path.join(here, 'migrations', fs.readdirSync(path.join(here, 'migrations')).find(f => f.startsWith(n))!), 'utf8'))
-    migration('0001'); migration('0002')
+    migration('0001'); migration('0002'); migration('0003')
     db.exec(`INSERT INTO players (id, name, created) VALUES (7, 'Old', 1); INSERT INTO identities VALUES ('discord', '70', 7); INSERT INTO tokens VALUES ('t', 7, 1);
         INSERT INTO boards VALUES ('b', 'Board', 'percent', '{}', 1, 1); INSERT INTO runs (id, board, player, score, format, created, best, replay) VALUES ('r', 'b', 7, 5, 1, 1, 1, X'00')`)
-    migration('0003')
+    migration('0004')
     assert.deepEqual({ ...db.prepare('SELECT * FROM players').get() }, { id: 7, name: 'Old', banned: 0, hour: 0, uploads: 0, created: 1, leaderboards: null, chosen: null, anonymous: 0 })
     assert.equal(db.prepare('SELECT best FROM runs').get()!.best, 1)
 
@@ -554,7 +615,7 @@ test('an upload that is still arriving when its player leaves, deletes the score
         assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM runs WHERE player = ?').bind(id).first('n'), 0)
         assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM trash WHERE key <> 'just/coming.aat'").first('n'), 0)
         const kept = new Set((await env.DB.prepare('SELECT replay_key FROM runs').all<{ replay_key: string }>()).results.map(r => r.replay_key))
-        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key)), ['just/coming.aat'])
+        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !key.startsWith('groups/')), ['just/coming.aat'])
     })
 })
 
@@ -690,6 +751,34 @@ test('two accounts become one only when the player says so, and nothing private 
     await call('DELETE', '/api/scores', deleted)
     await (await startLink(clean, 'steam', '76561190000000066')).redeem(await idOf(deleted))
     assert.equal((await call('POST', '/api/runs', clean, run(14, 6600))).body.deleted, true, 'a deleted score stays deleted')
+})
+
+test('a shared group follows its player: hidden name, export, merge and deleted account', async () => {
+    // Sharing is a choice of its own, so nobody has to join for it.
+    const token = await logIn('80'), id = await idOf(token), theirs = await logIn('76561190000000080', 'steam')
+    const share = async (who: string, more: object) => (await call('POST', '/api/groups', who, Buffer.from(JSON.stringify(group(more))))).body.group as string
+    const page = async (link: string) => { const answer = await fetch(`${base}/g/${link}`); return [answer.status, await answer.text()] as const }
+    const mine = await share(token, { id: 'same', name: 'Mine' }), twin = await share(theirs, { id: 'same', name: 'Twin' }), extra = await share(theirs, { id: 'extra', name: 'Extra' })
+    assert.ok((await page(mine))[1].includes('from Player 80'))
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.ok((await page(mine))[1].includes(`from Player ${id}.`) && !(await page(mine))[1].includes('Player 80'))
+
+    const own = (link: string, who: string) => fetch(`${base}/api/account/${link}`, { headers: { authorization: `Bearer ${who}` } })
+    await call('POST', `/api/groups/${mine}/hide`, await logIn('1'), { hidden: true })
+    assert.deepEqual((await call('GET', '/api/account', token)).body.shared_groups.map((g: any) => [g.group, g.name, g.hidden]), [[mine, 'Mine', 1]])
+    assert.equal((await (await own(mine, token)).json() as any).name, 'Mine', 'also while an admin hides it')
+    assert.equal((await own(mine, theirs)).status, 404)
+
+    await (await startLink(token, 'steam', '76561190000000080')).redeem(await idOf(theirs))
+    assert.deepEqual(await Promise.all([mine, twin, extra].map(async link => (await page(link))[0])), [404, 200, 200], 'links keep working, and hidden ones stay hidden')
+    assert.ok((await page(twin))[1].includes(`from Player ${id}.`))
+    assert.equal((await call('POST', '/api/groups', token, Buffer.from(JSON.stringify(group({ id: 'same' }))))).status, 403)
+
+    const keys = await stored(async env => (await env.DB.prepare('SELECT file_key FROM shared_groups WHERE player = ?').bind(id).all<{ file_key: string }>()).results.map(row => row.file_key))
+    assert.equal(keys.length, 3)
+    assert.deepEqual((await call('DELETE', '/api/account', token, { player_id: id })).body, { deleted: true })
+    await stored(async env => { for (const key of keys) assert.equal(await env.REPLAYS.head(key), null) })
+    assert.equal((await page(twin))[0], 404)
 })
 
 test('linking is no way around a ban', async () => {

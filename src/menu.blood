@@ -6,10 +6,10 @@ namespace aim
     Account, LogIn { steam: bool }, LogOut, Logins, Link { steam: bool }, Unlink { steam: bool }, UseName { steam: bool }, Join { saved: bool }, AddSaved, Leave, Name, Scores, DeleteScore { n: u64 }, DeleteScores, Restore { n: u64 }, Export, DeleteAccount
     Update, Rankings, LocalScores, Share, RefreshBoard, WatchOnline { n: u64 }
     MouseTrail, SlowToggle, SlowRate, ZoomToggle, ZoomRate, ZoomPreset { n: u64 }, ResetPresets, Skip { forward: bool },
-    Search, SaveAs, Groups, NewGroup, Member { n: u64 }, Filter { n: u64 }, Recent { n: u64 }, Confirm, RemoveGroup { n: u64 }
+    Search, SaveAs, Groups, NewGroup, ShareGroup { n: u64 }, CopyLink, StopLink, SaveFile, MoveMember { up: bool }, Member { n: u64 }, Filter { n: u64 }, Recent { n: u64 }, Confirm, RemoveGroup { n: u64 }
     None, Resume, Tab { n: u64 }, Change { row: u64, up: bool }, Edit { field: Field }, Hear { hit: u64 }, Slide { row: u64 }, Moment { best: bool }
     Performance, CopyResults, Explain { row: u64 }, Preset { n: u64 }, ToList, Reset, Apply, Fire, Restart, SameSeed, CopySeed, Back, Quit, Open, Settings, Preview, Info { n: u64 }, Section { n: u64 }, ListBy { level: bool }
-    Tuning { general: bool }, WallStep { row: u64, up: bool }, FireMode, Wobble,
+    Tuning { general: bool }, WallStep { row: u64, up: bool }, FireMode, Wobble, RacingLine,
     Page { up: bool }, Version { up: bool }, Speed { up: bool }, Size { up: bool }, Duration { up: bool }, Shape { up: bool }, Pick { n: u64 }, PlayRow { n: u64 }
 }
 
@@ -409,7 +409,7 @@ const PAGE_SOUND: u64 = 5
 const PAGE_INTERFACE: u64 = 6
 const PAGE_VIDEO: u64 = 7
 /// Each page's first row, then the end.
-const FIRST: [u64; 9] = [0, 7, 19, 24, 28, 35, 40, 49, 55]
+const FIRST: [u64; 9] = [0, 7, 19, 24, 30, 37, 42, 51, 57]
 /// The sidebar's lines. Theme is only a heading, and groups everything seen or heard in a run.
 const NAV: [(str, u64); 9] = [("Aim", 0), ("Controls", 1), ("Theme", 99), ("  Arena", 2), ("  Target", 3), ("  Crosshair", 4), ("  Sound", 5), ("Interface", 6), ("Video", 7)]
 
@@ -421,7 +421,7 @@ struct Item { kind: Kind, at: u64, title: str, help: str }
 /// For the sensitivity and FOV, which are in none of them.
 const AIM_VALUE: u64 = 99
 
-const ROWS: [Item; 55] = [
+const ROWS: [Item; 57] = [
     Item { kind: .Pick, at: UNIT, title: "Units", help: "Changing units keeps your turn rate" }
     Item { kind: .Number, at: AIM_VALUE, title: "Sensitivity", help: "Click the number to type" }
     Item { kind: .List, at: AIM_VALUE, title: "Sensitivity presets", help: "Values the arrows step through" }
@@ -454,6 +454,8 @@ const ROWS: [Item; 55] = [
     Item { kind: .Pick, at: FINISH, title: "Finish", help: "How the target is shaded" }
     Item { kind: .Colour, at: FEEDBACK, title: "On target", help: "Target colour while you're on it" }
     Item { kind: .Pick, at: HEALTH_BARS, title: "Health bars", help: "Always, or only once a target is hurt" }
+    Item { kind: .Slider, at: LINE_AHEAD, title: "Racing line length", help: "How far ahead it shows. Turn it on in Tuning" }
+    Item { kind: .Slider, at: LINE_SIZE, title: "Racing line size", help: "Arrow size compared with the target" }
 
     Item { kind: .Pick, at: CROSSHAIR, title: "Style", help: "Shape of the crosshair" }
     Item { kind: .Slider, at: CROSSHAIR_SIZE, title: "Size", help: "Line length or circle radius" }
@@ -497,17 +499,19 @@ const ROW_WALLS: u64 = 20
 const ROW_FLOOR: u64 = 21
 const ROW_CEILING: u64 = 22
 const ROW_FEEDBACK: u64 = 26
-const ROW_SIZE: u64 = 29
-const ROW_GAP: u64 = 31
-const ROW_COLOUR: u64 = 32
-const ROW_HIT_COLOUR: u64 = 33
-const ROW_OUTLINE: u64 = 34
-const ROW_ACCENT: u64 = 40
-const ROW_DISPLAY: u64 = 50
-const ROW_VSYNC: u64 = 51
-const ROW_LIMIT: u64 = 52
-const ROW_LIMIT_LIST: u64 = 53
-const ROW_TEARING: u64 = 54
+const ROW_LINE: u64 = 28
+const ROW_LINE_SIZE: u64 = 29
+const ROW_SIZE: u64 = 31
+const ROW_GAP: u64 = 33
+const ROW_COLOUR: u64 = 34
+const ROW_HIT_COLOUR: u64 = 35
+const ROW_OUTLINE: u64 = 36
+const ROW_ACCENT: u64 = 42
+const ROW_DISPLAY: u64 = 52
+const ROW_VSYNC: u64 = 53
+const ROW_LIMIT: u64 = 54
+const ROW_LIMIT_LIST: u64 = 55
+const ROW_TEARING: u64 = 56
 
 /// `locked` during a replay, which uses its recorded aim. `paused` when it is a run's pause menu.
 struct Menu {
@@ -557,7 +561,7 @@ fn Look.shown(l: Look, row: u64, monitors: [str]) -> str {
                 if n == 0 || n.to_u64() > monitors.len() { return "Automatic" }
                 return cut("$n ${ascii(monitors[(n - 1).to_u64()])}", 13)
             }
-            "$n${if at == VOLUME || at == HUD_OPACITY { "%" } else if at == HUD_SIZE { "x" } else { "" }}"
+            "$n${if at == VOLUME || at == HUD_OPACITY || at == LINE_SIZE { "%" } else if at == LINE_AHEAD { " ms" } else if at == HUD_SIZE { "x" } else { "" }}"
         }
     }
 }
@@ -606,7 +610,7 @@ fn Look.change(mut l: Look, row: u64, up: bool, monitors: u64) {
         let n = std.num.min(monitors, NUMBERS[at].2.to_u64()).to_u32() + 1
         l.numbers[at] = (std.num.min(l.numbers[at], n - 1) + (if up { 1 } else { n - 1 })) % n
     } else {
-        let step: u32 = if at == DPI { 100 } else if at == VOLUME || at == HUD_OPACITY { 5 } else { 1 }
+        let step: u32 = if at == DPI { 100 } else if at == VOLUME || at == HUD_OPACITY || at == LINE_SIZE { 5 } else if at == LINE_AHEAD { 50 } else { 1 }
         l.numbers[at] = std.num.clamp(if up { l.numbers[at] + step } else { l.numbers[at].saturating_sub(step) }, NUMBERS[at].1, NUMBERS[at].2)
     }
 }
@@ -847,7 +851,17 @@ fn Game.settings_preview(mut g: Game, p: Place, m: Menu) {
     let pitch = if m.row == ROW_FLOOR { -0.46 } else if m.row == ROW_CEILING { 0.46 } else { 0.0 }
     g.canvas.room(camera(0.34, pitch, g.look.fov, w, h), g.look, g.usable)
     if m.page == PAGE_CROSSHAIR { return }
-    g.canvas.target(centre, h * 0.49, std.f64.min(w, h) * 0.062, g.shape, g.look, m.row == ROW_FEEDBACK)
+    let ball = std.f64.min(w, h) * (if (m.row == ROW_LINE || m.row == ROW_LINE_SIZE) { 0.02 } else { 0.062 })
+    if (m.row == ROW_LINE || m.row == ROW_LINE_SIZE) {
+        let r = ball * g.look.numbers[LINE_SIZE].to_f64() / 100.0
+        // As far as a target at a steady pace would go.
+        let count = std.num.clamp((g.look.numbers[LINE_AHEAD].to_f64() * ball / (72.0 * r)).to_u64(), 1, 24)
+        for i in 0..count {
+            let part = (i + 1).to_f64() / (count + 1).to_f64()
+            g.canvas.arrow(centre + (i.to_f64() + 1.0) * 1.7 * r, h * 0.49, 1.0, 0.0, r, mix(line_colour(1.0 - 0.7 * part), g.look.palette().wall, (100.0 * part * part).to_u32()))
+        }
+    }
+    g.canvas.target(centre, h * 0.49, ball, g.shape, g.look, m.row == ROW_FEEDBACK)
     if m.page == PAGE_INTERFACE {
         let sample = Score { elapsed: 21600, tracked: 0, fired: 0, hit: 13953600000, events: 0, digest: 0, error_sum: 0.0 }
         let meter = "360 FPS"

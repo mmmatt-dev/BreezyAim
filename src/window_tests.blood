@@ -845,6 +845,13 @@ test "the browser and scorecard" {
             keys(mut g, [RETURN])
             assert g.browse(mut list, 0, "")? is .Play { at: 0 }
             assert list[0].setup().duration == .Some(95.5) && list[0].speed == 85.5
+            // The racing line switches on and off, and Reset turns it off.
+            for clicks in [1u64, 2, 3] {
+                for _ in 0..(if clicks == 3 { 1 } else { clicks }) { g.typed.push(tap(1090.0, row_y(SETUP_LINE))) }
+                keys(mut g, [RETURN])
+                assert g.browse(mut list, 0, "")? is .Play { at: 0 }
+                assert list[0].line == (clicks != 3) && list[0].setup().racing_line.is_some() == list[0].line
+            }
             list[1].first = 0
             keys(mut g, [RIGHT_KEY])
             keys(mut g, [RETURN])
@@ -1098,7 +1105,7 @@ test "a whole session: play, retry, choose from the list, replay" {
             let g = Game.open(plain_look())?
             g.shelf.scores(Runs.open(home)?)
             assert g.shelf.records.len() == 1 && g.shelf.records[0].runs[1].id == rows[1].run
-            let library = catalogue(home, .Some(("Test range", Setup { speed: 200.0, shape: "pill" })))?
+            let library = catalogue(home, .Some((lookup(home, "Test range")?.member_key(), Setup { speed: 200.0, shape: "pill" })))?
             let selected: u64 = 12
             assert library.entries[selected].name == "Test range"
             g.typed.push(tap(520.0, 268.0))
@@ -1543,6 +1550,33 @@ test "the GPU draws every screen" {
             g.shelf.overlay = .Groups
             g.draw_browser(list, 0, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-groups")?
+            g.shelf.note = "Saved in Downloads/BreezyAim scenarios without your unsaved tuning"
+            g.shelf.groups[0].link = .Some("0123456789abcdef")
+            g.shelf.overlay = .Share { n: 0 }
+            g.draw_browser(list, 0, .CopyLink, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-share-group")?
+            g.shelf.overlay = .List
+            g.shelf.note = ""
+            g.shelf.group = 1
+            for i in [8u64, 0, 5] { g.shelf.groups[0].members.push(breezy[i].key.clone()) }
+            g.draw_browser(breezy, 0, .MoveMember { up: true }, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-group")?
+            g.shelf.group = 0
+            g.shelf.overlay = .Save
+            g.shelf.note = "Saved in Downloads/BreezyAim scenarios"
+            let mine: Vec<Entry> = [list[0].clone()]
+            mine[0].base.source = "custom"
+            g.draw_browser(mine, 0, .SaveFile, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-save-or-share")?
+            g.shelf.note = ""
+            // The most that adding a group has to say.
+            let long = "A scenario with a name that is far too long to show"
+            let much = GroupReport { group: "Warm up (2)", new_group: true, added: Vec.filled(5, long.clone()), already_had: Vec.filled(5, long.clone()), changed: Vec.filled(5, long.clone())
+                same_name: Vec.filled(3, long.clone()), missing: Vec.filled(5, long.clone()) }
+            let sent = GroupFile { id: "x", name: "Warm up", members: Vec.filled(20, Member { key: "", name: "" }) }
+            assert much.lines(sent).len() <= GROUP_LINES
+            g.group_page(sent, much, .Confirm)?
+            g.keep(mut booth, folder, "group-differs")?
             g.shelf.overlay = .Save
             g.shelf.typed = "Control Lite"
             g.draw_browser(list, 0, .None, Editor {}, "")?
@@ -1565,6 +1599,23 @@ test "the GPU draws every screen" {
             g.keep(mut booth, folder, "preview")?
             g.draw_browser(list, 3, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-version")?
+            let lined = breezy_bench()[0].clone()
+            let ahead = Entry { base: lined.clone(), name: lined.name.clone(), first: 0, shape: 0, speed: 100.0, size: 100.0, line: true, accel: lined.sharpness() }
+            ahead.refresh(g.look)
+            g.draw_browser([ahead.clone()], 0, .None, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-racing-line")?
+            let race = make_rules(lined, ahead.setup(), 42, g.look)?.engine()
+            let chase = Run.new(race)
+            chase.advance(race, preview_inputs(race), 4660)
+            for size in [100u32, 200] {
+                g.prepare(race, MODE_PLAY)
+                g.look.numbers[LINE_SIZE] = size
+                g.start_canvas()
+                g.draw_run(chase)
+                g.keep(mut booth, folder, "racing-line-$size")?
+            }
+            g.keep_menu(mut booth, folder, "settings-racing-line", Menu { page: page_of(ROW_LINE), row: ROW_LINE })?
+            g.look.numbers[LINE_SIZE] = 100
             let speed = Editor {}
             speed.start(.Speed, "87.5")
             g.draw_browser(list, 0, .None, speed, "")?
@@ -1630,7 +1681,7 @@ test "the GPU draws every screen" {
             let undecided = Account { leaderboards: .None, ..a.clone() }
             let since = Choice { login: "x", on: .Some(true), since: "20261227T170157814254Z" }
             for e in [("account-logged-out", login_form("")), ("account", account_form(a, since, "You're on the leaderboards. Your next personal best goes up by itself.")), ("account-new", account_form(undecided, Choice {}, "Logged in as Matt"))
-                ("account-join", join_form(undecided)), ("account-scores", scores_form(all, "")), ("account-logins", logins_form(a, "")), ("account-logins-both", logins_form(Account { providers: ["discord", "steam"], logins: [Linked { provider: "discord", name: "Matt" }, Linked { provider: "steam", name: "Gamer" }], ..a.clone() }, "Login added")), ("account-merge", question("This Steam login already has an account. Merge them?", MergeOffer { secret: "", ticket: "", player_id: 9, player: "Gamer", scores: 3 }.lines(), "Merge accounts", .Confirm, true)), ("account-delete", question("Delete the account of Matt?", ["Your login, scores and replays are deleted from the server. This can't be undone."], "Delete account", .Confirm, true))] {
+                ("account-join", join_form(undecided)), ("account-scores", scores_form(all, "")), ("account-logins", logins_form(a, "")), ("account-logins-both", logins_form(Account { providers: ["discord", "steam"], logins: [Linked { provider: "discord", name: "Matt" }, Linked { provider: "steam", name: "Gamer" }], ..a.clone() }, "Login added")), ("account-merge", question("This Steam login already has an account. Merge them?", MergeOffer { secret: "", ticket: "", player_id: 9, player: "Gamer", scores: 3 }.lines(), "Merge accounts", .Confirm, true)), ("account-delete", question("Delete the account of Matt?", ["Your login, scores, replays and shared groups are deleted from the server. This can't be undone."], "Delete account", .Confirm, true))] {
                 g.draw_form(e.1, .None)?
                 g.keep(mut booth, folder, e.0)?
             }
@@ -2146,7 +2197,7 @@ test "browser search, named copies, groups and settings survive a session" {
             type_in(mut g, "83.5")
             keys(mut g, [RETURN])
             g.typed.push(tap(1180.0, row_y(4)))
-            g.typed.push(tap(990.0, 582.0))
+            g.typed.push(tap(920.0, 637.0))
             type_in(mut g, "Control Lite")
             keys(mut g, [RETURN, SETTINGS_KEY])
             g.typed.push(menu_tap(-50.0, 283.0))
@@ -2167,12 +2218,13 @@ test "browser search, named copies, groups and settings survive a session" {
             g.shelf = Shelf { home: home.clone(), groups: groups, group: 1 }
             let visible = g.shelf.visible(list.entries)
             assert visible.len() == 2
-            let at = visible[0]
+            // In the order that they were added.
+            let at = visible[1]
             assert list.entries[at].base.name == copy.name && list.entries[at].setup() == tuned
             // One click on the saved row selects it from the original.
             g.typed.push(tap(160.0, 288.0))
             keys(mut g, [RETURN])
-            let .Play { at: chosen } = g.browse(mut list.entries, visible[1], "")? else { fail Problem { message: "Expected play" } }
+            let .Play { at: chosen } = g.browse(mut list.entries, visible[0], "")? else { fail Problem { message: "Expected play" } }
             assert chosen == at
             g.shelf.change(.Member { n: 0 }, base.member_key())?
             assert collections(home)?[0].members.len() == 1

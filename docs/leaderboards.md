@@ -23,7 +23,7 @@ Unless you have joined, nothing is submitted. If you logged in before joining be
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the browser, and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. The browser version can only watch a replay that the website links to, as `/play/?replay=RUN_ID`.
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the browser, and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. The browser version can only watch a replay that the website links to, as `/play/?replay=RUN_ID`. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
 
 A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord or Steam ID and display name, and nothing else from there.
 
@@ -41,6 +41,8 @@ Anyone can write a program that talks to a public server, and any key hidden in 
 - It must beat any score that the player deleted there.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
+- A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
+
 It doesn't simulate runs, so a made-up score can get in. The game does simulate each replay before showing it and refuses one that doesn't match its score.
 
 ## Moderating
@@ -51,7 +53,8 @@ Players whose Discord ID is in `ADMINS` can use these:
 ./aim publish latest              # open a leaderboard for this run's scenario and settings
 ./aim check-board "NAME"          # simulate the top 100 and list wrong scores
 ./aim hide RUN_ID                 # the player's next best takes its place
-./aim ban PLAYER_ID
+./aim hide GROUP_ID               # the end of a group's link, to take it down
+./aim ban PLAYER_ID               # their runs and group links
 ./aim hide RUN_ID --restore       # both can be undone
 ```
 
@@ -61,7 +64,7 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 
 ## Hosting
 
-`server/` is a Cloudflare Worker with scores and replay keys in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket. It needs a Cloudflare account with R2 enabled and a Discord application.
+`server/` is a Cloudflare Worker with scores, replay keys and group links in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has the shared groups under `groups/`. It needs a Cloudflare account with R2 enabled and a Discord application.
 
 Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after logging in from `server/`. For downloads of the game, also create `breezyaim-releases`. Otherwise remove just the `RELEASES` entry in `wrangler.jsonc`.
 
@@ -78,7 +81,7 @@ Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after lo
 
 From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
 
-Migrations `0003_accounts.sql` and `0004_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
+Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
 
 ### The official server
 

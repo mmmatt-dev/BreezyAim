@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKED = ROOT / 'build/package'
 RUNS = ROOT / 'tests/runs'
 ON_GITHUB = bool(os.environ.get('GITHUB_ACTIONS'))
-GOOD, MISSING = 'a' * 32, 'b' * 32
+GOOD, MISSING, GROUP = 'a' * 32, 'b' * 32, 'c' * 16
 
 
 def check(name, right, seen=''):
@@ -29,7 +29,8 @@ def website():
     asked, scene = [], next((RUNS / 'scenarios').glob('*.json'))
     # The run that was played on that scenario.
     run = next(p for p in RUNS.glob('*.aat') if bytes.fromhex(scene.stem) in p.read_bytes()[:200] or scene.stem.encode() in p.read_bytes()[:200])
-    pages = {f'/api/runs/{GOOD}': run.read_bytes(), f'/api/boards/{scene.stem}/scene': scene.read_bytes()}
+    pages = {f'/api/runs/{GOOD}': run.read_bytes(), f'/api/boards/{scene.stem}/scene': scene.read_bytes(),
+             f'/api/groups/{GROUP}': b'{"breezy":"group","version":1,"id":"linked-1","name":"From a link","members":[{"builtin":"snapglide"}]}'}
     if sys.platform == 'linux':
         game = packed('*.tar.gz')
         payload = json.dumps({'system': 'linux-x64', 'version': '0.0.0', 'file': game.name, 'size': game.stat().st_size, 'sha256': hashlib.sha256(game.read_bytes()).hexdigest()})
@@ -90,7 +91,22 @@ def try_game(game, folder, site, asked):
     broken = folder / 'broken.breezy'
     broken.write_bytes(shared.read_bytes()[:-1])
     check('a damaged one is explained', 'Damaged replay' in play(game, 'open', broken, home=friend, right=False))
+    # A scenario group opens too, and asks before it saves anything. Without a window nobody says yes.
+    group = folder / 'from a friend' / 'Größe 2.breezy'
+    play(game, 'export-group', 'Breezy', f'--path={group}', home=folder / 'home')
+    group.write_text(group.read_text().replace('"name": "Breezy"', '"name": "From a friend"').replace('"id": "', '"id": "x-'), encoding='utf-8')
+    play(game, 'open', group, home=friend)
+    check('a group is not added without asking', not (friend / 'groups.json').exists())
+    check('a group is added', json.loads(play(game, 'import-group', group, home=friend))['group'] == 'From a friend')
+    group.write_bytes(group.read_bytes()[:-20])
+    check('a damaged group is explained', 'not a BreezyAim group' in play(game, 'open', group, home=friend, right=False))
     # Links, and what a hostile page could send.
+    # A link to one, from the website and as players send it.
+    play(game, 'open', f'breezyaim://group/{GROUP}', home=friend, AIM_SERVER=site)
+    check('it asked the server for the group', f'/api/groups/{GROUP}' in asked, asked)
+    check('a linked group is added', json.loads(play(game, 'import-group', f'{site}/g/{GROUP}', home=friend, AIM_SERVER=site))['group'] == 'From a link')
+    play(game, 'import-group', f'https://example.com/g/{GROUP}', home=friend, right=False, AIM_SERVER=site)
+    asked.clear()
     play(game, 'open', f'breezyaim://replay/{GOOD}', home=folder / 'new home', AIM_SERVER=site)
     check('the link fetched the run and its scenario', len(asked) == 2 and asked[0] == f'/api/runs/{GOOD}', asked)
     said = play(game, 'open', f'breezyaim://replay/{MISSING}', home=folder / 'new home', right=False, AIM_SERVER=site)

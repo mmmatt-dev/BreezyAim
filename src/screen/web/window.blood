@@ -25,6 +25,8 @@ pub extern service Page {
     fn grab() -> i32 = "aim_web_grab"
     fn release() = "aim_web_release"
     fn offer(words: [u8]) = "aim_web_offer"
+    /// Save a file to the player's downloads.
+    fn download(name: [u8], bytes: [u8]) = "aim_web_download"
     /// Put the pasted text, or the dropped file's path, in `out`. Its whole length.
     fn paste(mut out: [u8]) -> u32 = "aim_web_paste"
     fn dropped(mut out: [u8]) -> u32 = "aim_web_dropped"

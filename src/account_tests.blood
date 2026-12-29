@@ -46,12 +46,12 @@ fn Online.refusal(o: Online, name: str, args: str) -> str
 const LEFT_OUT: str = r#"{"player_id":7,"player":"Matt","leaderboards":false,"chosen":6,"shown_as":"Matt"}"#
 /// What a server answers for every account from before the choice, and what one from before the choice answers.
 const UNDECIDED: str = r#"{"player_id":7,"player":"Matt","leaderboards":null,"chosen":null,"shown_as":"Matt","banned":false}"#
-const OLD_SERVER: str = r#"{"player_id":7,"player":"Matt","admin":false}"#
+const OLD_ANSWER: str = r#"{"player_id":7,"player":"Matt","admin":false}"#
 
 test "a choice made elsewhere counts here only from now on, and an undecided account sends nothing" {
     let a = example_account()
     let c = Choice { login: "x" }
-    for text in [UNDECIDED, OLD_SERVER] {
+    for text in [UNDECIDED, OLD_ANSWER] {
         c.settle(read_account(std.bytes.of_str(text))?, "20270101T000000000000Z")
         assert !c.takes_part() && c.on.is_none()
     }

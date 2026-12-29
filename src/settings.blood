@@ -4,7 +4,7 @@ namespace aim
 /// `choices`, `numbers` and `keys` follow the order of CHOICES, NUMBERS and KEYS. A choice is its place among the options,
 /// or for a colour maybe CUSTOM and the colour itself.
 struct Look {
-    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], keys: [u32; 12],
+    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], keys: [u32; 12],
     presets: [Vec<f64>; 4], fov_presets: Vec<f64>, fps_presets: Vec<f64>, images: [str; 3]
 }
 
@@ -62,11 +62,11 @@ const HEALTH_BARS: u64 = 27
 const LIST_BY: u64 = 28
 
 /// Whole numbers, with their lowest, highest and usual value.
-const NUMBERS: [(str, u32, u32, u32); 11] = [
+const NUMBERS: [(str, u32, u32, u32); 13] = [
     ("dpi", 50, 100000, 600), ("volume", 0, 100, 40), ("tracking_hz", 1, 40, 15), ("fps_limit", 0, 10000, 0),
     ("crosshair_size", 1, 60, 8), ("crosshair_thickness", 1, 20, 3), ("crosshair_gap", 0, 40, 4),
     ("hud_size", 1, 8, 2), ("hud_opacity", 10, 100, 100), ("display", 0, 16, 0),
-    ("graph_sd_ms", 500, 5000, 1000)
+    ("graph_sd_ms", 500, 5000, 1000), ("racing_line_size", 25, 300, 100), ("racing_line_ms", 100, 2000, 600)
 ]
 const DPI: u64 = 0
 const VOLUME: u64 = 1
@@ -81,13 +81,17 @@ const HUD_OPACITY: u64 = 8
 const DISPLAY: u64 = 9
 /// The standard deviation of the bell curve that smooths the scorecard's graph.
 const GRAPH_SD: u64 = 10
+/// The racing line's arrows, as a percentage of the target.
+const LINE_SIZE: u64 = 11
+/// How far ahead it shows.
+const LINE_AHEAD: u64 = 12
 
 const CM360: u64 = 3
 const PRESETS: [str; 4] = ["sens_presets", "overwatch_presets", "valorant_presets", "cm360_presets"]
 const IMAGES: [str; 3] = ["wall_image", "floor_image", "ceiling_image"]
 
 fn Look.defaults() -> Look {
-    let numbers: [u32; 11] = [0; 11]
+    let numbers: [u32; 13] = [0; 13]
     for i in 0..NUMBERS.len() { numbers[i] = NUMBERS[i].3 }
     let keys: [u32; 12] = [0; 12]
     for i in 0..KEYS.len() { keys[i] = KEYS[i].1 }

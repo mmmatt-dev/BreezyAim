@@ -5,7 +5,7 @@
     python3 tools/package.py --release 1.2.3    # the same, as another version
     python tools/package.py                     # on Windows, build/package/BreezyAim-Setup-VERSION.exe from what tools/windows.py built
 
-tools/release.py knows them by these names. On each system the installed game opens links to `breezyaim:` and `.breezy` replays. Windows needs Inno Setup 6.
+tools/release.py knows them by these names. On each system the installed game opens links to `breezyaim:` and `.breezy` files. Windows needs Inno Setup 6.
 """
 import argparse, os, pathlib, plistlib, re, shutil, subprocess, sys, tarfile, tempfile, time
 
@@ -83,10 +83,10 @@ def pack_mac(game, version):
         'LSMinimumSystemVersion': oldest, 'LSApplicationCategoryType': 'public.app-category.games', 'NSHighResolutionCapable': True,
         # Links from the website's leaderboards
         'CFBundleURLTypes': [{'CFBundleURLName': 'dev.mmmatt.breezyaim', 'CFBundleURLSchemes': ['breezyaim']}],
-        # Replays that players send each other
-        'UTExportedTypeDeclarations': [{'UTTypeIdentifier': 'dev.mmmatt.breezyaim.replay', 'UTTypeDescription': 'BreezyAim replay', 'UTTypeConformsTo': ['public.data'],
+        # Replays and scenario groups that players send each other
+        'UTExportedTypeDeclarations': [{'UTTypeIdentifier': 'dev.mmmatt.breezyaim.replay', 'UTTypeDescription': 'BreezyAim file', 'UTTypeConformsTo': ['public.data'],
                                         'UTTypeIconFile': 'icon', 'UTTypeTagSpecification': {'public.filename-extension': ['breezy']}}],
-        'CFBundleDocumentTypes': [{'CFBundleTypeName': 'BreezyAim replay', 'CFBundleTypeRole': 'Viewer', 'LSHandlerRank': 'Owner',
+        'CFBundleDocumentTypes': [{'CFBundleTypeName': 'BreezyAim file', 'CFBundleTypeRole': 'Viewer', 'LSHandlerRank': 'Owner',
                                    'CFBundleTypeIconFile': 'icon', 'LSItemContentTypes': ['dev.mmmatt.breezyaim.replay']}],
     }))
     # Without a certificate from Apple. It still has to cover the whole app, or macOS calls a download damaged.

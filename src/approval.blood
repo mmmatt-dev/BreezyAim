@@ -60,7 +60,7 @@ fn Mcp.ask_player(mut m: Mcp, home: str, call: std.json.Value, params: std.json.
     let a = Online.open(home)?.named_account(args)?
     m.asked += 1
     let id = "approve-${m.asked}"
-    let message = "Delete the BreezyAim account ${a.player}? Its logins, scores and replays are deleted from the server. This can't be undone. Runs on this computer stay."
+    let message = "Delete the BreezyAim account ${a.player}? Its logins, scores, replays and shared groups are deleted from the server. This can't be undone. Runs on this computer stay."
     m.asking = .Some(Asking { id: id.clone(), call: call.clone(), account: a })
     // A form without fields is one that some apps don't show, and an accidental Enter picks what comes first.
     "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"elicitation/create\",\"params\":{\"message\":${std.json.encode(message)},\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\",\"title\":\"Your answer\",\"enum\":[\"Keep account\",\"$APPROVE\"],\"default\":\"Keep account\"}},\"required\":[\"answer\"]}}}"

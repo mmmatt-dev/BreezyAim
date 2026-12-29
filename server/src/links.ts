@@ -71,6 +71,9 @@ async function takeIn(env: Env, player: number, other: number) {
             leaderboards = CASE WHEN them.hides THEN 0 ELSE leaderboards END, chosen = CASE WHEN them.hides AND leaderboards IS NOT 0 THEN ?3 ELSE chosen END
             FROM (SELECT banned, anonymous, leaderboards IS 0 AND EXISTS (SELECT 1 FROM runs WHERE player = ?2) AS hides FROM players WHERE id = ?2) AS them WHERE players.id = ?1`).bind(player, other, now),
         env.DB.prepare('UPDATE identities SET player = ?1, name = coalesce(name, (SELECT name FROM players WHERE id = ?2)) WHERE player = ?2').bind(player, other),
+        // Every link keeps working. If both have one to the same group, the game goes on updating the one that `player` had.
+        env.DB.prepare(`UPDATE shared_groups SET player = ?1, source = CASE WHEN EXISTS (SELECT 1 FROM shared_groups mine WHERE mine.player = ?1 AND mine.source = shared_groups.source)
+            THEN source || '-' || id ELSE source END WHERE player = ?2`).bind(player, other),
         env.DB.prepare('UPDATE runs SET player = ?1, best = 0 WHERE player = ?2').bind(player, other),
         env.DB.prepare(`INSERT INTO deleted_scores (player, board, score, deleted) SELECT ?1, board, score, deleted FROM deleted_scores WHERE player = ?2
             ON CONFLICT (player, board) DO UPDATE SET score = max(score, excluded.score), deleted = max(deleted, excluded.deleted)`).bind(player, other),

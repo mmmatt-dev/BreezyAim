@@ -12,6 +12,10 @@ A few sentences are enough to get started. Please include a screenshot if it hel
 - For **ideas and feature requests**, tell us what you'd like to do or what could work better. A rough idea is welcome even if you haven't figured out how it should work.
 - For **performance issues**, PRs are especially helpful because I can't test on your machine. If you can, include [benchmarks](docs/benchmarks.md) from before and after the change. If you're reporting a slowdown, tell us when it happens and what hardware you're using.
 
+### Security vulnerabilities
+
+Please don't open an issue for these. Email [contact@breezyaim.com](mailto:contact@breezyaim.com) instead, as [SECURITY.md](SECURITY.md) describes.
+
 ## Send a pull request
 
 PRs of any size are welcome. There's no need to open an issue first. Tell us what you're changing and why. For visual changes, please include before and after screenshots. Draft PRs are welcome too.

@@ -19,7 +19,7 @@ shareable extern service Browser {
     fn erase(path: [u8]) = "aim_web_erase"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
-    /// The run that the page's address asks to watch, for `take`. How many bytes, or 0 to play as usual.
+    /// The run that the page's address asks to watch, or `group/ID`, for `take`. How many bytes, or 0 to play as usual.
     fn linked() -> u32 = "aim_web_linked"
     /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
     fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
@@ -100,7 +100,7 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     ..
 }
 
-/// Bring what the browser has kept into memory, and import the scenarios left in the inbox by the files page.
+/// Bring what the browser has kept into memory, and import the scenarios and groups left in the inbox by the files page.
 fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$WEB_HOME/runs")?
     let bytes = Vec.filled<u8>(Browser.paths().to_u64(), 0)
@@ -145,17 +145,23 @@ fn watch_linked(run: str) needs { Browser, Stage, std.sys.Env, std.sys.Fs, std.s
 
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
+    let groups: Vec<GroupFile> = []
+    let problem = ""
     if !link.is_empty() {
         Browser.take(mut link)
-        watch_linked(std.text.from_utf8_lossy(link))?
-        return
+        let what = std.text.from_utf8_lossy(link)
+        if !what.starts_with("group/") { watch_linked(what)?; return }
+        try {
+            if !is_group_id(what["group/".len()..]) { refuse("This link doesn't lead to a group")? }
+            groups.push(open_group(fetched("/api/groups/${what["group/".len()..]}")?)?)
+        } catch { Problem { message } => { problem = message.clone() } }
     }
     let inbox = "$WEB_HOME/inbox"
     if std.sys.Fs.exists(inbox)? {
         for file in std.sys.Fs.list(inbox)? {
             let path = "$inbox/${file.name}"
             // One bad file must not keep the game from starting.
-            try { let _ = import_scenario(WEB_HOME, path)? } catch {
+            try { if is_shared(path) { groups.push(read_group(path)?) } else { let _ = import_scenario(WEB_HOME, path)? } } catch {
                 Problem { message } => { std.sys.Stdio.eprintln(message) }
                 _ => ?
             }
@@ -164,7 +170,8 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     }
     let look = read_settings(WEB_HOME)?
     let g = Game.open(look)?
-    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look })?
+    if !problem.is_empty() { g.show_broken_link(problem)? }
+    let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups })?
     Game.close(move g)?
 }
 

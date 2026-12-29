@@ -1,9 +1,10 @@
 /**
  * BreezyAim's leaderboards. The server never simulates a run: anyone can watch a replay, and the game works out its score again
- * when they do. It only stores finished replays of scenarios that an admin has published, which is what keeps it from being used
- * as storage for anything else.
+ * when they do. It only stores finished replays of scenarios that an admin has published, and scenario groups that a player made a
+ * link to, which is what keeps it from being used as storage for anything else.
  */
 import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores, sendReplay, type StoredReplay } from './account'
+import { groupFile, groupPage, hideGroup, isGroup, ownGroup, share, unshare } from './groups'
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
 import { beginLink, finishLink, unlink } from './links'
@@ -52,12 +53,17 @@ function needToTakePart(player: Pick<Player, 'leaderboards'>) {
     if (!player.leaderboards) throw new Refused(403, 'Leaderboards are off. Choose Account in BreezyAim to join them')
 }
 
-async function submit(request: Request, url: URL, env: Env) {
-    const player = await whoSent(request, env)
-    needToTakePart(player)
+/** Replays and groups count towards the same limit. */
+async function countUpload(player: Player, env: Env) {
     const hour = Math.floor(Date.now() / HOUR)
     const uploads = await env.DB.prepare('UPDATE players SET uploads = CASE WHEN hour = ?1 THEN uploads + 1 ELSE 1 END, hour = ?1 WHERE id = ?2 RETURNING uploads').bind(hour, player.id).first<number>('uploads')
     if (uploads! > UPLOADS_AN_HOUR) throw new Refused(429, 'Too many uploads. Try again in an hour')
+}
+
+async function submit(request: Request, url: URL, env: Env) {
+    const player = await whoSent(request, env)
+    needToTakePart(player)
+    await countUpload(player, env)
     const raw = await readBody(request, MOST_BYTES)
     const read = await readReplay(raw)
     if (typeof read === 'string') throw new Refused(400, read)
@@ -123,10 +129,11 @@ async function publish(id: string, request: Request, url: URL, env: Env) {
     return json({ board: id, scenario: name, unit })
 }
 
-async function hide(id: string, request: Request, env: Env) {
+async function hide(id: string, request: Request, env: Env, group = false) {
     needAdmin(await whoSent(request, env))
     const { hidden } = await readJson(request)
     if (typeof hidden !== 'boolean') throw new Refused(400, 'hidden must be true or false')
+    if (group) return hideGroup(id, hidden, env)
     const run = await env.DB.prepare('UPDATE runs SET hidden = ? WHERE id = ? RETURNING player, board').bind(+hidden, id).first<{ player: number, board: string }>()
     if (!run) throw new Refused(404, 'There is no such run')
     await env.DB.batch(pickBest(env, run.player, run.board))
@@ -192,6 +199,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     // The page finds its files beside it, so its address has to end in a slash.
     if (request.method === 'GET' && url.pathname === '/play') return Response.redirect(`${url.origin}/play/`, 301)
     if (request.method === 'GET' && url.pathname.startsWith('/play/')) return play(url.pathname.slice('/play/'.length) || 'index.html', request, env)
+    if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), env)
     const answered = await login(request, url, env)
     if (answered) return answered
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []
@@ -219,7 +227,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'DELETE scores/id': if (isBoard) return deleteScores(request, env, id); break
         case 'POST scores/id/restore': if (isBoard) return restoreScore(request, env, id); break
         case 'GET account': return exportAccount(request, env)
-        case 'GET account/id': if (isRun) return ownReplay(request, env, id); break
+        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownGroup(request, env, id); break
         case 'DELETE account': return deleteAccount(request, env)
         case 'GET boards': return boards(env)
         case 'GET boards/id': if (isBoard) return board(id, env); break
@@ -228,6 +236,14 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'POST runs': return submit(request, url, env)
         case 'GET runs/id': if (isRun) return replay(id, env); break
         case 'POST runs/id/hide': if (isRun) return hide(id, request, env); break
+        case 'POST groups': {
+            const player = await whoSent(request, env)
+            await countUpload(player, env)
+            return share(request, player, env)
+        }
+        case 'GET groups/id': return groupFile(id, env)
+        case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env, true), env); break
+        case 'POST groups/id/hide': if (isGroup(id)) return hide(id, request, env, true); break
         case 'POST players/id/ban': if (isPlayer) return ban(Number(id), request, env); break
     }
     throw new Refused(404, 'Not found')

@@ -180,6 +180,14 @@ fn Online.export(o: Online, folder: str) -> Exported needs { std.sys.Fs, std.sys
             count += 1
         }
     }
+    if all.get_view("shared_groups") is .Some(groups) {
+        for i in 0..groups.len() {
+            let .Some(item) = groups.at_view(i) else { break }
+            let id = text_arg(item, "group") ?? ""
+            if !is_group_id(id) { fail damaged() }
+            write_private("$folder/groups/$id$SHARED", o.send("GET", "/api/account/$id", .None)?)?
+        }
+    }
     let text = std.text.from_utf8_lossy(raw)
     write_private("$folder/account.json", std.bytes.of_str(std.json.format_pretty(text) ?? text))?
     Exported { path: std.path.resolve(folder)?, replays: count }

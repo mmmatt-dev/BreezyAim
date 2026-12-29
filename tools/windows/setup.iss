@@ -44,9 +44,9 @@ Root: HKCU; Subkey: "Software\Classes\breezyaim"; ValueType: string; ValueData: 
 Root: HKCU; Subkey: "Software\Classes\breezyaim"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\breezyaim\DefaultIcon"; ValueType: string; ValueData: "{app}\BreezyAim.exe,0"
 Root: HKCU; Subkey: "Software\Classes\breezyaim\shell\open\command"; ValueType: string; ValueData: """{app}\BreezyAim.exe"" open ""%1"""
-; Replays that players send each other. `keep_registered` in src/update.blood writes the same for games installed before this.
+; Replays and scenario groups that players send each other. `keep_registered` in src/update.blood writes the same for games installed before this.
 Root: HKCU; Subkey: "Software\Classes\.breezy"; ValueType: string; ValueData: "BreezyAim.Replay"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\BreezyAim.Replay"; ValueType: string; ValueData: "BreezyAim replay"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\BreezyAim.Replay"; ValueType: string; ValueData: "BreezyAim file"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\BreezyAim.Replay\DefaultIcon"; ValueType: string; ValueData: "{app}\BreezyAim.exe,0"
 Root: HKCU; Subkey: "Software\Classes\BreezyAim.Replay\shell\open\command"; ValueType: string; ValueData: """{app}\BreezyAim.exe"" open ""%1"""
 

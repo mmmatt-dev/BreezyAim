@@ -59,12 +59,14 @@ struct Game {
     images: [str; 3], usable: [bool; 3] = [false; 3]
     /// What the canvas shows, if it is a run, and how many pictures of one there have been.
     sight: Option<Sight> = .None, drawn: u64 = 0
+    /// The run in play, if it has a racing line, and the path ahead of its target.
+    course: Option<Config> = .None, racing: RacingLine = RacingLine {}
 }
 
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
     aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 11], usable: [bool; 3]
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -461,6 +463,8 @@ fn Game.prepare(mut g: Game, c: Config, mode: u32) {
     g.walking = [false; 4]
     g.mode = mode
     g.duration = c.duration
+    g.course = if c.line { .Some(c.clone()) } else { .None }
+    g.racing = RacingLine {}
     g.shape = c.shape
     g.last_apply = 0
     g.now = 0
@@ -731,6 +735,7 @@ fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
     if run.score.movement { view.boundary = run.limit / run.room_unit }
     g.canvas.room(view, g.look, g.usable)
     let on = run.on_target()
+    if bars { g.draw_racing_line(view, run) }
     if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if bars { .Some(1.0) } else { .None }) } else { g.draw_foes(run, bars) }
     if !trail.is_empty() { g.draw_trail(run.aim, trail) }
     g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, on, g.canvas.d)

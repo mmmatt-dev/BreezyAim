@@ -239,7 +239,7 @@ fn Game.account_page(mut g: Game, o: Online)
             .Export => { note = g.do_online(o, .Export { folder: o.export_folder() }) }
             .LogOut => { note = g.do_online(o, .SignOut) }
             .DeleteAccount => {
-                let lines: Vec<str> = ["Your login, scores and replays are deleted from the server. This can't be undone.", "Runs, scores and settings on this computer stay.",
+                let lines: Vec<str> = ["Your login, scores, replays and shared groups are deleted from the server. This can't be undone.", "Runs, scores and settings on this computer stay.",
                     "Copies of public replays that other people have downloaded can't be taken back."]
                 if g.form(mut question("Delete the account of ${a.player}?", lines, "Delete account", .Confirm, true))? != .Confirm { continue }
                 note = g.do_online(o, .DeleteAccount { account: a.clone() })

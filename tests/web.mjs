@@ -13,7 +13,7 @@ import { extname, join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 
 const root = resolve(import.meta.dirname, '..'), shots = process.argv[2]
-const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309'
+const GROUP = '0123456789abcdef', LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309'
 const temp = mkdtempSync(join(tmpdir(), 'aim-web-'))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png' }
 const server = createServer((ask, reply) => {
@@ -24,6 +24,7 @@ const server = createServer((ask, reply) => {
         '/api/boards': () => JSON.stringify([about]),
         [`/api/boards/${BOARD}`]: () => JSON.stringify({ ...about, entries: [{ rank: 1, run: LINKED, player_id: 1, player: 'Ann', score: 50, at: 0 }] }),
         [`/api/boards/${BOARD}/scene`]: () => readFileSync(join(root, 'tests/runs/scenarios', `${BOARD}.json`)),
+        [`/api/groups/${GROUP}`]: () => JSON.stringify({ breezy: 'group', version: 1, id: 'linked-1', name: 'From a link', members: [{ builtin: 'slowglide', name: 'Slowglide' }] }),
         [`/api/runs/${LINKED}`]: () => readFileSync(join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')),
     }
     if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
@@ -283,6 +284,61 @@ try {
     const more = await run(`import('./files.js').then(f => f.list())`)
     assert.equal(more.filter(p => p.startsWith('/aim/scenarios/')).length, 2, more.join(' '))
     assert.ok(!more.some(p => p.startsWith('/aim/inbox/')), more.join(' '))
+
+    // A dropped group asks first, then comes with its scenario.
+    const group = { breezy: 'group', version: 1, id: 'from-a-friend-1', name: 'From a friend', members: [{ builtin: 'snapglide', name: 'Snapglide' }, { scenario: { ...drill, name: 'Zigzag', id: 'zigzag-1' } }] }
+    await drop('friend.breezy', Buffer.from(JSON.stringify(group)).toString('base64'), 0, 0)
+    await until('the game asks about the group', `document.title === 'BreezyAim'`)
+    await sleep(500)
+    await shoot('group')
+    assert.ok(!await saved('/aim/groups.json'))
+    await key('Enter', 'Enter', 13, '\r')
+    await sleep(500)
+    await shoot('group-added')
+    assert.deepEqual(JSON.parse(await saved('/aim/groups.json')).at(-1), { id: 'from-a-friend-1', name: 'From a friend', members: ['id snapglide', 'id zigzag-1'] })
+    const all = await run(`import('./files.js').then(f => f.list())`)
+    assert.equal(all.filter(p => p.startsWith('/aim/scenarios/')).length, 3, all.join(' '))
+    assert.ok(!all.some(p => p.startsWith('/aim/inbox/')), all.join(' '))
+
+    // Export that group, then its scenario. Both come out as downloads.
+    await run(`(() => {
+        window.downloads = []
+        const click = HTMLAnchorElement.prototype.click
+        HTMLAnchorElement.prototype.click = function () { if (this.download) fetch(this.href).then(r => r.text()).then(text => downloads.push([this.download, text])); else click.call(this) }
+    })()`)
+    await click(...at(156, 80))
+    await click(...at(297, 98 + 23 * 4))
+    await shoot('share-group')
+    await click(...at(214, 193))
+    await until('the group is downloaded', `downloads.length === 1`)
+    await shoot('shared-group')
+    const [groupFile, groupText] = (await run('downloads'))[0]
+    assert.equal(groupFile, 'from-a-friend.breezy')
+    assert.deepEqual(JSON.parse(groupText).members.map(m => m.builtin ?? m.scenario.id), ['snapglide', 'zigzag-1'])
+    writeFileSync(join(temp, groupFile), groupText)
+    assert.deepEqual(JSON.parse(execFileSync(join(root, 'aim'), ['import-group', join(temp, groupFile)], { env: { ...process.env, AIM_HOME: join(temp, 'friend') }, encoding: 'utf8' })).added, ['Zigzag'])
+    await click(...at(195, 266))
+    await click(...at(195, 266))
+    await key('ArrowDown', 'ArrowDown', 40)
+    await click(...at(430, 298))
+    await click(...at(220, 219))
+    await until('the scenario is downloaded', `downloads.length === 2`)
+    await shoot('shared-scenario')
+    const [ownFile, ownText] = (await run('downloads'))[1]
+    assert.deepEqual([ownFile, JSON.parse(ownText).id], ['zigzag.json', 'zigzag-1'])
+    await click(...at(195, 266))
+
+    // A link to a group asks in the same way, and reloading doesn't ask again.
+    if (!process.env.SITE) {
+        await run(`document.title = 'leaving'`)
+        await send('Page.navigate', { url: `${address}?group=${GROUP}` })
+        await until('the game asks about the linked group', `document.title === 'BreezyAim' && location.search === ''`)
+        await sleep(500)
+        await shoot('linked-group')
+        await key('Enter', 'Enter', 13, '\r')
+        await sleep(500)
+        assert.equal(JSON.parse(await saved('/aim/groups.json')).at(-1).name, 'From a link')
+    }
 
     // A picture dropped on Walls becomes the wall.
     await click(...at(520, 14))

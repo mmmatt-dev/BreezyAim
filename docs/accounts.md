@@ -12,6 +12,7 @@ Select **Account** at the top of the scenario browser to log in, join or leave t
 | Logged in | Discord or Steam ID, display name there, when the account and its logins began, hashes of logins, your choices, uploads in the last hour you uploaded | Nothing |
 | Joined | Also your best three runs on each leaderboard, with their replays | Name or number, best score, when it was uploaded, and full replays with every input, the seed, sensitivity and FOV |
 | Left | The same, kept for if you return | Nothing |
+| Shared a group | Also the group, with your own scenarios in it | The group and your name or number, for anyone with the link |
 
 The second and third best runs aren't listed, but anyone with a link to one can watch it. Settings, details of the computer and when the run was played are removed from a replay before it is sent.
 
@@ -25,12 +26,16 @@ Under **Account** you can choose **Join with new runs** instead. Then only runs 
 
 A run is uploaded only if the server says you take part, this computer has that choice saved and the run is one it covers. The game asks the server again just before it sends a replay, in case you left elsewhere.
 
+## Shared groups
+
+A [link to a scenario group](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Deleting the account deletes its groups. An export has them, and merging two accounts keeps every link working.
+
 ## Leaving, deleting and exporting
 
 - **Turn off** stops uploads at once, even offline. The server hides your scores and replays but keeps them. If it can't be reached, the page says that they are still public, and the game tries again the next time it opens.
 - **Delete** removes all your runs and replays on that leaderboard, so that an older score doesn't take the place of the one you deleted. The server remembers the score to beat. No computer or version of the game can upload the same or a lower one, but a better one goes up as usual if you still take part. **Restore** forgets it, and your saved best can go up again.
-- **Export** saves `account.json` and your replays in a new folder in your downloads. If any part fails, it leaves nothing behind.
-- **Delete account** removes the player, logins, scores, choices and replays. Logging in the same way later starts a new, empty one that hasn't joined.
+- **Export** saves `account.json`, your replays and your shared groups in a new folder in your downloads. If any part fails, it leaves nothing behind.
+- **Delete account** removes the player, logins, scores, choices, replays and shared groups. Logging in the same way later starts a new, empty one that hasn't joined.
 - An upload that is still arriving when you do any of these is refused.
 
 Copies that others have downloaded can't be taken back, and someone could upload such a copy as their own. Cloudflare can keep deleted database records in backups for up to 30 days. If a moderator hid a run or banned an account, deleting it leaves only a hash, so that it can't come straight back. Banned players can still export and delete everything.
