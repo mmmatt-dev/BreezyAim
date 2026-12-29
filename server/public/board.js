@@ -64,7 +64,7 @@ function row(entry, unit) {
         make('td', {}, rank), make('td', {}, player), make('td', { className: 'score' }, scoreText(entry.score, unit)),
         make('td', { className: 'date' }, new Date(entry.at).toLocaleDateString(undefined, { dateStyle: 'medium' })),
         make('td', {},
-            make('a', { className: 'button', href: `/play/?replay=${entry.run}`, ariaLabel: `Watch ${entry.player}’s replay in the browser` }, 'Watch'),
+            make('a', { className: 'button', href: `/replay/?run=${entry.run}`, ariaLabel: `Watch ${entry.player}’s replay in the browser` }, 'Watch'),
             make('a', { className: 'button plain', href: `breezyaim://replay/${entry.run}`, ariaLabel: `Open ${entry.player}’s replay in the app` }, 'Open in app')))
 }
 

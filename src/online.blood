@@ -245,6 +245,16 @@ fn verify_online(run: str, raw: [u8], head: Head, scene: Scene) -> Saved fails {
     s
 }
 
+/// The same for a scenario that is still as the server sent it. The server takes in runs without playing them, so look at their inputs too.
+fn read_online(run: str, raw: [u8], head: Head, scene: [u8]) -> Saved fails { Problem } {
+    let s = std.json.decode_bytes<Scene>(scene) ?? { fail Problem { message: "The leaderboard's scenario is damaged" } }
+    if s.id() != head.scene { fail Problem { message: "The leaderboard's scenario is damaged" } }
+    let saved = open_replay(run, raw, head, s)?
+    if !sane(saved.events) { fail damaged() }
+    saved.confirm(raw)?
+    saved
+}
+
 /// Simulate it again. The results in its file `raw` have to be what comes out.
 fn Saved.confirm(s: Saved, raw: [u8]) fails { Problem } {
     let told = std.f64.from_bits(std.bytes.load_u64_le(raw, 47))

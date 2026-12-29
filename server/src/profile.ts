@@ -47,7 +47,7 @@ function row(best: Best) {
     const scenario = escape(best.scenario), rank = rankText(best.rank), day = new Date(best.at).toISOString().slice(0, 10)
     return `<tr data-name="${scenario}" data-level="${best.level}" data-rank="${best.rank ?? LISTED + 1}" data-at="${best.at}"><td><span class="rank" data-rank="${rank}">${rank}</span>
 <td class="scenario"><a href="/leaderboards#${best.board}">${scenario}</a><td class="score">${scoreText(best.score, best.unit, 'en')}<td class="date"><time datetime="${new Date(best.at).toISOString()}">${day}</time>
-<td><a class="button" href="/play/?replay=${best.run}" aria-label="Watch the ${scenario} replay in the browser">Watch</a><a class="button plain" href="breezyaim://replay/${best.run}" aria-label="Open the ${scenario} replay in the app">Open in app</a>`
+<td><a class="button" href="/replay/?run=${best.run}" aria-label="Watch the ${scenario} replay in the browser">Watch</a><a class="button plain" href="breezyaim://replay/${best.run}" aria-label="Open the ${scenario} replay in the app">Open in app</a>`
 }
 
 export async function profilePage(url: URL, env: Env) {
