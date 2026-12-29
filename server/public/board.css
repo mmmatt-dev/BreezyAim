@@ -29,6 +29,8 @@ main nav[hidden] { display: none; }
 #table td.score { color: #3df27a; }
 #table .date { padding-left: 32px; color: #c9bbd3; }
 #table td:last-child, #table th:last-child { text-align: right; }
+#table .button { margin: 0 0 0 8px; padding: 3px 12px; font-size: 15px; }
+#table .plain { background: #574660; color: #fff; }
 .rank { display: inline-block; min-width: 32px; padding: 1px 6px; border-radius: 8px; text-align: center; }
 .rank[data-rank="1"] { background: #ffd84d; color: #17141f; }
 .rank[data-rank="2"] { background: #d5d9e4; color: #17141f; }
@@ -41,7 +43,7 @@ main nav[hidden] { display: none; }
     .types.many { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
     .types a { padding: 10px 4px; text-align: center; }
     .types strong { font-size: 16px; }
-    .types span, #table .date { display: none; }
+    .types span, #table .date, #table .plain { display: none; }
     main .levels { gap: 6px; }
     .levels a { padding: 6px 4px; }
     #table th:first-child, #table td:first-child { width: 48px; }

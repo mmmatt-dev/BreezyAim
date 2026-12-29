@@ -100,13 +100,12 @@ export async function add(list) {
 
 // For the game, which asks for a file's size, makes room and then takes it.
 export const held = () => last
+export const hold = bytes => (last = bytes).length
 export async function find(path) {
     const bytes = await read(path)
     if (!bytes) return -1
-    last = bytes
-    return bytes.length
+    return hold(bytes)
 }
 export async function paths() {
-    last = new TextEncoder().encode((await list()).join('\n'))
-    return last.length
+    return hold(new TextEncoder().encode((await list()).join('\n')))
 }

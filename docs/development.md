@@ -70,6 +70,8 @@ python3 tests/updates.py   # on Linux and a Mac, offer it updates that it should
 
 Each registers `breezyaim:` links and `.breezy` replays. The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` takes only `breezyaim://replay/RUN`, because any web page can send one, and fetches that run from the leaderboard server. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after the replay.
 
+**Open in app** on the website's leaderboards uses these links. **Watch** goes to `/play/?replay=RUN` instead, where the browser version gets the run from the server and checks it like the desktop game does.
+
 An update on Windows replaces the game without running the installer, so the game registers `.breezy` itself the first time it is used after one. Keep `replay_type` in `src/update.blood` the same as `setup.iss`.
 
 The Mac version needs Apple silicon and macOS 15 or later. Apple hasn't notarised it, which needs a paid developer account, so players have to allow it in System Settings once. The Linux version is one program that uses the player's own Wayland, Vulkan, xkbcommon and ALSA libraries. `tools/package.py` fails if it would need a newer glibc than Ubuntu 24.04 has.
