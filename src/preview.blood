@@ -116,6 +116,7 @@ fn preview_inputs(c: Config) -> Vec<Input> {
 }
 
 fn Game.show_preview(mut g: Game, rules: Rules) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.use("preview")
     g.show_moves(rules.engine(), rules.base.name)?
 }
 
@@ -130,6 +131,7 @@ fn Game.preview_first(mut g: Game, c: Config, title: str) needs { Stage, std.sys
     let now = c.clone()
     now.sensitivity = g.look.sensitivity
     now.fov = g.look.fov
+    g.use("preview")
     g.show_moves(now, title)?
     g.prepare(now, mode)
     g.title(title)

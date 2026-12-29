@@ -833,18 +833,19 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             .LocalScores => { g.shelf.board.open = false }
             .Rankings | .RefreshBoard => {
                 g.shelf.board.open = true
+                if act is .Rankings { g.use("leaderboard") }
                 g.shelf.board.fetch(q, entries[at].variant, act == .RefreshBoard)
             }
             .Update => { return .Update { at: at } }
             .Performance => { return .Performance { at: at } }
             .Account | .LogIn | .Join | .WatchOnline | .CopyReplay => { return .Online { at: at, act: act } }
-            .Groups => { g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
+            .Groups => { g.use("groups"); g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
             .Filter { n } => {
                 g.shelf.select(n)
                 let matches = g.shelf.visible(entries)
                 if !matches.contains(at) && !matches.is_empty() { at = matches[0] }
             }
-            .Search => { g.shelf.searching = true }
+            .Search => { g.use("search"); g.shelf.searching = true }
             .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = "" }
             // One of ours is a link at once. The player's own has more to say, so the dialog opens with its link copied.
             .ShareScenario => {

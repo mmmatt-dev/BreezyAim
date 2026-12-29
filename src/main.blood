@@ -230,6 +230,7 @@ fn answer(home: str, line: str) -> Option<str>
                 check_args(TOOLS[at], args)?
                 // `Mcp.hear` asks the player before it gets here.
                 if name == NEEDS_APPROVAL { fail Problem { message: CANT_ASK.clone() } }
+                note_command(home, "agent")
                 if call(home, TOOLS[at].cli, args)? is .Some(done) { done } else { call_child(TOOLS[at], args)? }
             } catch {
                 Problem { message } => { failed = true; message.clone() }
@@ -311,7 +312,7 @@ fn run_cli(first: str, given: Vec<str>) -> str
         open_page(page)?
         return summary_text(home, page)?
     }
-    let text = if call(home, name, args)? is .Some(done) { done } else { call_window(home, name, args, once)? }
+    let text = if call(home, name, args)? is .Some(done) { note_command(home, "cli"); done } else { call_window(home, name, args, once)? }
     "${std.json.format_pretty(text) ?? text}\n"
 }
 

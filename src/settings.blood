@@ -4,7 +4,7 @@ namespace aim
 /// `choices`, `numbers` and `keys` follow the order of CHOICES, NUMBERS and KEYS. A choice is its place among the options,
 /// or for a colour maybe CUSTOM and the colour itself.
 struct Look {
-    sensitivity: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], keys: [u32; 12],
+    sensitivity: f64, fov: f64, choices: [u32; 30], numbers: [u32; 13], keys: [u32; 12],
     presets: [Vec<f64>; 4], fov_presets: Vec<f64>, fps_presets: Vec<f64>, images: [str; 3]
 }
 
@@ -13,7 +13,7 @@ const SOUNDS: str = "tick glass wood bubble off"
 /// The names of COLOURS, and the same after "off". Any colour setting also takes `#rrggbb`.
 const INKS: str = "white ice mint green lime gold coral red pink lilac blue black"
 const OFF_OR_INKS: str = "off white ice mint green lime gold coral red pink lilac blue black"
-const CHOICES: [(str, str); 29] = [
+const CHOICES: [(str, str); 30] = [
     ("theme", "midnight graphite sand pine"),
     ("walls", SURFACES), ("floor", SURFACES), ("ceiling", SURFACES),
     ("scale", "medium coarse fine"),
@@ -28,7 +28,8 @@ const CHOICES: [(str, str); 29] = [
     ("accent", "splat mint coral gold lilac ice pink lime blue"), ("menu_size", "large medium small"),
     ("show_time", "on off"), ("show_score", "on off"), ("show_progress", "on off"), ("show_marker", "on off"),
     ("display_mode", "windowed fullscreen"), ("enhanced_vsync", "off on"), ("invert_y", "off on"),
-    ("allow_tearing", "off on"), ("health_bars", "always hurt off"), ("list_by", "type difficulty")
+    ("allow_tearing", "off on"), ("health_bars", "always hurt off"), ("list_by", "type difficulty"),
+    ("usage_stats", "on off")
 ]
 const THEME: u64 = 0
 const WALLS: u64 = 1
@@ -60,6 +61,8 @@ const TEARING: u64 = 26
 const HEALTH_BARS: u64 = 27
 /// How the scenario list is split up. Its own buttons change this.
 const LIST_BY: u64 = 28
+/// Whether `usage.blood` may count anything.
+const USAGE_STATS: u64 = 29
 
 /// Whole numbers, with their lowest, highest and usual value.
 const NUMBERS: [(str, u32, u32, u32); 13] = [
@@ -98,7 +101,7 @@ fn Look.defaults() -> Look {
     // Full screen on a Mac goes straight to the display, and tears without this. A window is the same either way.
     let vsync: u32 = if std.os.target() is .MacOs { 1 } else { 0 }
     Look { sensitivity: 0.0508, fov: 103.0, numbers: numbers, keys: keys
-        choices: [0, 1, 1, 1, 0, 1, 0, 3, 11, 2, 1, 3, 0, 0, 3, 0, 12, 0, 0, 0, 0, 0, 0, 0, vsync, 0, 0, 0, 0]
+        choices: [0, 1, 1, 1, 0, 1, 0, 3, 11, 2, 1, 3, 0, 0, 3, 0, 12, 0, 0, 0, 0, 0, 0, 0, vsync, 0, 0, 0, 0, 0]
         presets: [[0.02, 0.03, 0.04, 0.05, 0.06, 0.08], [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0],
             [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], [15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0, 60.0]],
         fov_presets: [80.0, 90.0, 100.0, 103.0, 110.0, 120.0]
@@ -107,7 +110,7 @@ fn Look.defaults() -> Look {
 
 /// Take what describes the player's machine and hands from their own settings, for watching a recorded run.
 fn Look.localise(mut l: Look, mine: Look) {
-    for at in [MENU_SIZE, LIST_BY, DISPLAY_MODE, ENHANCED_VSYNC, TEARING] { l.choices[at] = mine.choices[at] }
+    for at in [MENU_SIZE, LIST_BY, USAGE_STATS, DISPLAY_MODE, ENHANCED_VSYNC, TEARING] { l.choices[at] = mine.choices[at] }
     for at in [FPS_LIMIT, DISPLAY, GRAPH_SD] { l.numbers[at] = mine.numbers[at] }
     l.fps_presets = mine.fps_presets.clone()
     l.keys = mine.keys

@@ -12,6 +12,8 @@ import { profile, profilePage } from './profile'
 import { MOST_BYTES, readReplay } from './replay'
 import { aboutRun, dropRuns, emptyTrash, KEPT, pickBest, replay, runDetails } from './runs'
 import { postScenario, scenarioPage } from './scenarios'
+import { stats } from './stats'
+import { report, visit } from './usage'
 
 const MOST_SCENE = 512 * 1024
 const UPLOADS_AN_HOUR = 60
@@ -240,7 +242,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), url, env)
     if (request.method === 'GET' && url.pathname.startsWith('/s/')) return scenarioPage(url.pathname.slice('/s/'.length), url, env)
     if (request.method === 'GET' && url.pathname.startsWith('/players/')) return profilePage(url, env)
-    const answered = await login(request, url, env)
+    const answered = await login(request, url, env) ?? await stats(request, url, env)
     if (answered) return answered
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []
     const isBoard = /^[0-9a-f]{20}$/.test(id), isRun = /^[0-9a-f]{32}$/.test(id), isPlayer = /^[1-9][0-9]{0,14}$/.test(id)
@@ -273,6 +275,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'GET boards/id': if (isBoard) return board(id, url, env); break
         case 'GET boards/id/scene': if (isBoard) return scene(id, env); break
         case 'PUT boards/id': if (isBoard) return publish(id, request, url, env); break
+        case 'POST usage': case 'POST visits':
+            if (!(await env.COUNTS.limit({ key: sender(request) })).success) throw new Refused(429, 'Too many requests. Try again in a minute')
+            return kind === 'usage' ? report(request, env) : visit(request, env)
         case 'POST runs': return submit(request, url, env)
         case 'GET runs/id': if (isRun) return replay(id, env); break
         case 'GET runs/id/about': if (isRun) return runDetails(id, env); break

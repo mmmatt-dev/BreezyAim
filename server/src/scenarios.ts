@@ -9,7 +9,7 @@ import BUILTIN from './builtin.json'
 import { find, isGroup, isObject, plain, shareScenario, some } from './groups'
 import { readBody, Refused } from './http'
 import type { Player } from './login'
-import { escape, page, social } from './page'
+import { COUNTED, escape, page, social } from './page'
 
 /** An adjusted scenario takes about 5 KB. */
 const MOST_SCENARIO = 64 * 1024
@@ -96,7 +96,7 @@ export async function scenarioPage(id: string, url: URL, env: Env) {
 <h2>${tuned ? 'This variant' : 'Setup'}</h2><table>${[...rows, ...about.moves ? [['Moves', about.moves]] : [], ...about.technique ? [['Practises', about.technique]] : []]
             .map(([label, value]) => `<tr><th scope="row">${label}</th><td>${escape(value!)}</td></tr>`).join('')}</table>
 ${tuned ? '<p>Percentages are of the original. Each variant keeps its own scores.</p>' : ''}${seeded ? '<p>With the same seed, the targets move the same way for everyone.</p>' : ''}`, 200,
-            ours ? { 'cache-control': 'public, max-age=300' } : {}, (ours && !query ? '' : '<meta name="robots" content="noindex">') + social(url.origin, `/s/${id}${query}`, title, escape(preview)))
+            ours ? { 'cache-control': 'public, max-age=300' } : {}, (ours && !query ? '' : '<meta name="robots" content="noindex">') + social(url.origin, `/s/${id}${query}`, title, escape(preview)) + COUNTED)
     } catch (error) {
         if (error instanceof Refused) return page('Scenario not found', `<p>${escape(error.message)}.</p>`, error.status)
         throw error
@@ -115,5 +115,5 @@ export function builtinGroup(ids: string, url: URL) {
 <p>${actions('group', ids, query)}</p>
 <p>The game shows what is new to you and asks before it adds anything. ${NEEDS}</p>
 <h2>Scenarios</h2><ul>${list.map((id, i) => `<li><a href="/s/${id}">${escape(scenarios[i]!.name)}</a>. ${escape(scenarios[i]!.about.description ?? '')}</li>`).join('')}</ul>`, 200,
-        { 'cache-control': 'public, max-age=300' }, '<meta name="robots" content="noindex">' + social(url.origin, `/g/${ids}${query}`, title, escape(some(scenarios.map(scenario => scenario!.name)))))
+        { 'cache-control': 'public, max-age=300' }, '<meta name="robots" content="noindex">' + social(url.origin, `/g/${ids}${query}`, title, escape(some(scenarios.map(scenario => scenario!.name)))) + COUNTED)
 }

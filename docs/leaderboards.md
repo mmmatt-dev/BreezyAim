@@ -112,7 +112,7 @@ From `server/`, create the private replay bucket, apply `npx wrangler d1 migrati
 
 Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
 
-Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it. The same goes for `0007_replaced_runs.sql`, which remembers where [links to replays that are gone](#links-to-replays) should lead.
+Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it. The same goes for `0007_replaced_runs.sql`, which remembers where [links to replays that are gone](#links-to-replays) should lead, and for `0008_usage.sql`, which holds the totals of [usage stats](usage-stats.md).
 
 ### The official server
 

@@ -93,6 +93,9 @@ const shown = async () => (await call('GET', `/api/boards/${boardId}`)).body.ent
 const publish = async () => assert.equal((await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)).status, 200)
 const watch = async (id: string) => (await fetch(`${base}/api/runs/${id}`)).status
 
+/** Everything counted so far, but not by day. */
+const counted = () => stored(async env => Object.fromEntries((await env.DB.prepare('SELECT kind, name, sum(people) AS people, sum(uses) AS uses FROM usage GROUP BY kind, name').all<any>()).results.map(row => [`${row.kind} ${row.name}`, [row.people, row.uses]])))
+
 /** Look at or change what the server has stored. */
 async function stored<T>(look: (env: Env) => Promise<T>) {
     const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
@@ -297,7 +300,7 @@ test('links to built-in scenarios need no account and store nothing', async () =
     const tuned = await pageOf('/s/snapglide?seed=42&speed=80&racing_line=true&utm_source=%22%3E%3Cscript%3E')
     assert.equal(tuned.status, 200)
     for (const part of ['<h1>Snapglide (tuned)</h1>', '<td>80%</td>', '<td>42</td>', '<td>60 s</td>', 'breezyaim://scenario/snapglide?speed=80&#38;racing_line=true&#38;seed=42"', '/play/?scenario=snapglide&amp;speed=80&#38;racing_line=true&#38;seed=42"']) assert.ok(tuned.text.includes(part), part)
-    assert.ok(!/<script|%3Cscript|utm_/.test(tuned.text), 'only what a link can say gets onto the page')
+    assert.ok(!/<script|%3Cscript|utm_/.test(tuned.text.replace('<script type="module" src="/visit.js"></script>', '')), 'only what a link can say gets onto the page')
     assert.equal(metaOf(tuned.text, 'og:title'), 'Snapglide (tuned)')
     assert.equal(metaOf(tuned.text, 'og:url'), `${base}/s/snapglide?speed=80&#38;racing_line=true&#38;seed=42`)
     assert.match(metaOf(tuned.text, 'og:description')!, /^Speed 80% · Racing line On · Seed 42\n/)
@@ -1151,4 +1154,71 @@ test('linking is no way around a ban', async () => {
     await call('DELETE', '/api/account', banned, { player_id: player })
     assert.equal((await (await startLink(clean, 'steam', bannedId)).redeem()).status, 409)
     assert.equal((await call('GET', '/api/me', await logIn(bannedId, 'steam'))).body.banned, true)
+})
+
+test('usage reports only add to anonymous totals', async () => {
+    const send = (report: object) => call('POST', '/api/usage', '', report)
+    const report = { version: '1.2.3', system: 'linux', first: ['day', 'week', 'month', 'new'], features: { settings: [3, 1], 'from-a-newer-game': [1, 1], constructor: [1, 1] }, scenarios: { snapglide: [5, 1], own: [2, 1], 'My secret scenario': [1, 1] } }
+    assert.deepEqual(await send(report), { status: 200, body: { counted: true } })
+    await send({ ...report, first: [], features: { settings: [100000, 0] }, scenarios: undefined })
+    await send({ ...report, system: 'windows', first: ['day'], features: {}, scenarios: { snapglide: [1, 1] } })
+    assert.deepEqual(await counted(), {
+        'active day': [2, 2], 'active week': [1, 1], 'active month': [1, 1], 'active new': [1, 1], 'system linux': [1, 1], 'system windows': [1, 1], 'version 1.2.3': [2, 2],
+        'feature settings': [1, 1003], 'scenario snapglide': [2, 6], 'scenario own': [1, 2],
+    })
+    for (const wrong of [{ version: 'x' }, { system: 'amiga' }, { first: ['day', 'day'] }, { first: ['new'] }, { first: 'day' }, { features: [] }, { features: { settings: 3 } }, { features: { settings: [-1, 0] } }, { scenarios: { own: [1, 5] } }])
+        assert.equal((await send({ ...report, ...wrong })).status, 400, JSON.stringify(wrong))
+    assert.equal((await call('POST', '/api/usage', '', Buffer.alloc(9000))).status, 413)
+    // The table has no place for anything else.
+    assert.deepEqual(await stored(async env => (await env.DB.prepare("SELECT name FROM pragma_table_info('usage')").all<{ name: string }>()).results.map(column => column.name)), ['day', 'kind', 'name', 'people', 'uses'])
+})
+
+test('made-up reports have limits', async () => {
+    const send = (version: string) => call('POST', '/api/usage', '', { version, system: 'mac', first: ['day'] })
+    let last = 0
+    for (let i = 0; i < 45 && last !== 429; i++) last = (await send(`9.0.${i}`)).status
+    assert.equal(last, 429)
+    address = '203.0.113.1'
+    for (let i = 100; i < 125; i++) assert.equal((await send(`9.0.${i}`)).status, 200)
+    const versions = Object.keys(await counted()).filter(name => name.startsWith('version'))
+    assert.equal(versions.length, 40)
+    assert.ok(versions.includes('version 1.2.3'))
+})
+
+test('website visits count the kind of page, and only from our own pages', async () => {
+    const send = (name: string, site = 'same-origin') => fetch(`${base}/api/visits`, { method: 'POST', body: name, headers: { 'sec-fetch-site': site } }).then(answer => answer.status)
+    assert.deepEqual([await send('replay'), await send('replay'), await send('get-mac')], [200, 200, 200])
+    assert.deepEqual([await send('replay', 'cross-site'), await send('0123456789abcdef'), await send('toString'), await send('x'.repeat(100))], [403, 400, 400, 413])
+    const all = await counted()
+    assert.deepEqual([all['page replay'], all['page get-mac']], [[0, 2], [0, 1]])
+})
+
+test('only admins see the totals', async () => {
+    const enter = async (account: string) => {
+        const begun = await fetch(`${base}/login?for=stats`, { redirect: 'manual' }), away = new URL(begun.headers.get('location')!)
+        return fetch(`${base}/login/discord?code=${account}&state=${away.searchParams.get('state')}`, { headers: { cookie: begun.headers.get('set-cookie')!.split(';')[0]! }, redirect: 'manual' })
+    }
+    const see = async (cookie = '', query = '') => { const answer = await fetch(`${base}/stats${query}`, { headers: { cookie } }); return { status: answer.status, text: await answer.text() } }
+    const before = await stored(env => env.DB.prepare('SELECT count(*) AS n FROM players').first('n'))
+    const refused = await enter('4242')
+    assert.equal(refused.status, 403)
+    assert.ok(!refused.headers.getSetCookie().some(cookie => cookie.startsWith('stats=')))
+    assert.equal(await stored(env => env.DB.prepare('SELECT count(*) AS n FROM players').first('n')), before, 'looking in makes no account')
+
+    const nobody = await see()
+    assert.equal(nobody.status, 401)
+    assert.ok(!nobody.text.includes('Players today'))
+    const let_in = await enter('1')
+    assert.deepEqual([let_in.status, let_in.headers.get('location')], [302, '/stats'])
+    const cookie = let_in.headers.getSetCookie().find(cookie => cookie.startsWith('stats='))!
+    assert.match(cookie, /HttpOnly; SameSite=Lax/)
+    const mine = cookie.split(';')[0]!, [account, until, signed] = mine.slice('stats='.length).split('.')
+    const page = await see(mine)
+    assert.equal(page.status, 200)
+    for (const text of ['Players today', '<th scope="row">Settings', '<th scope="row">Snapglide<', '1.2.3', 'Replay viewer']) assert.ok(page.text.includes(text), text)
+    for (const range of ['7', '365', '1e9', '-3', 'x']) assert.equal((await see(mine, `?days=${range}`)).status, 200, range)
+    for (const wrong of [`stats=2.${until}.${signed}`, `stats=${account}.${Number(until) + 1}.${signed}`, `stats=${account}.${until}.${'0'.repeat(64)}`, 'stats=x']) assert.equal((await see(wrong)).status, 401, wrong)
+    // It opens nothing else.
+    assert.equal((await fetch(`${base}/api/me`, { headers: { cookie: mine, authorization: `Bearer ${signed}` } })).status, 401)
+    assert.match((await fetch(`${base}/stats/logout`, { method: 'POST', headers: { cookie: mine }, redirect: 'manual' })).headers.get('set-cookie')!, /^stats=;.*Max-Age=0/)
 })
