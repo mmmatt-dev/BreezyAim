@@ -1,19 +1,12 @@
-/// One run in one file, for a player to send to others. It has the scenario too, so it opens on a computer that has never seen it.
-///
-/// | Bytes | |
-/// |---|---|
-/// | 0 | `BZY` |
-/// | 3 | `SHARED_FORMAT` |
-/// | 4 | Length of the scenario |
-/// | 8 | The scenario as in `runs/scenarios`, in zstd |
-/// | | The run as the leaderboards get it, in the layout of `replay.blood` |
-///
-/// These come from strangers. Nothing in one is used until its numbers are within reason and the run has been simulated again, and
-/// it is never saved among the player's own runs.
+/// A .breezy replay wraps the same run used by the leaderboard. The first eight bytes are BZY, a
+/// version and the little-endian length of the scenario data before the run. Version 1 embeds a
+/// zstd Scene. Version 2 references a built-in by ID and tuning, or the library by variant ID
+/// alone (zero length). Only the latter keeps private notes and belongs in the player's history.
 namespace aim
 
 const SHARED: str = ".breezy"
-const SHARED_FORMAT: u8 = 1
+const EMBEDDED_FORMAT: u8 = 1
+const SHARED_FORMAT: u8 = 2
 const SHARED_HEAD: u64 = 8
 /// A minute takes about 10 KB, or 200 KB if its motion has no common step.
 const MOST_SHARED: u64 = 8388608
@@ -23,19 +16,58 @@ const MOST_SHARED_INPUTS: u64 = 2097152
 
 fn is_shared(path: str) -> bool { std.text.lower(path).ends_with(SHARED) }
 
-fn Saved.shared(s: Saved) -> std.bytes.Bytes fails { Problem } {
-    let scene = s.meta.rules.scene()
-    // What the player wrote about their own scenario stays here, unless the ID covers it.
-    let bare = scene.clone()
-    bare.base.about = .None
-    if bare.id() == scene.id() { scene = move bare }
-    let packed = std.compress.zstd.compress(std.bytes.of_str(std.json.encode(scene)))
-    let file = std.bytes.Bytes.new()
+/// The run header still carries the exact variant ID. A reference only tells us how to rebuild it.
+@derive(std.Json)
+struct BuiltinReplay {
+    id: str
+    @std.Json(omit_empty) setup: Option<Setup> = .None
+}
+
+fn BuiltinReplay.scene(ref: BuiltinReplay) -> Scene fails { Problem } {
+    for base in breezy_bench() {
+        if base.id == .Some(ref.id.clone()) {
+            return make_rules(base, ref.setup ?? base.defaults(), 0, Look.defaults())?.scene()
+        }
+    }
+    fail Problem { message: "This replay needs a version of BreezyAim with the original scenario" }
+}
+
+/// Older definitions and adjustments that cannot be reproduced exactly travel in full.
+fn Rules.reference(r: Rules) -> Option<BuiltinReplay> {
+    let id = r.base.id ?? { return .None }
+    if !r.base.builtin() { return .None }
+    let ref = BuiltinReplay { id: id.clone() }
+    let want = r.scene().id()
+    if (try ref.scene()).ok() is .Some(scene) && scene.id() == want { return .Some(ref) }
+    ref.setup = .Some(Setup { speed: std.f64.clamp(r.rate.to_f64() / 10000.0 / r.base.timescale.value, 0.0001, 1000.0),
+        size: r.size, shape: r.shape.clone(), acceleration: r.acceleration, distance: r.distance, elevation: .Some(r.elevation),
+        wall: r.base.defaults().wall, racing_line: r.line, duration: .Some(r.duration.to_f64() / 1000.0) })
+    if (try ref.scene()).ok() is .Some(scene) && scene.id() == want { return .Some(ref) }
+    .None
+}
+
+fn breezy_file(version: u8, data: [u8], replay: [u8]) -> std.bytes.Bytes {
+    let file = std.bytes.Bytes.with_capacity(SHARED_HEAD + data.len() + replay.len())
     file.push_str("BZY")
-    file.push_byte(SHARED_FORMAT)
-    file.push_u32_le(packed.len().to_u32())
-    file.push_bytes(packed)
-    file.push_bytes(s.public_copy())
+    file.push_byte(version)
+    file.push_u32_le(data.len().to_u32())
+    file.push_bytes(data)
+    file.push_bytes(replay)
+    file
+}
+
+fn Saved.shared(s: Saved) -> std.bytes.Bytes fails { Problem } {
+    let replay = s.public_copy()
+    let file = if s.meta.rules.reference() is .Some(ref) {
+        breezy_file(SHARED_FORMAT, std.compress.zstd.compress(std.bytes.of_str(std.json.encode(ref))), replay)
+    } else {
+        let scene = s.meta.rules.scene()
+        // What the player wrote about their own scenario stays here, unless the ID covers it.
+        let bare = scene.clone()
+        bare.base.about = .None
+        if bare.id() == scene.id() { scene = move bare }
+        breezy_file(EMBEDDED_FORMAT, std.compress.zstd.compress(std.bytes.of_str(std.json.encode(scene))), replay)
+    }
     // Better to hear now that nobody could open it.
     try { open_shared("", file)? } catch { Problem { message } => { fail Problem { message: "This run can't be shared: $message" } } }
     if file.len() > MOST_SHARED { refuse("This run is too large to share")? }
@@ -45,11 +77,18 @@ fn Saved.shared(s: Saved) -> std.bytes.Bytes fails { Problem } {
 /// `run` is what to call it in answers, since it has no ID here.
 fn open_shared(run: str, raw: [u8]) -> Saved fails { Problem } {
     if raw.len() < SHARED_HEAD || raw[0] != 'B' || raw[1] != 'Z' || raw[2] != 'Y' { refuse("This is not a BreezyAim replay")? }
-    if raw[3] != SHARED_FORMAT { refuse("This replay is from a newer version of BreezyAim")? }
+    if raw[3] != EMBEDDED_FORMAT && raw[3] != SHARED_FORMAT { refuse("This replay is from a newer version of BreezyAim")? }
     let start = SHARED_HEAD + std.bytes.load_u32_le(raw, 4).to_u64()
     if start > raw.len() { fail damaged() }
-    let text = std.compress.zstd.decompress(raw[SHARED_HEAD..start], MOST_SCENE) ?? { fail damaged() }
-    let scene = std.json.decode_bytes<Scene>(text) ?? { fail damaged() }
+    if start == SHARED_HEAD { refuse("This is a private run. Use Share replay in the game to make a copy for others.")? }
+    let scene = if raw[3] == EMBEDDED_FORMAT {
+        let text = std.compress.zstd.decompress(raw[SHARED_HEAD..start], MOST_SCENE) ?? { fail damaged() }
+        std.json.decode_bytes<Scene>(text) ?? { fail damaged() }
+    } else {
+        let text = std.compress.zstd.decompress(raw[SHARED_HEAD..start], 4096) ?? { fail damaged() }
+        let ref = std.json.decode_bytes<BuiltinReplay>(text) ?? { fail damaged() }
+        ref.scene()?
+    }
     let replay = raw[start..]
     let head = read_head(replay)?
     if head.events > MOST_SHARED_INPUTS { refuse("This replay has too many inputs")? }

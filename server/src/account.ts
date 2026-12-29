@@ -112,7 +112,7 @@ export async function sendReplay(env: Env, run: string, row: StoredReplay) {
     const body = row.replay_key ? (await env.REPLAYS.get(row.replay_key))?.body : new Uint8Array(row.replay)
     if (!body) throw new Error(`Missing replay for ${run}`)
     return new Response(body, { headers: {
-        'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${run}.aat"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
     } })
 }
 

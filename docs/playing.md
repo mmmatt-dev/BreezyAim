@@ -177,7 +177,7 @@ Click **Share replay** at the bottom of the scorecard. The game saves the run as
 
 To watch one that somebody sent you, double-click it, or open it [in a browser](#watching-in-a-browser). If the game is open, you can also drop the file on the scenario list. You don't need their scenario. Playback uses your own colours, keys and video settings, and the run never joins your scores or history.
 
-The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
+The file has the inputs, seed, sensitivity, FOV and results of the run, and enough information to replay the scenario offline. For built-in scenarios it includes the ID and any adjustments. For custom scenarios it includes the scenario itself. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
 Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. In the [browser version](#in-a-browser) **Share replay** downloads the file.
 
@@ -203,7 +203,7 @@ Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with not
 - Runs and settings are saved in that browser, for that address. Clearing the site's data deletes them. Click **Settings** in the scenario browser and choose **Files** to see them. [Back them up](backups.md#in-a-browser) there now and then. The desktop game can restore that backup, which is also how to let an agent look at your runs.
 - For any run on that page, **Watch** plays it and **Share replay** downloads a [`.breezy` file](#sharing-a-replay) for others. **Show more** lists older runs. Drop a replay that somebody sent you there or on the game to watch it. It isn't kept or uploaded.
 - Played on the old website? In the same browser profile, open [your old files](https://breezyaim.mmmattaus.workers.dev/play/files.html) and choose **Back up everything**. Open [your new files](https://breezyaim.com/play/files.html), choose **Restore a backup** and select that file.
-- Drop a `.json` scenario or a `.breezy` scenario group on the page to add it. Runs work too, as a `.tar` from **Download all runs** or as `.aat` files together with their scenarios from `runs/scenarios`. A run that you have already is never replaced.
+- Drop a `.json` scenario or a `.breezy` scenario group on the page to add it. Runs work too, as a `.tar` from **Download all runs** or as private `.breezy` files together with their scenarios from `runs/scenarios`. A run that you have already is never replaced.
 - On Linux, browsers don't offer mouse movement without your desktop's acceleration. Turn acceleration off there, or your sensitivity won't match the desktop game.
 - Stuck at 30 FPS on a laptop? Chrome, Edge and other Chromium browsers cap every page at 30 while Energy Saver is on, and a page can't override it. Plug in, or turn it off in the browser's settings under **Performance**.
 - Frames follow the screen, so the FPS limit, tearing and monitor settings do nothing, and there is no Performance Lab.

@@ -40,7 +40,7 @@ export async function stored<T>(look: (env: Env) => Promise<T>) {
     try { return await look(proxy.env) } finally { await proxy.dispose() }
 }
 
-export const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146720Z-8596c2.aat'))
+export const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146720Z-8596c2.breezy')).subarray(8)
 export const boardId = sample.toString('hex', 4, 14)
 export const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
 

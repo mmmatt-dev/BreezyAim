@@ -195,7 +195,7 @@ fn Online.export(o: Online, folder: str) -> Exported needs { std.sys.Fs, std.sys
             let run = text_arg(item, "run") ?? ""
             // It becomes a file's name.
             if run.len() != 32 || !all_hex(run) { fail damaged() }
-            write_private("$folder/replays/$run.aat", o.send("GET", "/api/account/$run", .None)?)?
+            write_private("$folder/replays/$run$SHARED", breezy_file(SHARED_FORMAT, [], o.send("GET", "/api/account/$run", .None)?))?
             count += 1
         }
     }

@@ -13,7 +13,7 @@ for (;;) {
     if (!row) break
     if (!/^[a-f0-9]{32}$/.test(row.id) || !row.bytes) throw new Error('Invalid legacy run')
     const bytes = Buffer.from(row.bytes, 'hex')
-    const key = `${row.id}/${randomUUID()}.aat`
+    const key = `${row.id}/${randomUUID()}`
     const object = `breezyaim-replays/${key}`
     wrangler(['r2', 'object', 'put', object, '--pipe'], bytes)
     const copy = wrangler(['r2', 'object', 'get', object, '--pipe'])

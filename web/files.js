@@ -1,7 +1,7 @@
 // The player's files, in IndexedDB by path. The game sees the same folders as on a desktop, under /aim.
 export const RUNS = '/aim/runs/'
 const SCENE = /^[0-9a-f]{20}\.json$/
-const NAME = /^\d{8}T\d{12}Z-[0-9a-f]{6}\.aat$/
+const NAME = /^\d{8}T\d{12}Z-[0-9a-f]{6}\.breezy$/
 /** The name of a lock that every open game shares, and a restore has to itself. */
 const LOCK = 'breezyaim-library'
 let db, last = new Uint8Array(0)
@@ -34,15 +34,16 @@ export const list = () => done(table('readonly').getAllKeys())
 
 const text = bytes => new TextDecoder().decode(bytes)
 
-/** What a run says about itself. `src/replay.blood` describes where. `scene` is the ID of its scenario, which older files hold themselves. */
+// A zero-length scenario reference identifies a private library run.
+const privateRun = bytes => bytes.length >= 8 && text(bytes.subarray(0, 3)) === 'BZY' && bytes[3] === 2 && bytes.subarray(4, 8).every(b => b === 0)
+
+/** What a run says about itself. `src/replay.blood` describes where. `scene` is the ID of its scenario. */
 export function about(bytes) {
     try {
-        if (bytes[0] === 123) {
-            const line = JSON.parse(text(bytes.subarray(0, bytes.indexOf(10))))
-            return { score: line.kind === 'player' ? line.summary.score_pct : null, complete: line.complete, name: line.config.base.name }
-        }
+        if (!privateRun(bytes)) return null
+        bytes = bytes.subarray(8)
         if (text(bytes.subarray(0, 3)) !== 'AAT' || bytes[3] !== 1) return null
-        const view = new DataView(bytes.buffer, bytes.byteOffset), scene = Array.from(bytes.subarray(4, 14), b => b.toString(16).padStart(2, '0')).join('')
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), scene = Array.from(bytes.subarray(4, 14), b => b.toString(16).padStart(2, '0')).join('')
         return { score: bytes[46] & 2 ? view.getFloat64(47, true) : null, complete: !!(bytes[46] & 1), scene }
     } catch { return null }
 }
@@ -54,7 +55,6 @@ export const sceneOf = id => `${RUNS}scenarios/${id}.json`
 
 /** What the scenario of a run is called. */
 export async function titled(meta) {
-    if (!meta.scene) return meta.name
     try { return JSON.parse(text(await read(sceneOf(meta.scene)))).base.name } catch { return 'Missing scenario' }
 }
 
@@ -103,13 +103,13 @@ export async function add(list) {
     // The scenarios first, wherever they are, because the runs need them.
     for await (const { name: path, size, bytes, file } of loose(list)) {
         const name = path.split('/').pop()
-        if (NAME.test(name) && size <= MOST) continue
         if (SCENE.test(name) && size <= MOST) { const id = sceneOf(name.slice(0, 20)); if (!await read(id)) await store(id, await bytes()) }
         else if (/\.json$/i.test(name) && size <= 8 << 20) { await store(`/aim/inbox/${name}`, await bytes()); said.scenarios++ }
         else if (file && /\.(breezybackup|zip)$/i.test(name)) said.later.push(file)
-        else if (/\.breezy$/i.test(name) && size <= 8 << 20) {
+        else if (/\.breezy$/i.test(name) && size <= (NAME.test(name) ? MOST : 8 << 20)) {
             // A group is JSON, and a shared replay starts with BZY.
             const raw = await bytes()
+            if (privateRun(raw) && NAME.test(name)) continue
             if (text(raw.subarray(0, 3)) === 'BZY') said.later.push(file ?? new File([raw], name))
             else if (size <= 2 << 20 && /^\s*\{/.test(text(raw.subarray(0, 64)))) { await store(`/aim/inbox/${name}`, raw); said.groups++ }
             else said.refused.push(name)
@@ -119,7 +119,9 @@ export async function add(list) {
     for await (const { name: path, size, bytes } of loose(list)) {
         const name = path.split('/').pop()
         if (!NAME.test(name) || size > MOST) continue
-        const raw = await bytes(), about_ = about(raw), mine = about_ && await read(RUNS + name)
+        const raw = await bytes()
+        if (!privateRun(raw)) continue
+        const about_ = about(raw), mine = about_ && await read(RUNS + name)
         if (!about_) said.refused.push(name)
         else if (mine) { if (same(mine, raw)) said.had++; else said.differ.push(name) }
         else if (about_.scene && !await read(sceneOf(about_.scene))) said.alone.push(name)

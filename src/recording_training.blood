@@ -10,8 +10,8 @@ fn learn(folders: [str]) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.
     for folder in folders {
         let from = Runs { folder: folder.clone() }
         for file in std.sys.Fs.list(folder)? {
-            if !file.name.ends_with(".aat") { continue }
-            let s = (try from.load(file.name.replace(".aat", ""))).ok() ?? { continue }
+            if !run_file(file.name) { continue }
+            let s = (try from.load(run_stem(file.name))).ok() ?? { continue }
             if s.meta.kind != "player" { continue }
             standardise(mut s.events, s.rules.duration * MS)
             let .Some(unit) = motion_unit(s.events) else { continue }
