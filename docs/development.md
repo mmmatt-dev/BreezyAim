@@ -96,7 +96,9 @@ To release by hand, run the **Nightly** workflow with `-f dry_run=true`, downloa
 
 Keep a backup of the key offline. If it is lost, every player has to download the game again. If someone else gets it, they can put a program on every player's PC. Windows warns about the first download because the game has no code signing certificate, which costs money every year.
 
-The server has to keep answering older versions of the game, because players can put off an update.
+The official Worker serves both `breezyaim.com` and `breezyaim.mmmattaus.workers.dev`. Attach the custom domain to the existing Worker in Cloudflare under **Settings > Domains & Routes** before switching the game over. Nightly reads `/releases/windows.json` on the new domain before it can deploy. Both addresses must serve the same database and buckets. Keep both `/login/discord` redirect URLs registered in Discord and test login on each address.
+
+Keep the old address working directly. Installed games use it for updates and authenticated requests without following redirects, and browser players can still [get their runs](playing.md#in-a-browser) there.
 
 ## The browser version
 

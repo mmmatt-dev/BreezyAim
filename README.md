@@ -11,7 +11,7 @@ You can slow down a tricky turn, practise the same path until you get it right, 
 
 ## Play your first run
 
-[Download BreezyAim](https://breezyaim.mmmattaus.workers.dev/download) for Windows, Mac or Linux, or build it yourself.
+[Download BreezyAim](https://breezyaim.com/download) for Windows, Mac or Linux, or build it yourself.
 
 In T3 Code, click **Play** to build and open the game.
 
@@ -25,7 +25,7 @@ blood build -o aim
 
 Select **Snapglide** in the browser, press **Enter**, then hold **left click** to start tracking. Press **R** to restart with a random seed, **T** to repeat the same seed, **P** to pause, or **Esc** to browse scenarios while paused. Click **Resume** or press **Esc** again to continue. Click **Settings** in the browser to adjust your sensitivity. You can enter it in cm/360, Overwatch or Valorant units.
 
-You can also [play in Chrome or Edge](https://breezyaim.mmmattaus.workers.dev/play/). The desktop game has less input lag.
+You can also [play in Chrome or Edge](https://breezyaim.com/play/). The desktop game has less input lag.
 
 An early [Windows version](docs/development.md#the-windows-version) builds too. It updates itself with one click, but nobody has tried it on a real PC yet.
 
