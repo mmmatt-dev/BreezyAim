@@ -1,6 +1,6 @@
 # Backups and your data
 
-Your runs, scenarios and settings are ordinary files on your computer. You can back them up, take them to another computer or keep them in a folder that you sync yourself. None of it needs an account, and the game sends none of it anywhere.
+Your runs, scenarios and settings are ordinary files on your computer. You can back them up, take them to another computer or keep them in a folder that you sync yourself. None of this needs an account or uploads anything. The game only sends runs or scenarios to our server if you [join the leaderboards or make a link](accounts.md#what-goes-where).
 
 ## Backing up
 
@@ -19,9 +19,9 @@ Choose **Restore a backup** and pick one, or drop the file on the page. You can 
 
 - **Runs** add up. One that you already have is skipped, so restoring twice changes nothing. A saved run is never replaced by a different one. If yours is damaged and the backup's is good, the damaged file is kept beside it with a name that ends in `.damaged`.
 - **Everything else** that you don't have is added. Where the two differ, choose **Keep mine** or **Use backup's**. Before using the backup's, the game saves a backup of yours, without the runs, in the `backups` folder of your data.
-- **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one.
+- **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one. Results in the benchmark history add up like runs, and none is ever replaced by a different one.
 
-Settings count as one thing, so you get either all of yours or all of the backup's. Your sensitivity, DPI, keys and colours go with you.
+Settings count as one thing, so you get either all of yours or all of the backup's. Only usage stats that you turned off stay off. Your sensitivity, DPI, keys and colours go with you.
 
 If the game or the computer stops halfway, nothing is lost. **Your data** then offers to finish. Restoring the same backup again does the same.
 
@@ -58,9 +58,9 @@ A scenario that you added on the Files page is only in a backup once you have pr
 | `groups` | Your scenario groups and their order | Yes |
 | `settings` | Aim, keys, colours, sounds, replay shortcuts and presets | Yes |
 | `computer` | Display mode, monitor, FPS limit and presets, VSync, tearing and the paths of wall pictures | No |
-| `benchmarks` | Performance results, baselines and logged freezes | No |
+| `benchmarks` | Performance results with their [history](benchmarks.md#history), baselines and logged freezes | No |
 
-These are never in one: logins, account choices, uploads on their way, downloaded updates, temporary files, shared replays, damaged runs that were moved aside, other backups and the pictures themselves. The game only takes files that it knows, so anything else in the folder stays out too.
+These are never in one: logins, account choices, uploads on their way, [usage counts](usage-stats.md), downloaded updates, temporary files, shared replays, damaged runs that were moved aside, other backups and the pictures themselves. The game only takes files that it knows, so anything else in the folder stays out too.
 
 ## Commands
 
@@ -91,9 +91,9 @@ If you only have the older `agenticaimtrainer` folder on Linux or macOS, the gam
 To keep it somewhere else, drop a folder on that page or use `./aim data-folder --folder`.
 
 - An empty folder gets a copy of everything, and every file is read back to check it. A folder with other things in it gets a `BreezyAim` folder inside.
-- Your old folder stays as it was. Delete it yourself once you're happy, but keep `online`, `update` and `data-folder.json` if it is the usual one.
+- Your old folder stays as it was. Delete it yourself once you're happy, but keep `online`, `update`, `usage.json` and `data-folder.json` if it is the usual one.
 - If the folder has a library already, the game switches to that one and leaves both as they are. To put them together, back up first, switch, then restore.
-- Logins and updates always stay in the usual folder.
+- Logins, updates and usage counts always stay in the usual folder.
 
 If the folder is on a drive that isn't connected, the game says so and doesn't start over with an empty library.
 
@@ -131,7 +131,7 @@ If you only want to add up the runs of several computers, sync the `runs` folder
 
 ### Copies with restic, Borg, rsync or File History
 
-Point them at the data folder. Every file is saved whole, so a copy made while you play is fine. In the usual folder, leave out `online`, which has your login, and `update`. To get everything back, close the game and copy the files into the data folder, or restore the snapshot elsewhere and run `AIM_HOME=/path/to/snapshot ./aim backup --path ~` to make a backup that you can restore as above.
+Point them at the data folder. Every file is saved whole, so a copy made while you play is fine. In the usual folder, leave out `online`, which has your login, `update` and `usage.json`. To get everything back, close the game and copy the files into the data folder, or restore the snapshot elsewhere and run `AIM_HOME=/path/to/snapshot ./aim backup --path ~` to make a backup that you can restore as above.
 
 rsync can also bring runs from another computer without touching yours:
 

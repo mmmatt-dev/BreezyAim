@@ -55,20 +55,20 @@ fn usage(t: Tool) -> str {
         let note = if options.is_empty() { detail(f.name) } else { "${options.replace(" ", ", ")}${if colour_arg(f.name) { " or #rrggbb" } else { "" }}" }
         let label = if f.required { f.name.clone() } else { "--${f.name.replace("_", "-")}" }
         if f.required { words.push(" ${std.text.upper(f.name)}") }
-        std.text.push_pad_end(mut lines, "  $label", 22, std.text.Char(32))
+        std.text.push_pad_end(mut lines, "  $label", 26, std.text.Char(32))
         lines.push("$note\n")
     }
-    let once = if t.cli == "play" { "  --once              Exit after one run\n" } else if t.cli == "bench" { "  --json              Print the full result\n" } else { "" }
+    let once = if t.cli == "play" { "  --once                  Exit after one run\n" } else if t.cli == "bench" { "  --json                  Print the full result\n" } else { "" }
     "aim ${t.cli}$words [options]\n\n${t.about}\n\n$lines$once"
 }
 
 fn help() -> str {
     let out = "aim [command] [options]\n\nWith no command, aim opens the scenario browser.\n\n"
     for t in TOOLS {
-        std.text.push_pad_end(mut out, "  ${t.cli}", 20, std.text.Char(32))
+        std.text.push_pad_end(mut out, "  ${t.cli}", 22, std.text.Char(32))
         out.push("${t.about}\n")
     }
-    out.push("  mcp               Serve these commands as MCP tools over stdio.\n\nUse aim COMMAND --help for its options.\n")
+    out.push("  mcp                 Serve these commands as MCP tools over stdio.\n\nUse aim COMMAND --help for its options.\n")
     out
 }
 
@@ -137,6 +137,11 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
             let from = if is_link(run) { Online.open(home)?.named(run)?.ms } else { 0 }
             if watch(home, s, from)? { std.json.encode(s.verified()) } else { cancelled }
         }
+        "play-replay" => {
+            let look = look_args(home, args)?
+            let rules = load_any(home, need_arg(args, "run")?)?.again(flag(args, "same_seed"), look)?
+            play_once(home, mut look, mut rules)?
+        }
         "preview-sound" => {
             let look = read_settings(home)?
             let sound = need_arg(args, "sound")?
@@ -170,7 +175,7 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
             std.json.encode(measure_moves(rules, look).preview)
         }
         "report" => {
-            let page = write_report(home)?
+            let page = if text_arg(args, "result") is .Some(asked) { adopt_benchmarks(home); write_past_report(home, named_benchmark(home, asked)?)? } else { write_report(home)? }
             open_page(page)?
             "{\"report\":${std.json.encode(page)}}"
         }
@@ -281,8 +286,8 @@ fn run_cli(first: str, given: Vec<str>) -> str
         // A damaged group gets the same page as a damaged replay.
         if (try linked_group(words[1])).ok() is .Some(.Some(file)) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, groups: [file] })? }
         else {
-            let next = if for_browser(words[1]) { Option.Some(words[1].clone()) } else { open_link(home, words[1])? }
-            if next is .Some(link) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, links: [link] })? }
+            let next = if for_browser(words[1]) { Option.Some(Launch { setup: Setup {}, look: read_settings(home)?, links: [words[1].clone()] }) } else { open_link(home, words[1])? }
+            if next is .Some(launch) { play_window(home, launch)? }
         }
         return ""
     }

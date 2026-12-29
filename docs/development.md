@@ -68,9 +68,9 @@ python3 tests/updates.py   # on Linux and a Mac, offer it updates that it should
 - **Mac:** a disk image with the app and a link to Applications.
 - **Linux:** `server/public/install.sh` puts the game in `~/.local/bin` and adds it to the desktop's apps. The website serves the script for `curl | sh`, and the archive has a copy that installs what is beside it.
 
-Each registers `breezyaim:` links and `.breezy` files, which are replays or [scenario groups](scenario-groups.md#the-file). The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` and `src/scenario_links.blood` take only `breezyaim://replay/RUN`, which can end in `?t=12.5`, `breezyaim://play/RUN`, which can end in `/same-seed`, `breezyaim://group/…` and `breezyaim://scenario/…`, because any web page can send one. They only fetch from our own server, and [links to built-in scenarios](scenario-groups.md#links) need no server at all. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)) or `src/group_file.blood` ([the same for groups](scenario-groups.md#what-the-game-checks-in-a-file)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after a replay and goes on to the scenario browser after a group or a scenario. A `play` link opens the ready screen with the scenario and tuning of that run. The player's own tuning stays saved, and a version that isn't in their list still plays once.
+Each registers `breezyaim:` links and `.breezy` files, which are replays or [scenario groups](scenario-groups.md#the-file). The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` and `src/scenario_links.blood` take only `breezyaim://replay/RUN`, which can end in `?t=12.5`, `breezyaim://play/RUN`, which can end in `/same-seed`, `breezyaim://group/…` and `breezyaim://scenario/…`, because any web page can send one. They only fetch from our own server, and [links to built-in scenarios](scenario-groups.md#links) need no server at all. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)) or `src/group_file.blood` ([the same for groups](scenario-groups.md#what-the-game-checks-in-a-file)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after a replay, unless the player chooses to play its scenario, and goes on to the scenario browser after a group or a scenario. A `play` link opens the ready screen with the scenario and tuning of that run. The player's own tuning stays saved, and a version that isn't in their list still plays once.
 
-**Open in app** on the website's leaderboards and **Open in BreezyAim** on the pages of scenarios and groups use these links. **Watch** goes to `/replay/RUN` instead, where the [replay viewer](#the-replay-viewer) gets the run from the server and checks it like the desktop game does. The server sends older links, `/replay/?run=RUN` and `/play/?replay=RUN`, there too. **Play in browser** on that page goes to `/play/?run=RUN`, with `&seed=same` for the same seed. Games from before `play` links and `?t=` refuse both and say so, and the page mentions the newest version.
+**Open in app** on the website's leaderboards and **Open in BreezyAim** on the pages of scenarios and groups use these links. **Watch** goes to `/replay/RUN` instead, where the [replay viewer](#the-replay-viewer) gets the run from the server and checks it like the desktop game does. The server sends older links, `/replay/?run=RUN` and `/play/?replay=RUN`, there too. **Play in browser** on that page goes to `/play/?run=RUN`, with `&seed=same` for the same seed. A file has no address, so the viewer and the files page put it in a small database of its own in the browser (`web/pass.js`) and open `/play/#replay` or `/play/#replay-same-seed`. The game takes it out of there, checks it like any shared replay and never adds it to the library. Games from before `play` links and `?t=` refuse both and say so, and the page mentions the newest version.
 
 An update on Windows replaces the game without running the installer, so the game registers `.breezy` itself the first time it is used after one. Keep `replay_type` in `src/update.blood` the same as `setup.iss`.
 
@@ -109,7 +109,7 @@ python3 tools/web.py --no-serve   # only build
 
 This compiles the same game to WebAssembly. It also needs `wasm-ld` from LLD, on PATH or in `.tools/lld-VERSION/bin` in the main checkout. `build/web` is a static site. Whatever hosts it should send the two headers that `tools/web.py` sends, which make the browser's clock finer.
 
-The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list in `web/host.js` or `web/files.js` if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
+The game waits inside its loops as it does on a desktop, which needs WebAssembly JSPI: Chrome and Edge 137, Firefox 153 and Safari 27, or later. [Older browsers](#older-browsers) get another copy of the module. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list in `web/host.js` or `web/files.js` if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
 
 Requests to the leaderboard server go through `PageProcess` in `src/web.blood`, which takes the place of curl, so accounts, uploads and links are the same Blood code as on a desktop. `web/host.js` sends them. A page has no threads, so what a desktop does on those (`src/board_queue.blood`) goes to two workers that run a second copy of the same module (`aim_web_serve`): one for leaderboards and one for uploads. `web/errands.js` starts each with its first job and ends it after a minute without one. Nothing starts for players who are logged out and don't look at a leaderboard. The server is always the site that the page came from, so there are no leaderboards on `localhost:8017`.
 
@@ -117,13 +117,29 @@ After changing any of this, play it in a headless Chromium. The test needs Node 
 
 ```sh
 python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs
-(cd server && npm ci) && node tests/online.mjs   # accounts, leaderboards and links, after the same build
+(cd server && npm ci) && node tests/online.mjs   # accounts, switching between them, leaderboards, links and usage stats, after the same build
 node tests/files.mjs   # backups, restoring and shared replays on the files page
 ```
 
 `tests/online.mjs` starts the real Worker and an empty database on this computer, with stand-ins for Discord and Steam (`server/test/local.ts`). It never contacts the official server. Its databases and those of the server's tests are thrown away, so on Linux `TMPDIR=/dev/shm` makes both much faster.
 
 It draws on the CPU, so measure speed on a real GPU, with a window.
+
+To play a run in Firefox, WebKit (Safari's engine) and Chromium, use `tests/engines.mjs`, which needs Playwright and its browsers from outside this repository. It opens windows, and only the one with focus gets the mouse, so give it a display of its own, such as Xvfb. WebKit on Linux is not Safari: also try Safari on a Mac before relying on anything about the mouse, sound or full screen.
+
+### Older browsers
+
+`python3 tools/web.py --fallback` also makes `aim-fallback.wasm` and `files-fallback.wasm`, with [Binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` on PATH (`binaryen` on Arch). Its Asyncify pass rewrites the module so that it can put its stack aside and return to the page whenever it has to wait. `web/wait.js` picks the copy and has the few lines that both ways need. Browsers with JSPI never load it, and without the copies older browsers are told to update. Nightly makes them.
+
+- The game's copy is 6.4 MB instead of 4.4 (2.4 MB instead of 1.7 compressed) and takes over a minute to make. In Chromium, Firefox and WebKit the game's own work for a frame had a median of 0.04 to 0.06 ms with JSPI and 0.05 to 0.06 ms without, in a simple scenario.
+- The calls that wait come from `SUSPEND` in `web/host.js` and `WAITING` in `web/files.js`. Keep each of those lists on one line, because `tools/web.py` reads them.
+- `FALLBACK=1` makes every browser test use the copies. Firefox 142 and WebKit 26.0, which have no JSPI, played runs that the desktop game replays exactly.
+
+### Mouse movement
+
+`movementX` is in CSS pixels, so it isn't a count of the mouse unless `devicePixelRatio` is 1. With real X11 events on Linux, Chromium 161, Firefox 162 and WebKit 27.2 all gave 100 for 200 counts at a ratio of 2. It hasn't been measured on Windows or a Mac, or with `unadjustedMovement`, which Linux doesn't have. The game doesn't correct for it, because that would change the sensitivity of everyone who plays with scaling.
+
+In WebKit a `pointermove` only has the last of its steps, so always add up `getCoalescedEvents()`.
 
 ### Files in the browser
 
@@ -193,7 +209,7 @@ python3 tools/verifier.py --bench   # and time it on tests/runs, or on the files
 This needs the same linker as the browser version, and the benchmark needs Node. To see what a change to the simulation does, keep the old module and compare. It fails if the two ever give a different answer:
 
 ```sh
-node tools/verifier.mjs build/verifier/verify.wasm --against old.wasm ~/.local/share/agenticaimtrainer/runs
+node tools/verifier.mjs build/verifier/verify.wasm --against old.wasm ~/.local/share/breezyaim/runs
 ```
 
 `src/sweep.blood` is what makes it quick. When there is one target that never dies and doesn't react, its path doesn't depend on the player, so it works out a quarter of a second at a time, two numbers to an instruction. Every other scenario goes through `Run.advance` as in the game, and only the error is left to be summed in bulk. Both give the same score and digest as the game, to the bit. The error may be off by one part in ten billion, and if that could change its last digit, the run is played again the long way.
@@ -230,8 +246,9 @@ After editing a shader in `assets/shaders`, run `glslc -O --target-env=vulkan1.3
 - `src/backup.blood` packs the player's data into one file and `src/restore.blood` puts it back ([how it works](backups.md#the-file)). `src/archive.blood` reads and writes the ZIP file they use. `src/data_folder.blood` finds and moves the data folder, and `src/data_page.blood` has the page for all of it. If you save a new kind of file, add it to `part_of` or it won't be backed up.
 - `src/commands.blood` lists every command once for the CLI and MCP. `src/main.blood` serves both.
 - `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads personal bests for players who joined. `src/account.blood` has their account and that choice, `src/logins.blood` adds and merges logins, `src/account_page.blood` has the page for it and `src/approval.blood` asks the player before an agent deletes it ([how it works](accounts.md)). `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, `src/scenario_links.blood` has links to scenarios ([how they work](scenario-groups.md#links)), and `src/links.blood` opens what the system hands to the game.
+- `src/usage.blood` counts what gets used and reports it without an ID ([what is sent](usage-stats.md)).
 - `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, `host.js` and `errands.js` talk to the leaderboard server with `worker.js` in the background, and `files.html` with `shelf.js` is the page for backups, restoring and sharing. `src/web_files.blood` does that page's work ([how](#files-in-the-browser)).
 - `src/embed.blood` plays a replay on a web page, and `replay/` is that page and the element that others can use ([how it works](#the-replay-viewer)).
-- `src/bench.blood` measures performance. `src/page.blood` is its page. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.
+- `src/bench.blood` measures performance. `src/page.blood` is its page. `src/bench_history.blood` keeps every result, compares two and reads and writes files of them ([how](benchmarks.md#history)), and `src/bench_page.blood` has the pages for that in the game. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.
 
 See [performance benchmarks](benchmarks.md) for measuring changes, [making it faster](performance.md) for what limits FPS and input lag and what to try next, and the [CLI and MCP reference](agents.md) for replay storage and analysis.

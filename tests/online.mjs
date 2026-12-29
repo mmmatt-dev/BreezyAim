@@ -2,23 +2,25 @@
 //
 //   python3 tools/web.py --no-serve && (cd server && npm ci) && node tests/online.mjs [FOLDER FOR PICTURES]
 //
-// CHROMIUM and HEADED work as in tests/web.mjs. The two parts run at the same time, each with a server and browser of its own. PART=board or
-// PART=login runs only that one.
-import { spawn } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+// CHROMIUM, HEADED and FALLBACK work as in tests/web.mjs. The four parts run at the same time, each with a server and browser of its own. PART=board,
+// PART=login, PART=switch or PART=usage runs only that one. PART=switch also needs the desktop build.
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
-import { chromium, root, sleep } from './browser.mjs'
+import { built, chromium, root, sleep } from './browser.mjs'
 import * as server from '../server/test/local.ts'
 import { who } from '../server/test/local.ts'
 
 if (!process.env.PART) {
-    const ends = await Promise.all(['board', 'login'].map(PART => new Promise(go => spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', go))))
+    const ends = await Promise.all(['board', 'login', 'switch', 'usage'].map(PART => new Promise(go => spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART }, stdio: 'inherit' }).on('exit', go))))
     process.exit(ends.some(code => code !== 0) ? 1 : 0)
 }
 const shots = process.argv[2] && join(process.argv[2], process.env.PART)
 await server.start(Object.fromEntries(['web', 'replay'].flatMap(from => readdirSync(join(root, 'build', from)).filter(name => name.includes('.'))
-    .map(name => [`${from === 'web' ? 'play' : 'replay'}/${name}`, readFileSync(join(root, 'build', from, name))]))))
+    .map(name => [`${from === 'web' ? 'play' : 'replay'}/${name}`, built(join(root, 'build', from, name))]))))
 const page = await chromium({ shots, stuck: `window.broken ?? document.querySelector('#note:not([hidden])')?.innerText` }).catch(async e => { await server.stop(); throw e })
 const { errors, send, on, run, key, mouse, shoot, until } = page, address = `${server.base}/play/`
 
@@ -218,6 +220,120 @@ try {
         await sleep(300)
         await shoot('shared')
         await key('Escape', 'Escape', 27)
+
+    } else if (process.env.PART === 'switch') {
+        // Two players share this browser, and the first one also has the installed game. What one of them chose never counts for the other.
+        await play()
+        const scenePath = (await files()).find(p => p.startsWith('/aim/runs/scenarios/')), id = scenePath.match(/([0-9a-f]{20})\.json/)[1]
+        assert.equal((await server.call('PUT', `/api/boards/${id}?unit=percent`, await server.logIn('1'), Buffer.from(await saved(scenePath)))).status, 200)
+        const names = async () => (await server.call('GET', `/api/boards/${id}`)).body.entries.map(e => e.player).sort()
+        const reopen = async () => {
+            await run(`document.title = 'leaving'`)
+            await send('Page.reload')
+            await until('the menu opens again', `document.title === 'BreezyAim'`)
+            await sleep(800)
+            await click(...at(24, 80))
+            await click(...at(60, 62))
+            for (const c of 'browser') await key(c, `Key${c.toUpperCase()}`, c.toUpperCase().charCodeAt(0), c)
+        }
+        await key('Escape', 'Escape', 27)
+        await until('the list is back', `document.title === 'BreezyAim'`)
+        await click(...board)
+        who.discord = '2'
+        await click(...left)
+        await settled('the first player is logged in', login, id => !!id)
+        await sleep(1500)
+        await click(...left)
+        await settled('the first player has joined', choice, c => c?.on === true && c.since === '')
+        await settled('the saved best is up', names, n => n.join() === 'Player 2')
+        const { run: first } = (await server.call('GET', `/api/boards/${id}`)).body.entries[0]
+
+        // The command line shows the same account and score. Leaving there takes the score out of sight, and this browser hears of it.
+        const home = join(page.temp, 'desktop'), key16 = createHash('sha256').update(server.base).digest('hex').slice(0, 16)
+        mkdirSync(join(home, 'online'), { recursive: true })
+        writeFileSync(join(home, 'online', `${key16}.header`), `Authorization: Bearer ${await server.logIn('2')}\n`)
+        const aim = async (...args) => JSON.parse((await promisify(execFile)(join(root, 'aim'), args, { env: { ...process.env, AIM_HOME: home, AIM_SERVER: server.base, AIM_HEADLESS: '1', AIM_SOUND: 'null' } })).stdout)
+        const status = await aim('account')
+        assert.deepEqual([status.player, status.leaderboards], ['Player 2', 'on'])
+        assert.match(status.sends, /since/, 'another computer never publishes its history by itself')
+        assert.deepEqual((await aim('my-scores')).scores.map(s => [s.run, s.scenario, s.listed]), [[first, 'Browser test', true]])
+        await aim('leave-leaderboards')
+        assert.deepEqual(await names(), [])
+        assert.equal((await server.call('GET', `/api/runs/${first}`)).status, 404)
+        await reopen()
+        await settled('this browser knows', choice, c => c?.on === false)
+
+        // The second player logs in. Nothing of the first one's choice or runs comes along.
+        await click(...board)
+        await click(...middle)
+        await sleep(1000)
+        await click(...at(380, 295))
+        await settled('the first player is logged out', login, id => id === null)
+        await sleep(500)
+        who.discord = '3'
+        await click(...second)
+        await settled('the second player is logged in', login, id => !!id)
+        await sleep(1500)
+        await shoot('second-player')
+        assert.notEqual((await choice())?.on, true)
+        await click(...row(0))
+        await click(...at(204, 188))
+        await settled('the second player has joined', choice, c => c?.on === true && c.since !== '')
+        await sleep(1000)
+        assert.equal(await count(), 1, 'the run from before stays here')
+        await click(...back)
+        await play()
+        await settled('only the second player is shown', names, n => n.join() === 'Player 3')
+        await key('Escape', 'Escape', 27)
+        await until('the list is back', `document.title === 'BreezyAim'`)
+        await sleep(500)
+
+        // The first one comes back, having joined again elsewhere. The other's run isn't uploaded for them.
+        await aim('join-leaderboards')
+        assert.deepEqual(await names(), ['Player 2', 'Player 3'])
+        await click(...account)
+        await sleep(1000)
+        await click(...at(380, 295))
+        await settled('the second player is logged out', login, id => id === null)
+        await sleep(500)
+        who.discord = '2'
+        await click(...second)
+        await settled('the first player is back', choice, c => c?.on === true && c.since !== '')
+        await sleep(1000)
+        await click(...back)
+        await reopen()
+        await sleep(1500)
+        assert.equal(await count(), 2)
+
+        // Deleting the account takes down its score and replay, and nothing else.
+        const had = (await runs()).length
+        await click(...board)
+        await click(...account)
+        await sleep(1000)
+        await shoot('before-delete')
+        await click(...at(490, 297))
+        await click(...second)
+        await settled('the first player is gone', names, n => n.join() === 'Player 3')
+        await settled('the login is gone too', login, id => id === null)
+        assert.equal((await server.call('GET', `/api/runs/${first}`)).status, 404)
+        assert.equal((await runs()).length, had)
+        await sleep(500)
+        await key('Escape', 'Escape', 27)
+
+    } else if (process.env.PART === 'usage') {
+        // Usage counts that can't be sent wait here for the next visit, as in the installed game.
+        const waiting = async () => { const { names, times } = JSON.parse(await saved('/aim/usage.json')); return Object.fromEntries(names.map((name, i) => [name, times[i]])) }
+        await server.hangUp()
+        await play()
+        await key('Escape', 'Escape', 27)
+        await until('the list is back', `document.title === 'BreezyAim'`)
+        await settled('the counts are kept', waiting, w => w['scenario:own'] === 1)
+        // Nor are they taken out for a second try, which closing the tab would cut short.
+        await play()
+        await key('Escape', 'Escape', 27)
+        await until('the list is back', `document.title === 'BreezyAim'`)
+        await sleep(1000)
+        assert.equal((await waiting())['scenario:own'], 2)
 
     } else {
         // Join on the way in, as the lines above the button say.

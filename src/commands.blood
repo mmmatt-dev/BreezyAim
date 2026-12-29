@@ -10,10 +10,11 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string usage_stats:string reset:boolean"
 
-const TOOLS: [Tool; 57] = [
+const TOOLS: [Tool; 64] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
+    Tool { cli: "play-replay", mcp: "play_replay", about: "Play what a replay was played on once, with exactly its scenario and tuning but the player's own aim settings. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards. The replay itself is not kept or uploaded.", args: "run:string! same_seed:boolean sensitivity:number fov:number" },
     Tool { cli: "list", mcp: "list_scenarios", about: "List local tracking scenarios.", args: "" },
     Tool { cli: "families", mcp: "scenario_families", about: "Group related scenario versions.", args: "" },
     Tool { cli: "save-as", mcp: "save_scenario_as", about: "Save a standalone copy with its own scores. Omitted values use the current browser tuning.",
@@ -57,10 +58,17 @@ const TOOLS: [Tool; 57] = [
         args: "first:string! second:string!" },
     Tool { cli: "simulate", mcp: "simulate", about: "Run a seed without a window. Optional events use ns, dx, dy, button and down.",
         args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number events:array" },
-    Tool { cli: "bench", mcp: "benchmark", about: "Measure frame times, input delay and PC use with a saved replay. Opens windows.",
+    Tool { cli: "bench", mcp: "benchmark", about: "Measure frame times, input delay and PC use with a saved replay. Opens windows. Every result is kept in the history.",
         args: "suite:string run:string start:number seconds:number repeat:integer save:boolean" },
+    Tool { cli: "bench-history", mcp: "benchmark_history", about: "List the benchmarks that were run or imported, newest first, with their main numbers.", args: "suite:string limit:integer" },
+    Tool { cli: "bench-show", mcp: "benchmark_result", about: "Every number of one benchmark, with its computer, build and conditions.", args: "result:string!" },
+    Tool { cli: "bench-compare", mcp: "compare_benchmarks", about: "Compare two benchmarks, also from different computers, builds or settings. It lists what differs between them and gives each change a 95% interval where both were repeated. Only call a change real if its verdict does, and tell the player about the differences and notes.",
+        args: "before:string! after:string! similar:boolean" },
+    Tool { cli: "bench-delete", mcp: "delete_benchmark", about: "Delete one benchmark from the history for good. The latest result and the baselines are kept apart and stay. Ask the player first.", args: "result:string!" },
+    Tool { cli: "bench-export", mcp: "export_benchmarks", about: "Write benchmarks to one .breezybench file that others can import, by default all of them. It names the processor, graphics card, system and replay ID, so tell the player before they send it.", args: "result:string suite:string path:string" },
+    Tool { cli: "bench-import", mcp: "import_benchmarks", about: "Add benchmarks from a .breezybench file, or from the JSON that Copy results and bench --json give. Ones that are there already are skipped.", args: "path:string! check:boolean" },
     Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
-    Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page.", args: "" },
+    Tool { cli: "report", mcp: "benchmark_report", about: "Open the last benchmark as a page, or another one from the history.", args: "result:string" },
     Tool { cli: "backup", mcp: "back_up", about: "Save the player's runs, scenarios, groups, tuning and settings to one new .breezybackup file. Logins are never in it.", args: "path:string include:string" },
     Tool { cli: "restore", mcp: "restore_backup", about: "Add what is in a .breezybackup file. The player's own version stays where the two differ, unless replace is on. Runs are never replaced. Use check first and tell the player what it would do. Ask them before using replace.", args: "path:string! include:string check:boolean replace:boolean" },
     Tool { cli: "data-folder", mcp: "data_folder", about: "Show where the player's data is, or keep it in another folder. A folder without a library gets a copy, and the old one stays. An open game or MCP server uses the new folder once it is started again. Ask the player before changing it.", args: "folder:string usual:boolean" },
@@ -86,7 +94,7 @@ const TOOLS: [Tool; 57] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 76] = [
+const DETAILS: [(str, str); 80] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -104,12 +112,12 @@ const DETAILS: [(str, str); 76] = [
     ("duration", "Seconds the run lasts, 1 to 600. Speed doesn't change it"),
     ("seed", "Unsigned seed, random if omitted"), ("fov", "Horizontal field of view in degrees"),
     ("sensitivity", "Degrees per mouse count"), ("events", "JSON array of mouse inputs in timestamp order"),
-    ("first", "Run to compare, as for run"), ("second", "Run to compare it with"), ("same_seed", "Use the seed of the linked replay"),
+    ("first", "Run to compare, as for run"), ("second", "Run to compare it with"), ("same_seed", "Use the seed of the replay, for the same target movements"),
     ("run", "Saved run ID or latest. To look at someone else's run, the link to its replay on the leaderboards or the path of its .breezy file"), ("scenario", "Scenario name from list"),
     ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
     ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),
     ("allow_tearing", "Experimental. Less delay in full screen, but the picture tears. Turns Enhanced VSync off"),
-    ("fps_meter", "Show FPS and p99 frame time, which 99% of frames are faster than. It is not input lag"),
+    ("fps_meter", "Show FPS, average input lag where the system can measure it, p99 frame time, which 99% of frames are faster than, and average wait"),
     ("crosshair_feedback", "Crosshair colour while on target"), ("feedback", "Target colour while on target"),
     ("display", "Monitor for fullscreen, or 0 for automatic"),
     ("key_fire", "Fire key or button, such as space, f, lshift or mouse1"), ("key_start", "Key that starts or resumes without firing"),
@@ -118,7 +126,9 @@ const DETAILS: [(str, str); 76] = [
     ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
     ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
     ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),
-    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder. For a backup, a .breezybackup file, or a folder to put one in"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
+    ("suite", "Part of the benchmark to run, or to list"), ("result", "Benchmark ID from bench-history, or latest. bench-export takes several, separated by commas, and bench-delete only an ID"),
+    ("before", "Benchmark to compare, as for result"), ("after", "Benchmark to compare it with"),
+    ("similar", "Also use every other benchmark with exactly the same setup as each of the two. That gives an interval without repeats, and covers changes from one benchmark to the next"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder. For a backup, a .breezybackup file, or a folder to put one in. For benchmarks, a .breezybench file"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
     ("limit", "How many to return"), ("reset", "Restore the defaults first"),
     ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
@@ -343,6 +353,7 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
             all.truncate(limit)
             std.json.encode(all)
         }
+        "bench-history" | "bench-show" | "bench-compare" | "bench-delete" | "bench-export" | "bench-import" => { return history_command(home, name, args)? }
         "backup" => std.json.encode(back_up(home, read_parts(text_arg(args, "include"), Chosen.all())?, text_arg(args, "path"))?),
         "restore" => restore_command(home, args)?,
         "data-folder" => folder_command(home, args)?,

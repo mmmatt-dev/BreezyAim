@@ -427,6 +427,8 @@ fn settings_command(home: str, args: std.json.Value) -> str needs { std.sys.Env,
         fail Problem { message: "Use either enhanced_vsync or allow_tearing" }
     }
     if keys.len() > 0 { write_settings(home, look)? }
+    // Turning usage stats off forgets what was waiting, also from here.
+    if !look.shares_usage() { note_uses(home, look, []) }
     let fields = look.fields()
     for i in 0..fields.len() {
         if fields[i].0 == "sens_presets" { fields[i].1 = numbers_json(look.presets[unit]) }

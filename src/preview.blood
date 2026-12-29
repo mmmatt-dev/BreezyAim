@@ -121,7 +121,7 @@ fn Game.show_preview(mut g: Game, rules: Rules) needs { Stage, std.sys.Clock, st
 }
 
 fn Game.show_moves(mut g: Game, c: Config, name: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
-    let _ = view_run(mut g, c, preview_inputs(c), "Preview / $name", 0, true)?
+    let _ = view_run(mut g, c, preview_inputs(c), "Preview / $name", 0, .Preview)?
 }
 
 /// Preview the run on the ready screen, seed and all, then get ready for it again.

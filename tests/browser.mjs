@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { extname, join, resolve } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 
 export const root = resolve(import.meta.dirname, '..')
 export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309', GROUP = '0123456789abcdef', SCENARIO = 'fedcba9876543210'
@@ -11,6 +11,15 @@ export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bf
 export const BEATEN = 'b'.repeat(32), GONE = 'c'.repeat(32)
 export const RUN = join(root, 'tests/runs/20261227T170028146720Z-8596c2.breezy')
 export const sleep = ms => new Promise(go => setTimeout(go, ms))
+
+/** A built file as the tests serve it. FALLBACK=1 has pages and workers do without JSPI, as in older browsers. */
+export function built(path) {
+    const bytes = readFileSync(path)
+    if (!process.env.FALLBACK || basename(path) !== 'wait.js') return bytes
+    const text = bytes.toString(), without = text.replace(/^const NATIVE = .*$/m, 'const NATIVE = false')
+    if (text === without) throw new Error('web/wait.js no longer says whether JSPI is there')
+    return Buffer.from(without)
+}
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' }
 
@@ -39,6 +48,7 @@ export async function site() {
             ask.on('data', part => { body += part }).on('end', () => { posts.push([pathname, body, ask.headers]); reply.writeHead(200).end('{"counted":true}') })
             return
         }
+        if (ask.method !== 'GET') posts.push([pathname, '', ask.headers])
         if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
         const [, part] = pathname.match(/^\/(play|replay)\//) ?? [], game = part === 'play'
         const folder = join(root, part ? { play: 'build/web', replay: 'build/replay' }[part] : 'server/public')
@@ -47,7 +57,7 @@ export async function site() {
         const file = join(folder, name === '/' ? 'index.html' : extname(name) ? name : `${name}.html`)
         if (!file.startsWith(folder) || !existsSync(file)) return reply.writeHead(404).end()
         reply.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'text/plain', ...game && { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } })
-        reply.end(readFileSync(file))
+        reply.end(built(file))
     })
     await new Promise(go => server.listen(0, '127.0.0.1', go))
     return { address: `http://localhost:${server.address().port}`, posts, close: () => server.close() }

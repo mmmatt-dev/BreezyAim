@@ -249,7 +249,7 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         }
         .Unlink { steam } => { let _ = o.unlink(steam)?; .Message { text: "Your ${provider_name(steam)} login is removed." } }
         .UseName { steam } => { let a = o.change("{\"name_from\":\"${provider_id(steam)}\"}")?; .Message { text: "Your name is now ${a.player}." } }
-        .SignOut => { let _ = o.logout()?; .Message { text: "Logged out. Your runs on this computer are still here." } }
+        .SignOut => .Message { text: if o.logout()?.contains(STILL_PUBLIC) { "Logged out. $STILL_PUBLIC" } else { "Logged out. Your runs on this computer are still here." } }
         .Account => .Account { account: o.account()? }
         .Join { saved } => { if o.join(saved)?.banned { fail Problem { message: "This account is banned" } }; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
         .Leave => { let _ = o.leave()?; .Message { text: "The leaderboards are off. Your scores are out of sight." } }

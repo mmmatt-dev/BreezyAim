@@ -52,10 +52,12 @@ shareable extern service Browser {
     fn reply(answer: [u8]) = "aim_web_reply"
     /// Send a usage report without waiting for it.
     fn report(body: [u8]) = "aim_web_report"
+    /// What became of it: 0 if it arrived or there was none, 1 if it is on its way and 2 if it didn't arrive. 3 if there is no connection for another.
+    fn reported() -> u32 = "aim_web_reported"
 }
 
 const WEB_HOME: str = "/aim"
-/// Writing this sends it as a usage report instead of keeping it. The session has files at hand, but not the page.
+/// Writing this sends it as a usage report instead of keeping it, and reading it says what became of that (`Browser.reported`). The session has files at hand, but not the page.
 const WEB_REPORT: str = "/aim/usage-report.json"
 /// Only in memory, for passing things to the page and back.
 const PAGE_FOLDER: str = "/aim/page"
@@ -189,6 +191,7 @@ fn page_read(file: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 nee
 /// names are here, and the page has the bytes of the ones that are open.
 layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path == WEB_REPORT { return [Browser.reported().to_u8()] }
         if path == PAGE_REPLIES { return taken(Browser.replies().to_u64()) }
         if only_in_memory(path) { std.sys.Fs.read(path)? } else { saved(path)? }
     }
@@ -297,13 +300,22 @@ fn web_serve() needs { Browser, std.sys.Env, std.sys.Process, std.sys.Fs, std.sy
 
 fn send_reply(r: PageReply) needs { Browser } { Browser.reply(std.bytes.of_str(std.json.encode(r))) }
 
+/// How `web/main.js` names a replay file that another page handed over to play, in place of a link. The file is only in `OUTSIDE`, so it is
+/// never saved here.
+const RECEIVED: str = "received"
+
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = taken(Browser.linked().to_u64())
     let groups: Vec<GroupFile> = []
     let challenges: Vec<Challenge> = []
     let scenarios: Vec<SharedScenario> = []
     let problem = ""
-    if !link.is_empty() {
+    let received = std.text.from_utf8_lossy(link)
+    if received == RECEIVED || received == "$RECEIVED$WITH_SEED" {
+        try { challenges.push(Challenge { saved: open_shared("", read_outside("$OUTSIDE$RECEIVED$SHARED", MOST_SHARED, "replay")?)?, same_seed: received != RECEIVED }) } catch {
+            Problem { message } => { problem = message.clone() }
+        }
+    } else if !link.is_empty() {
         let link = "breezyaim://${std.text.from_utf8_lossy(link)}"
         try {
             if linked_play(link) is .Some(to) {
@@ -333,13 +345,29 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     if !problem.is_empty() { g.show_broken_link(problem)? }
     g.counting = can_report(WEB_HOME)
     let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups, scenarios: scenarios, challenges: challenges })?
-    web_report(g)
+    web_report(mut g)
     Game.close(move g)?
 }
 
+/// Take back a report that didn't arrive, and say how the last one went. The page wakes the game for this, as the tab may close soon.
+fn Game.web_reported(mut g: Game) -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let state = ((try std.sys.Fs.read(WEB_REPORT)).ok() ?? [0])[0]
+    if state == 1 { return state }
+    if std.mem.replace(mut g.reported, .None) is .Some(r) && state == 2 {
+        return_report(WEB_HOME, g.look, r)
+        g.unreachable = true
+    }
+    state
+}
+
 /// A tab can go without a word, so the session also calls this between runs. What still wasn't sent waits for the next visit.
-fn web_report(g: Game) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    if !g.counting { return }
+fn web_report(mut g: Game) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if !g.counting || g.unreachable { return }
+    let state = g.web_reported()
+    if state == 1 || state == 3 || g.unreachable { return }
     let now = today()
-    if take_report(WEB_HOME, g.look, now.0, now.1) is .Some(r) { let _ = (try std.sys.Fs.write_atomic(WEB_REPORT, r.body)).ok() }
+    if take_report(WEB_HOME, g.look, now.0, now.1) is .Some(r) {
+        let _ = (try std.sys.Fs.write_atomic(WEB_REPORT, r.body)).ok()
+        g.reported = .Some(r)
+    }
 }

@@ -211,7 +211,7 @@ async function watchPage(run: string, url: URL, env: Env) {
     if (!file) throw new Refused(404, 'Not found')
     // Asked for again every time, and kept out of searches, so that a run taken down is gone from here at once.
     const page = new Response(file.body, { status: about === null ? 404 : 200, headers: { 'content-type': TYPES.html!, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex' } })
-    const start = Math.floor(seconds(url.searchParams.get('t')))
+    const from = seconds(url.searchParams.get('t')), start = Math.floor(from)
     const title = about ? `${about.player}: ${shown(about.score, about.unit)} on ${about.scenario}` : about === null ? 'Replay not available' : ''
     if (!title) return page
     const text = !about ? 'It may have been taken down, or replaced by a better run.' : [about.rank ? `#${about.rank} on the leaderboard.` : 'Since beaten by the same player.',
@@ -220,7 +220,7 @@ async function watchPage(run: string, url: URL, env: Env) {
     const say = (content: string) => ({ element(meta: Element) { meta.setAttribute('content', content) } })
     return new HTMLRewriter().on('title', { element(element) { element.setInnerContent(`${title} | BreezyAim`) } })
         .on('meta[property="og:title"]', say(title)).on('meta[property="og:description"]', say(text)).on('meta[name="description"]', say(text))
-        .on('meta[property="og:url"]', say(replayLink(url, run))).transform(page)
+        .on('meta[property="og:url"]', say(`${replayLink(url, run)}${about && start > 0 && start * 1000 < about.duration_ms ? `?t=${from}` : ''}`)).transform(page)
 }
 
 async function route(request: Request, env: Env): Promise<Response> {

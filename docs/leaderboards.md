@@ -83,18 +83,18 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 
 ## Hosting
 
-`server/` is a Cloudflare Worker with scores, replay keys and links to scenarios and groups in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has shared groups under `groups/` and scenarios under `scenarios/`. It needs a Cloudflare account with R2 enabled and a Discord application.
+`server/` is a Cloudflare Worker with scores, replay keys and links to scenarios and groups in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has shared groups under `groups/` and scenarios under `scenarios/`. It needs a Cloudflare account with R2 enabled and a Discord application. Use [a name and logo of your own](../TRADEMARKS.md#forks-and-hosted-services) for a public one.
 
-Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after logging in from `server/`. For downloads of the game, also create `breezyaim-releases`. Otherwise remove just the `RELEASES` entry in `wrangler.jsonc`.
-
-1. In `server/`, run `npm ci`, `npx wrangler login` and `npx wrangler deploy`. This creates the database and prints the server's address.
+1. In `server/`, run `npm ci` and `npx wrangler login`. Create the buckets with `npx wrangler r2 bucket create breezyaim-replays` and the same for `breezyaim-releases`, then run `npx wrangler deploy`. This creates the database and prints the server's address.
 2. Create an application in the [Discord developer portal](https://discord.com/developers/applications). Under OAuth2, add the redirect `https://YOUR-ADDRESS/login/discord`.
 3. In `wrangler.jsonc`, set `DISCORD_CLIENT_ID` to the application's client ID and `ADMINS` to your own Discord user ID. To copy that, turn on Developer Mode in Discord and right-click your name.
 4. Run `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste the client secret there. Never put it in a file that is committed.
 5. For Steam logins, get a [Steam Web API key](https://steamcommunity.com/dev/apikey) and run `npx wrangler secret put STEAM_API_KEY`. Without it, only Discord works.
 6. Run `npx wrangler d1 migrations apply DB --remote`, then `npx wrangler deploy` again.
 
-[Releasing a version](development.md#releasing-a-version) fills the releases bucket. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
+The releases bucket has the downloads, the browser version at `/play/` and the replay viewer at `/replay/`, which **Watch** on the website needs. To fill in the last two, run `python3 tools/web.py --no-serve` and `python3 tools/release.py web` from the project folder. [Releasing a version](development.md#releasing-a-version) adds the downloads. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
+
+To use your server, start the desktop game with `AIM_SERVER=https://YOUR-ADDRESS`. It has to use HTTPS, except on your own computer. The browser version always uses the site it came from. Your server gets the [usage stats](usage-stats.md) of games that use it, shown to its admins at `/stats`. Change `public/privacy.html`, which describes the official server.
 
 ### Stopping floods before the Worker
 
@@ -110,7 +110,7 @@ It only covers your domain, not the `workers.dev` address.
 
 From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
 
-Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
+Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice.
 
 Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it. The same goes for `0007_replaced_runs.sql`, which remembers where [links to replays that are gone](#links-to-replays) should lead, and for `0008_usage.sql`, which holds the totals of [usage stats](usage-stats.md).
 

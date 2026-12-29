@@ -1,5 +1,6 @@
 // The page around the replay viewer: files, drag and drop, links to a run and a moment in it, and what to do with a run.
 import { MOST_BYTES } from './engine.js'
+import { pass, practice } from './pass.js'
 import { seconds } from './viewer.js'
 
 const by = id => document.getElementById(id)
@@ -52,6 +53,17 @@ by('retry').addEventListener('click', () => location.reload())
 
 const shown = (score, unit) => unit === 'percent' ? `${score.toFixed(2)}%` : `${score.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })} points`
 
+/** Where to play what a run was played on. A file has no `run`. */
+function lead(run) {
+    const go = () => {
+        const same = by('same').checked
+        by('play-app').href = `breezyaim://play/${run}${same ? '/same-seed' : ''}`
+        by('play-web').href = run ? `/play/?run=${run}${same ? '&seed=same' : ''}` : `/play/${practice(same)}`
+    }
+    by('same').onchange = go
+    go()
+}
+
 viewer.addEventListener('details', ({ detail: a }) => {
     const score = shown(a.score, a.unit)
     document.title = `${a.player}: ${score} on ${a.scenario} | BreezyAim`
@@ -61,16 +73,31 @@ viewer.addEventListener('details', ({ detail: a }) => {
     Object.assign(by('when'), { dateTime: new Date(a.at).toISOString(), textContent: new Date(a.at).toLocaleDateString(undefined, { dateStyle: 'medium' }) })
     by('beaten').hidden = !a.best
     if (a.best) Object.assign(by('best'), { href: `./${a.best.run}`, textContent: `${shown(a.best.score, a.unit)}, #${a.best.rank}` })
-    const lead = () => {
-        const same = by('same').checked
-        by('play-app').href = `breezyaim://play/${a.run}${same ? '/same-seed' : ''}`
-        by('play-web').href = `/play/?run=${a.run}${same ? '&seed=same' : ''}`
-    }
-    by('same').onchange = lead
-    lead()
+    lead(a.run)
     details.hidden = !viewer.about
 })
-viewer.addEventListener('ready', ({ detail }) => { details.hidden = !detail.run || !by('board').textContent })
+viewer.addEventListener('ready', ({ detail }) => {
+    by('hint').textContent = ''
+    details.classList.toggle('file', !detail.run)
+    by('about').hidden = by('play-app').hidden = !detail.run
+    if (detail.run) { details.hidden = !by('board').textContent; return }
+    lead('')
+    // A link can't name a file on this computer.
+    by('hint').textContent = 'To play it in the desktop game, open the file there.'
+    details.hidden = !viewer.file().length
+})
+by('play-web').addEventListener('click', async e => {
+    if (viewer.run) return
+    // The file goes to the game through this browser's own storage, not over the network.
+    e.preventDefault()
+    viewer.pause()
+    try { await pass(new Blob([viewer.file()])) } catch (error) {
+        console.warn(error)
+        by('hint').textContent = 'This browser could not pass the replay to the game.'
+        return
+    }
+    location.href = by('play-web').href
+})
 by('play-app').addEventListener('click', () => {
     viewer.pause()
     by('hint').replaceChildren('This needs the newest desktop game. ', Object.assign(document.createElement('a'), { href: '/download', textContent: 'Get it' }))

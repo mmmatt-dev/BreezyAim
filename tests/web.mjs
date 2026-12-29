@@ -4,6 +4,7 @@
 //   python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs [FOLDER FOR PICTURES]
 //
 // CHROMIUM picks the browser. HEADED=1 shows its window. SITE plays at another address, such as http://localhost:8787/play/.
+// FALLBACK=1 plays without JSPI, as in older browsers, after a build with --fallback.
 // The leaderboard page that links to replays comes from server/public. QUICK=1 stops once the game is open with a scenario, for computers too slow to play on.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -49,6 +50,27 @@ try {
         assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
         await send('Page.navigate', { url: address })
         await until('the menu opens again', `document.title === 'BreezyAim'`)
+        await sleep(500)
+    }
+    // A browser that can't play says why.
+    if (!process.env.SITE) {
+        for (const [without, title] of [
+            ['delete Element.prototype.requestPointerLock', 'BreezyAim needs a mouse'],
+            [`IDBFactory.prototype.open = () => { throw new DOMException('Blocked', 'SecurityError') }`, 'This browser won’t save your runs'],
+            [`{ const { fetch } = window; window.fetch = (what, ...more) => fetch(/^aim.*wasm$/.test(what) ? 'missing.wasm' : what, ...more) }`, process.env.FALLBACK ? 'Your browser is too old for this' : 'Something went wrong'],
+        ]) {
+            const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: without })
+            await send('Page.navigate', { url: address })
+            let said
+            for (const end = Date.now() + 10000; Date.now() < end && !said; await sleep(100)) said = await run(`document.querySelector('#note:not([hidden]) h1')?.innerText`).catch(() => {})
+            await shoot(`refused-${title.replace(/\W+/g, '-')}`)
+            assert.equal(said, title)
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+        }
+        // The last of them is an error on purpose.
+        errors.length = 0
+        await send('Page.navigate', { url: address })
+        await until('the menu opens after that', `document.title === 'BreezyAim'`)
         await sleep(500)
     }
     if (process.env.QUICK) {
@@ -312,6 +334,38 @@ try {
         await until('the menu is behind it', `document.title === 'BreezyAim'`)
         assert.equal(await saved('/aim/settings.json'), before)
         await run(`document.title = 'leaving'`)
+        // So can a file that somebody sent, from the replay viewer or the files page. It is of a scenario that isn't in the list here.
+        const theirs = join(temp, 'theirs'), env = { ...process.env, AIM_HOME: theirs, AIM_HEADLESS: '1', AIM_SOUND: 'null' }
+        const cli = (...words) => JSON.parse(execFileSync(join(root, 'aim'), words, { env, encoding: 'utf8' }))
+        cli('save-as', 'Snapglide', 'Theirs', '--speed', '87.65')
+        const sent = cli('simulate', 'Theirs', '--seed', '77', '--duration', '1')
+        const file = join(temp, 'theirs.breezy'), bytes = readFileSync((cli('share', sent.run, '--path', file), file)).toString('base64')
+        const library = () => run(`import('/play/files.js').then(f => f.open().then(() => f.list())).then(l => l.sort())`)
+        const give = where => run(`(() => { const dataTransfer = new DataTransfer(); dataTransfer.items.add(new File([Uint8Array.fromBase64('${bytes}')], 'theirs.breezy')); (${where}).dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true })) })()`)
+        for (const same of [true, false]) {
+            await send('Page.navigate', { url: new URL(same ? '/replay/' : '/play/files.html', address).href })
+            await until('the page is ready', same ? `location.pathname === '/replay/' && document.readyState === 'complete' && !!customElements.get('breezy-replay')` : `location.pathname.endsWith('files.html') && document.getElementById('room')?.textContent`)
+            await sleep(300)
+            const had = await library(), sentBefore = website.posts.length
+            await give('document.body')
+            await until('the file opens', `document.querySelector('breezy-replay')?.about?.scenario === 'Theirs'`)
+            if (same) await run(`document.getElementById('same').click()`)
+            await shoot(`received-${same ? 'viewer' : 'files'}`)
+            await run(`document.getElementById('${same ? 'play-web' : 'practise'}').click()`)
+            await until('its scenario is ready', `location.pathname === '/play/' && !location.hash && document.title.includes('Theirs')`)
+            await sleep(300)
+            await shoot(`received-ready-${same}`)
+            assert.deepEqual(await library(), had, 'nothing of the file is saved')
+            assert.ok(!website.posts.slice(sentBefore).some(([path]) => !/^\/api\/(usage|visits)$/.test(path)), 'nothing is uploaded')
+            await mouse('mousePressed', w / 2, h / 2, { button: 'left', buttons: 1, clickCount: 1 })
+            await sleep(1500)
+            await mouse('mouseReleased', w / 2, h / 2, { button: 'left', clickCount: 1 })
+            await until('the own run is saved', `import('/play/files.js').then(f => f.list()).then(l => l.filter(p => p.endsWith('.breezy')).length === ${had.filter(p => p.endsWith('.breezy')).length + 1})`)
+            const [path] = (await library()).filter(p => p.endsWith('.breezy') && !had.includes(p))
+            const [scene, seed] = await run(`import('/play/files.js').then(f => f.read('${path}')).then(raw => raw.subarray(8)).then(b => [Array.from(b.subarray(4, 14), x => x.toString(16).padStart(2, '0')).join(''), String(new DataView(b.buffer, b.byteOffset).getBigUint64(14, true))])`)
+            assert.equal(scene, sent.variant)
+            assert.equal(seed === '77', same)
+        }
         await send('Page.navigate', { url: `${address}?run=${'f'.repeat(32)}` })
         await until('the game opens for a missing run', `document.title === 'BreezyAim' && location.search === ''`)
         await sleep(500)

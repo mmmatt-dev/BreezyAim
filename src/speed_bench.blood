@@ -158,3 +158,28 @@ pub fn bench_replay_seek(mut b: std.perf.Bencher) -> u64 {
     }
     shown.score.digest.black_box()
 }
+
+/// Two plays of ten seconds at 44,000 FPS with a 1 kHz mouse, and one timed to the screen.
+fn bench_shots() -> (Vec<Shot>, Vec<Shot>) {
+    let r = std.rand.seeded(7)
+    let shots: Vec<Shot> = []
+    for _ in 0..2u64 {
+        let shot = Shot.none()
+        for _ in 0..440000u64 { shot.frames.push(19000 + r.next() % 9000) }
+        for _ in 0..10000u64 { shot.ready.push(20000 + r.next() % 40000); shot.inputs.push(1000000 + r.next() % 4000000) }
+        shot.handed = 2400
+        shots.push(shot)
+    }
+    let timed = Shot.none()
+    for _ in 0..10000u64 { timed.screen.push(2000000 + r.next() % 4000000) }
+    for _ in 0..2400u64 { timed.uneven.push(r.next() % 400000) }
+    (shots, [timed])
+}
+
+/// What a benchmark does with its plays once they are over.
+pub fn bench_lab_results(mut b: std.perf.Bencher) -> u64 {
+    let (shots, timed) = bench_shots()
+    let out: u64 = 0
+    while b.step() { let all = gather(shots, timed); out = played(shots, timed, all).frames + charts(shots, all, 10.0).frame_tail.len() }
+    out.black_box()
+}

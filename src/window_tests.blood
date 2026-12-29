@@ -1528,6 +1528,11 @@ test "the GPU draws every screen" {
             g.start_page()
             g.canvas.comparison(if sample.refresh_ms == 0.0 { example_modes() } else { sample }, CompareView { selected: 0, metric: DRAWING })
             g.keep(mut booth, folder, "performance-drawing")?
+            let old = BenchResult { id: "a", v: json(object_json(Sent { repeats: [40000.0, 40400.0, 39600.0] }.fields())) }
+            let new = BenchResult { id: "b", v: json(object_json(Sent { fps: 48000.0, repeats: [48000.0, 48300.0, 47700.0], when: "2026-12-29T10:00:00Z", build: "bbbbbbbbbbbb" }.fields())) }
+            let past = [(history_form(BriefList { total: 2, results: [new.brief(), old.brief()] }, "Open", "2 results. Drop a $BENCH_FILE file to add more", ""), "history")
+                (new.form(""), "history-result"), (compare_benchmarks(old, new, [], [])?.form("Add matching results", "Copied every measurement"), "history-compare")]
+            for f in past { g.draw_form(f.0, .None)?; g.keep(mut booth, folder, "performance-${f.1}")? }
             g.mode = MODE_SESSION
             g.look = plain_look()
 
@@ -1719,6 +1724,13 @@ test "the GPU draws every screen" {
                 g.draw_run(r.run)
                 watched.draw(mut g.canvas, whole)
                 g.keep(mut booth, folder, e.0)?
+            }
+            for open in [false, true] {
+                let received = Viewer { ns: 20043 * MS, end: r.run.score.elapsed * MS, graph: open, rise: if open { RISE } else { 0 }, offers: true }
+                g.start_canvas()
+                g.draw_run(r.run)
+                received.draw(mut g.canvas, whole)
+                g.keep(mut booth, folder, if open { "viewer-offers-graph" } else { "viewer-offers" })?
             }
             g.mode = MODE_SESSION
             let chart = Chart {}
@@ -2325,7 +2337,7 @@ test "browser search, named copies, groups and settings survive a session" {
     } }
 }
 
-fn Game.results(mut g: Game, r: Results, mut chart: Chart) -> After needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+fn Game.results(mut g: Game, r: Results, mut chart: Chart) -> After needs { std.sys.Env, Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     g.results_with(r, mut chart, q)?

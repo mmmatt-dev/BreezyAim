@@ -59,8 +59,13 @@ fn linked_play(link: str) -> Option<PlayLink> {
     if is_run_id(run) { .Some(PlayLink { run: run, same_seed: same }) } else { .None }
 }
 
-/// Someone's run, to play the same scenario.
+/// Someone's run, from a link or a file, to play the same scenario.
 struct Challenge { saved: Saved, same_seed: bool }
+
+/// What a run was played on, for another go with the player's own aim settings.
+fn Saved.again(s: Saved, same_seed: bool, look: Look) -> Rules needs { std.sys.Random } fails { Problem } {
+    s.meta.rules.scene().rules(if same_seed { s.meta.rules.seed } else { random_seed()? }, look)?
+}
 
 fn Game.challenge_from(mut g: Game, home: str, link: PlayLink) -> Option<Challenge>
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
@@ -108,29 +113,31 @@ fn Game.group_from(mut g: Game, home: str, link: str) -> Option<GroupFile>
 fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked() }
 
 /// Check the run that a link or a file leads to, then watch it in this window. The system gives a file as a path or an address.
-fn Game.watch_from(mut g: Game, home: str, link: str)
+/// Returns the run if the player wants to play it too.
+fn Game.watch_from(mut g: Game, home: str, link: str) -> Option<Challenge>
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
-    if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?, 0)? }
+    if !link.starts_with("breezyaim:") { return g.watch_received(read_shared(screen.path_at(link) ?? link)?, 0)? }
     let .Some(to) = linked_replay(link, "") else { fail damaged_link() }
     let answer = g.request(Online.open(home)?, .Run { run: to.run }, "Opening replay")?
-    if !g.closed && answer is .Replay { saved } { g.watch_online(saved, to.ms)? }
+    if !g.closed && answer is .Replay { saved } { g.watch_received(saved, to.ms)? } else { .None }
 }
 
 /// Whether a link needs the scenario browser.
 fn for_browser(link: str) -> bool { linked_play(link).is_some() || opens_browser(link) }
 
 /// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
-/// On a Mac another link can arrive meanwhile. Returns one that needs the scenario browser.
-fn open_link(home: str, link: str) -> Option<str>
+/// On a Mac another link can arrive meanwhile. Returns what needs the scenario browser: such a link, or a run to play.
+fn open_link(home: str, link: str) -> Option<Launch>
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
     let next = link.clone()
-    let left: Option<str> = .None
+    let left: Option<Launch> = .None
     let problem = try {
-        g.watch_from(home, next)?
+        if g.watch_from(home, next)? is .Some(c) { left = .Some(Launch { setup: Setup {}, look: g.look.clone(), challenges: [c] }) }
         while !g.closed && left.is_none() && g.linked() {
             next = g.desk[0].window.take_link()
-            if for_browser(next) { left = .Some(next.clone()) } else { g.watch_from(home, next)? }
+            if for_browser(next) { left = .Some(Launch { setup: Setup {}, look: g.look.clone(), links: [next] }) }
+            else if g.watch_from(home, next)? is .Some(c) { left = .Some(Launch { setup: Setup {}, look: g.look.clone(), challenges: [c] }) }
         }
         ""
     } catch {

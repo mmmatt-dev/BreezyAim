@@ -32,6 +32,8 @@ struct Game {
     closed: bool = false, to_list: bool = false
     /// Whether to note what gets used, and what was since it was last written down (`usage.blood`).
     counting: bool = false, used: Vec<str> = []
+    /// In a browser tab: the report on its way, and whether one didn't arrive, so that the rest waits for the next visit.
+    reported: Option<UsageReport> = .None, unreachable: bool = false
     /// There is a new version in this one's place, to start once this has closed.
     updated: bool = false, moved: str = ""
     /// The player dropped this attempt to go again.

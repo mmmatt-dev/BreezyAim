@@ -113,6 +113,53 @@ test "leaving stops uploads at once, and is finished later if the server can't b
     } }
 }
 
+test "logging out first finishes leaving, or says that the scores are still public" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("leaving-out")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let broken = "{\"error\":\"Offline\"}"
+        let asked = with_server(listening()?, home, "", [broken.clone(), TAKES_PART.clone(), LEFT_OUT.clone(), "{}", broken.clone(), broken.clone(), broken.clone(), broken]) { o =>
+            join_as(o, "a", "")?
+            assert o.refusal("leave-leaderboards", "{}")?.contains("still public")
+            assert o.logout()? == "{\"logged_in\":false}" && o.login_id()?.is_empty()
+            // Still out of reach, so nothing more can be done from here.
+            join_as(o, "b", "")?
+            assert o.refusal("leave-leaderboards", "{}")?.contains("still public")
+            // This one has to reach the server, and leaves the login as it was.
+            let everywhere: Option<str> = try o.logout_everywhere()
+            assert everywhere.is_none() && o.choice().leaving
+            assert text_arg(json(o.logout()?), "note") == .Some(STILL_PUBLIC.clone()) && o.login_id()?.is_empty()
+        }
+        let first: Vec<str> = ["PATCH /api/me logged in", "GET /api/me logged in", "PATCH /api/me logged in", "DELETE /api/me logged in"]
+        assert asked.slice(0, 4) == first && !asked.contains("DELETE /api/logins logged in")
+    } }
+}
+
+test "deleting an account forgets its links to groups, but not those of another account" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("delete-links")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let groups = collections(home)?
+        for name in ["Mine", "Theirs"] { add_group(mut groups, name, "id snapglide")? }
+        let at = groups.len() - 2
+        groups[at].link = .Some("0123456789abcdef")
+        groups[at + 1].link = .Some("fedcba9876543210")
+        store_groups(home, groups)?
+        let shared = "[{\"id\":\"0123456789abcdef\",\"kind\":\"group\"}]"
+        let asked = with_server(listening()?, home, "", [TAKES_PART.clone(), shared.clone(), "{\"error\":\"Broken\"}", TAKES_PART.clone(), shared, "{\"deleted\":true}"]) { o =>
+            log_in_as(o, "a")?
+            // Nothing changes here unless the account is gone.
+            assert o.refusal("delete-account", "{\"confirm\":\"Matt\"}")? == "Broken"
+            assert collections(home)?[at].link.is_some() && !o.login_id()?.is_empty()
+            o.account_command("delete-account", json("{\"confirm\":\"Matt\"}"))?
+            // It has only built-in scenarios, so its link needs no account again.
+            assert collections(home)?[at].link.is_none() && o.free_link("Mine")?.is_some()
+            assert collections(home)?[at + 1].link == .Some("fedcba9876543210")
+        }
+        assert asked.len() == 6
+    } }
+}
+
 test "a login that ended elsewhere is forgotten, but never a newer one" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
         let home = fresh("ended")?

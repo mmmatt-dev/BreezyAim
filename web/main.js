@@ -4,12 +4,15 @@ import * as files from './files.js'
 import { bytes, calls, held, memory, start as run, text } from './host.js'
 import * as sound from './sound.js'
 import { open } from './window.js'
+import { TooOld, compile } from './wait.js'
 
 const note = document.getElementById('note')
 /** What to open first, when its page sent the visitor here, as the game's own links have it: a group or scenario to add, or a run whose scenario to play. */
 const asked = new URLSearchParams(location.search), kind = ['scenario', 'group'].find(name => asked.has(name)), more = new URLSearchParams(asked)
 more.delete(kind)
-const linked = kind ? `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20') : asked.has('run') ? `play/${asked.get('run')}${asked.get('seed') === 'same' ? '/same-seed' : ''}` : ''
+/** A replay that another page passed on, to play what it was played on. */
+const received = [false, true].find(same => location.hash === files.practice(same))
+const linked = received !== undefined ? `received${received ? '/same-seed' : ''}` : kind ? `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20') : asked.has('run') ? `play/${asked.get('run')}${asked.get('seed') === 'same' ? '/same-seed' : ''}` : ''
 
 /** Say why there is no game. */
 function stop(title, text) {
@@ -24,6 +27,15 @@ function stop(title, text) {
 }
 
 const lines = []
+
+/** What became of the last usage report, as `Browser.reported` in src/web.blood numbers it. */
+let reported = 0
+async function report(body, wake) {
+    if (navigator.globalPrivacyControl || navigator.doNotTrack === '1') return
+    reported = 1
+    try { reported = (await fetch('/api/usage', { method: 'POST', body, credentials: 'omit', keepalive: true })).ok ? 0 : 2 } catch { reported = 2 }
+    if (reported === 2) wake()
+}
 
 /** Wait for what the player may give up on with Escape. The picture stays as it is meanwhile, because the game can't draw another. */
 async function patient(page, act) {
@@ -57,24 +69,40 @@ async function add(list) {
 }
 
 async function start() {
-    if (!WebAssembly.Suspending) return stop('Your browser is too old for this', 'BreezyAim needs WebAssembly JSPI. Use a current desktop version of Chrome or Edge.')
+    // Phones and tablets, mostly. They could open the menu, but never play.
+    if (!Element.prototype.requestPointerLock) return stop('BreezyAim needs a mouse', 'This browser can’t give the game your mouse. Play on a computer with a current version of Chrome, Edge, Firefox or Safari.')
     const [scene, room, paint] = await Promise.all(['scene.vert', 'room.vert', 'scene.frag'].map(async name => (await fetch(name)).text()))
     const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory, bytes, text, keep: files.store, add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
-    await files.open()
+    try { await files.open() } catch (e) {
+        console.warn(e)
+        return stop('This browser won’t save your runs', 'BreezyAim keeps runs and settings in the browser’s storage, which is blocked or damaged. Allow site data for this site, or leave private browsing, then reload.')
+    }
     if (!await files.playing()) return stop('A backup is being restored', 'Wait until it is done in the other tab, then reload.')
+    const outside = new Map()
+    if (received !== undefined) {
+        const blob = await files.passed().catch(console.warn)
+        if (blob) outside.set('/outside/received.breezy', { blob })
+        await files.forget().catch(console.warn)
+    }
     // Reloading later is for playing, not for opening the link again.
     if (linked) history.replaceState(null, '', location.pathname)
-    const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
+    let module
+    try { module = await compile('aim') } catch (e) {
+        if (e instanceof TooOld) return stop('Your browser is too old for this', 'Update it, or use a current version of Chrome, Edge, Firefox or Safari on a computer.')
+        throw e
+    }
+    files.settle()
     const away = errands(module, page.wake)
     const fine = await run(module, {
-        ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act)),
+        ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act), outside),
         aim_web_linked: () => held(linked),
         aim_web_login: (at, n) => { const what = text(at, n); return patient(page, gone => login(what, gone)) },
         aim_web_show: (at, n) => { window.open(text(at, n), '_blank', 'noopener') },
         aim_web_hand: (lane, at, n) => away.hand(lane, text(at, n)),
         aim_web_replies: () => held(away.take()),
-        aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
+        aim_web_report: (at, n) => { report(text(at, n), page.wake) },
+        aim_web_reported: () => reported || (navigator.onLine ? 0 : 3),
     }, 'aim_web_run')
     if (!fine && /No space left/.test(lines.at(-1))) return stop('This browser has no more room', 'The last thing could not be saved, but everything before it is. Make room on the disk, then reload. Under Files you can back up what you have.')
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')

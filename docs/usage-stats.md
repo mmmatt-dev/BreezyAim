@@ -26,7 +26,7 @@ Each count is how many times something was used, then whether this is its first 
 
 There is no ID in it, not even a random one. The game works out for itself what is a first and the server only adds up, so two reports can't be tied to the same player. A report has no names of your own scenarios, only `own`, and no runs, scores, settings or login. It leaves out the login even if you have one.
 
-The game notes counts in `usage.json` on this computer. It sends them when it opens and after its window closes, never during a run. If a report doesn't arrive, the counts go with the next one. The browser version sends them whenever it returns to the scenario list, because a tab can close without a word.
+The game notes counts in `usage.json` on this computer. It sends them when it opens and after its window closes, never during a run. If a report doesn't arrive, the counts go with the next one. The browser version sends them whenever it returns to the scenario list, because a tab can close without a word. Without a connection it keeps them for the next visit.
 
 ## What the server keeps
 

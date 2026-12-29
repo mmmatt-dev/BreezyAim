@@ -87,8 +87,9 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     let raw = 'onpointerrawupdate' in window
 
     function moved(e) {
-        const steps = e.getCoalescedEvents()
-        for (const s of steps.length ? steps : [e]) if (s.movementX || s.movementY) push(MOTION, s.movementX, s.movementY, 0, 0, s.timeStamp)
+        // In Safari the event itself only has the last of its steps. Some versions of Firefox leave the steps empty instead.
+        const steps = e.getCoalescedEvents?.() ?? []
+        for (const s of steps.some(s => s.movementX || s.movementY) ? steps : [e]) if (s.movementX || s.movementY) push(MOTION, s.movementX, s.movementY, 0, 0, s.timeStamp)
     }
     let unheard = 0
     function rawMoved(e) {
@@ -137,12 +138,15 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     document.addEventListener('visibilitychange', () => { if (document.hidden) { blur(); skip() } })
 
     async function lock() {
-        try { await canvas.requestPointerLock({ unadjustedMovement: true }) }
+        // Older browsers don't return a promise, and only say in an event how it went.
+        const heard = new AbortController(), told = new Promise(go => { for (const how of ['change', 'error']) document.addEventListener(`pointerlock${how}`, go, { signal: heard.signal }) })
+        const ask = async (...how) => { const asked = canvas.requestPointerLock(...how); await (asked ?? told) }
+        try { await ask({ unadjustedMovement: true }) }
         catch (e) {
             // This system has no movement without mouse acceleration.
             if (e.name !== 'NotSupportedError') throw e
-            await canvas.requestPointerLock()
-        }
+            await ask()
+        } finally { heard.abort() }
     }
     let grabbing = false
     async function grab() {

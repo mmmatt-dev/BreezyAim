@@ -352,9 +352,63 @@ fn rank(sorted: [u64], per_10k: u64) -> Option<f64> {
     .Some(in_ms(sorted[(n * per_10k + 9999) / 10000 - 1], 4))
 }
 
-fn spread(values: Vec<u64>) -> Spread {
-    let sorted = values.clone()
-    sorted.sort()
+fn sorted(values: Vec<u64>) -> Vec<u64> { let out = values.clone(); out.sort(); out }
+
+/// Two sorted lists as one.
+fn merged(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(a.len() + b.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() { if a[i] <= b[j] { out.push(a[i]); i += 1 } else { out.push(b[j]); j += 1 } }
+    while i < a.len() { out.push(a[i]); i += 1 }
+    while j < b.len() { out.push(b[j]); j += 1 }
+    out
+}
+
+/// All plays together, sorted, and the same measurements for each play by itself. Lists can have a million frames, so each is sorted once.
+struct Gathered { frames: Vec<u64> = [], ready: Vec<u64> = [], inputs: Vec<u64> = [], screen: Vec<u64> = [], uneven: Vec<u64> = [], repeats: Vec<(str, Vec<f64>)> = [] }
+
+/// Measurements of one play that say how much they vary from one to the next.
+fn Gathered.note(mut g: Gathered, name: str, value: Option<f64>) {
+    let .Some(v) = value else { return }
+    if g.repeats.find_index({ r => r.0 == name }) is .Some(i) { g.repeats[i].1.push(v) } else { g.repeats.push((name.clone(), [v])) }
+}
+
+fn Gathered.note_spread(mut g: Gathered, name: str, s: Spread) { g.note("$name.p50", s.p50); g.note("$name.p99", s.p99) }
+
+/// `timed` are the plays that were followed to the screen, if there are any.
+fn gather(shots: Vec<Shot>, timed: Vec<Shot>) -> Gathered {
+    let out = Gathered {}
+    for shot in shots {
+        let frames = sorted(shot.frames)
+        let ready = sorted(shot.ready)
+        let inputs = sorted(shot.inputs)
+        if shots.len() > 1 {
+            let fps = fps_of(shot.frames).to_f64()
+            out.note("fps", .Some(fps))
+            out.note("handed_fps", .Some(std.f64.round_ties_even(fps * shot.handed.to_f64() / std.num.max(1u64, frames.len()).to_f64())))
+            out.note_spread("frame_ms", spread(frames))
+            out.note_spread("input_to_frame_ms", spread(ready))
+            out.note_spread("input_to_present_ms", spread(inputs))
+        }
+        out.frames = if out.frames.is_empty() { frames } else { merged(out.frames, frames) }
+        out.ready = if out.ready.is_empty() { ready } else { merged(out.ready, ready) }
+        out.inputs = if out.inputs.is_empty() { inputs } else { merged(out.inputs, inputs) }
+    }
+    for shot in timed {
+        let screen_ = sorted(shot.screen)
+        let uneven = sorted(shot.uneven)
+        if timed.len() > 1 { out.note_spread("input_to_screen_ms", spread(screen_)); out.note_spread("uneven_ms", spread(uneven)) }
+        out.screen = merged(out.screen, screen_)
+        out.uneven = merged(out.uneven, uneven)
+    }
+    // A percentile that only some plays had enough samples for says nothing about how much they vary.
+    out.repeats = out.repeats.filter { r => r.1.len() == (if r.0.starts_with("input_to_screen") || r.0.starts_with("uneven") { timed.len() } else { shots.len() }) }
+    out
+}
+
+/// From sorted times.
+fn spread(sorted: Vec<u64>) -> Spread {
     if sorted.is_empty() { return Spread {} }
     Spread { p50: rank(sorted, 5000), p99: rank(sorted, 9900), p999: rank(sorted, 9990), p9999: rank(sorted, 9999),
         max: .Some(in_ms(sorted[sorted.len() - 1], 4)) }
@@ -392,30 +446,20 @@ fn fps_of(frames: [u64]) -> u64 {
 }
 
 /// `timed` is a play of its own, because following every frame to the screen slows the others.
-fn played(shots: Vec<Shot>, timed: Shot) -> Played {
-    let frames: Vec<u64> = []
-    let inputs: Vec<u64> = []
-    let ready: Vec<u64> = []
-    let out = Played { fps: 0, handed_fps: 0, frame_ms: Spread {}, input_to_frame_ms: Spread {}, input_to_present_ms: Spread {}, input_to_screen_ms: Spread {}, uneven_ms: spread(timed.uneven), refreshes: 0, repeated_refreshes: 0, within_1ms_pct: 0.0, fps_per_repeat: [],
-        frames: 0, inputs: 0, presents: if shots.is_empty() { "" } else { shots[0].presents.clone() }, wait_ms: .None, memory_growth_kb: 0, page_faults: 0, preemptions: 0 }
+fn played(shots: Vec<Shot>, timed: Vec<Shot>, g: Gathered) -> Played {
+    let out = Played { fps: 0, handed_fps: 0, frame_ms: spread(g.frames), input_to_frame_ms: spread(g.ready), input_to_present_ms: spread(g.inputs), input_to_screen_ms: spread(g.screen), uneven_ms: spread(g.uneven), refreshes: 0, repeated_refreshes: 0, within_1ms_pct: 0.0, fps_per_repeat: [],
+        frames: g.frames.len(), inputs: g.inputs.len(), presents: if shots.is_empty() { "" } else { shots[0].presents.clone() }, wait_ms: .None, memory_growth_kb: 0, page_faults: 0, preemptions: 0 }
     let quick: u64 = 0
+    while quick < g.frames.len() && g.frames[quick] <= MS { quick += 1 }
     for shot in shots {
-        for ns in shot.frames {
-            frames.push(ns)
-            if ns <= MS { quick += 1 }
-        }
-        for ns in shot.inputs { inputs.push(ns) }
-        for ns in shot.ready { ready.push(ns) }
         out.handed_fps += shot.handed
         out.fps_per_repeat.push(fps_of(shot.frames))
         out.memory_growth_kb = std.num.max(out.memory_growth_kb, shot.growth / 1000)
         out.page_faults = std.num.max(out.page_faults, shot.faults)
         out.preemptions = std.num.max(out.preemptions, shot.preemptions)
     }
-    out.fps = fps_of(frames)
-    out.frames = frames.len()
+    out.fps = fps_of(g.frames)
     out.handed_fps = std.f64.round_ties_even(out.fps.to_f64() * out.handed_fps.to_f64() / std.num.max(1u64, out.frames).to_f64()).to_u64()
-    out.inputs = inputs.len()
     if std.os.target() is .Windows && out.frames > 0 {
         let w = Waited { gpu: 0.0, image: 0.0, present: 0.0 }
         for shot in shots {
@@ -427,12 +471,7 @@ fn played(shots: Vec<Shot>, timed: Shot) -> Played {
         out.wait_ms = .Some(Waited { gpu: round_to(w.gpu / all, 4), image: round_to(w.image / all, 4), present: round_to(w.present / all, 4) })
     }
     out.within_1ms_pct = round_to(100.0 * quick.to_f64() / std.num.max(1u64, out.frames).to_f64(), 3)
-    out.frame_ms = spread(frames)
-    out.input_to_frame_ms = spread(ready)
-    out.input_to_present_ms = spread(inputs)
-    out.input_to_screen_ms = spread(timed.screen)
-    out.refreshes = timed.refreshes
-    out.repeated_refreshes = timed.repeated
+    for shot in timed { out.refreshes += shot.refreshes; out.repeated_refreshes += shot.repeated }
     out
 }
 
@@ -441,10 +480,8 @@ fn played(shots: Vec<Shot>, timed: Shot) -> Played {
 struct Charts { bucket_ms: u64, fps: Vec<u64>, p50_ms: Vec<f64>, p99_ms: Vec<f64>, worst_ms: Vec<f64>,
     frame_tail: Vec<f64>, input_tail: Vec<f64>, screen_tail: Vec<f64> }
 
-/// Milliseconds at 0, 90, 99, 99.9% and so on, in ten steps between each.
-fn tail(values: Vec<u64>) -> Vec<f64> {
-    let sorted = values.clone()
-    sorted.sort()
+/// Milliseconds at 0, 90, 99, 99.9% and so on, in ten steps between each, from sorted times.
+fn tail(sorted: Vec<u64>) -> Vec<f64> {
     let out: Vec<f64> = []
     let n = sorted.len()
     loop {
@@ -455,16 +492,12 @@ fn tail(values: Vec<u64>) -> Vec<f64> {
 }
 
 /// Repeats play the same mouse movement, so they share one timeline.
-fn charts(shots: Vec<Shot>, timed: Shot, seconds: f64) -> Charts {
-    let frames: Vec<u64> = []
-    let inputs: Vec<u64> = []
+fn charts(shots: Vec<Shot>, g: Gathered, seconds: f64) -> Charts {
     let buckets: Vec<Vec<u64>> = []
     let bucket_ms = std.num.max(10u64, (seconds * 10.0).to_u64())
     for shot in shots {
         let at: u64 = 0
-        for ns in shot.ready { inputs.push(ns) }
         for ns in shot.frames {
-            frames.push(ns)
             at += ns
             let bucket = at / (bucket_ms * MS)
             if bucket >= buckets.len() {
@@ -475,7 +508,7 @@ fn charts(shots: Vec<Shot>, timed: Shot, seconds: f64) -> Charts {
         }
     }
     let out = Charts { bucket_ms: bucket_ms, fps: [], p50_ms: [], p99_ms: [], worst_ms: [],
-        frame_tail: tail(frames), input_tail: tail(inputs), screen_tail: tail(timed.screen) }
+        frame_tail: tail(g.frames), input_tail: tail(g.ready), screen_tail: tail(g.screen) }
     for bucket in mut buckets {
         let time: u64 = 0
         for ns in bucket { time += ns }
@@ -844,6 +877,9 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
     let length = s.meta.summary.elapsed_ms
     let warm_ms = if suite == "modes" { COOL_MS } else { WARM_MS }
     let look = read_settings(home)?
+    // Before the files from older versions are replaced, and before a new build can take the place of this one.
+    adopt_benchmarks(home)
+    let rig = Rig { build: build_id(), system: system_name() }
     let shown = std.json.Value.parse(look.json()) ?? std.json.Value.Null
     let conditions = Conditions { protocol: if lab { "lab" } else { "" }, run: s.meta.run.clone(), scenario: s.rules.base.name.clone(), start_s: start, seconds: seconds,
         repeat: repeat, fps_limit: look.numbers[FPS_LIMIT], fps_meter: setting(shown, "fps_meter"), walls: setting(shown, "walls"),
@@ -852,6 +888,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
     let when = std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ")
     let result: Vec<(str, str)> = []
     let use_of: Vec<(str, str)> = []
+    let repeats: Vec<(str, str)> = []
     let extra = ""
     let gpu = ""
     if suite == "all" || suite == "idle" {
@@ -874,15 +911,17 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
         if shots[0].frames.is_empty() { fail Problem { message: "No frames were measured" } }
         conditions.drawn(shots[0])
         gpu = shots[0].gpu.clone()
-        let timed = Shot.none()
+        let timed: Vec<Shot> = []
         if CAN_FOLLOW {
             go_on(tick("Playing once more to time frames to the screen"))?
             let words = segment(s, begin, begin + WARM_MS + span)
             words[0] = "timed"
-            timed = read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?
+            timed.push(read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?)
         }
-        result.push(("play", std.json.encode(played(shots, timed))))
-        extra = std.json.encode(charts(shots, timed, seconds))
+        let all = gather(shots, timed)
+        result.push(("play", std.json.encode(played(shots, timed, all))))
+        extra = std.json.encode(charts(shots, all, seconds))
+        for r in all.repeats { repeats.push(("play.${r.0}", std.json.encode(r.1))) }
         // Watching the GPU can disturb frames, so it gets a run of its own.
         if length >= 5000 {
             go_on(tick("Playing once more to measure CPU and GPU use"))?
@@ -910,7 +949,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
             words.push("display_mode=fullscreen")
             for word in mode.1.split(" ") { words.push(word.clone()) }
             let shots: Vec<Shot> = []
-            let timed: Option<Shot> = if CAN_FOLLOW { .None } else { .Some(Shot.none()) }
+            let timed: Vec<Shot> = []
             let usage: Option<Use> = .None
             for _ in 0..repeat {
                 if lab {
@@ -920,7 +959,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
                     if shot.frames.is_empty() { fail Problem { message: "No frames were measured" } }
                     let lag = Shot.none()
                     lag.take_timing(mut shot)
-                    timed = .Some(lag)
+                    if CAN_FOLLOW { timed.push(lag) }
                     shots.push(shot)
                     usage = move v.seen
                     break
@@ -928,23 +967,18 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
                 shots.push(read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?)
                 if !CAN_FOLLOW { continue }
                 words[0] = "timed"
-                let more = read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?
+                timed.push(read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?)
                 words[0] = "play"
-                let .Some(all) = timed else { timed = .Some(more); continue }
-                for ns in more.screen { all.screen.push(ns) }
-                for ns in more.uneven { all.uneven.push(ns) }
-                all.refreshes += more.refreshes
-                all.repeated += more.repeated
-                timed = .Some(all)
             }
-            let .Some(followed) = timed else { break }
             conditions.drawn(shots[0])
             gpu = shots[0].gpu.clone()
-            let p = played(shots, followed)
+            let all = gather(shots, timed)
+            for r in all.repeats { repeats.push(("modes.${mode.0}.${r.0}", std.json.encode(r.1))) }
+            let p = played(shots, timed, all)
             let row: Vec<(str, str)> = [("fps", std.json.encode(p.fps)), ("handed_fps", std.json.encode(p.handed_fps)), ("frame_ms", std.json.encode(p.frame_ms)), ("input_to_frame_ms", std.json.encode(p.input_to_frame_ms)),
                 ("presents", std.json.encode(p.presents)), ("wait_ms", std.json.encode(p.wait_ms)),
                 ("input_to_screen_ms", std.json.encode(p.input_to_screen_ms)), ("uneven_ms", std.json.encode(p.uneven_ms)), ("refreshes", std.json.encode(p.refreshes)), ("repeated_refreshes", std.json.encode(p.repeated_refreshes))]
-            let drawn = charts(shots, followed, seconds)
+            let drawn = charts(shots, all, seconds)
             let reading = Reading { name: mode.0.clone(), limit: if mode.0.ends_with("FPS limit") { limit } else { 0 },
                 fps: p.fps, lag: p.input_to_screen_ms.p50, slow: p.input_to_screen_ms.p99,
                 peaks: drawn.worst_ms.clone(), bucket_ms: drawn.bucket_ms, cpu: .None, gpu: .None, watts: .None, repeats: p.repeated_refreshes, refreshes: p.refreshes }
@@ -961,7 +995,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
                 reading.watts = seen.pc.gpu_watts
                 row.push(("use", std.json.encode(seen)))
             }
-            if mode.0 == "Uncapped" { comparison.refresh_ms = if CAN_FOLLOW { followed.refresh.to_f64() / MS.to_f64() } else if shots[0].hz > 0.0 { round_to(1000.0 / shots[0].hz, 3) } else { 0.0 } }
+            if mode.0 == "Uncapped" { comparison.refresh_ms = if CAN_FOLLOW { timed[0].refresh.to_f64() / MS.to_f64() } else if shots[0].hz > 0.0 { round_to(1000.0 / shots[0].hz, 3) } else { 0.0 } }
             comparison.rows.push(reading)
             rows.push((mode.0.clone(), object_json(row)))
             lines.push((mode.0.clone(), object_json([("frame_tail", std.json.encode(drawn.frame_tail)), ("screen_tail", std.json.encode(drawn.screen_tail))])))
@@ -980,7 +1014,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
                 words.push("scale=$scale")
                 for part in ["walls", "floor", "ceiling"] { words.push("$part=$surface") }
                 let shot = read_shot(visit(words, 30, WATCH_NOTHING, tick)?)?
-                let frames = spread(shot.frames)
+                let frames = spread(sorted(shot.frames))
                 rows.push(("$surface $scale", "{\"fps\":${fps_of(shot.frames)},\"p50\":${std.json.encode(frames.p50)},\"p99\":${std.json.encode(frames.p99)},\"max\":${std.json.encode(frames.max)}}"))
             }
         }
@@ -994,10 +1028,21 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
     let pc = machine()?
     // The driver knows its own name best, and nvidia-smi only knows NVIDIA's.
     if !gpu.is_empty() { pc.gpu = gpu }
+    // Asked once nothing is measured any more.
+    rig.driver = tidy_word((nvidia("--query-gpu=driver_version --format=csv,noheader").lines().get_cloned(0)) ?? "")
+    rig.desktop = tidy_word(if std.os.target() is .Linux { std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "" } else { "" })
+    rig.display_mode = setting(shown, "display_mode")
     let conditions_json = std.json.encode(conditions)
     let result_json = object_json(result)
-    let output: Vec<(str, str)> = [("when", std.json.encode(when)), ("suite", std.json.encode(suite)),
+    let measured: Vec<(str, str)> = [("when", std.json.encode(when)), ("suite", std.json.encode(suite)), ("rig", std.json.encode(rig)),
         ("machine", std.json.encode(pc)), ("conditions", conditions_json.clone()), ("result", result_json.clone())]
+    if !repeats.is_empty() { measured.push(("repeats", object_json(repeats))) }
+    let whole = measured.clone()
+    if !extra.is_empty() { whole.push(("charts", extra.clone())) }
+    let record = make_record(whole)
+    let id = benchmark_id(when, suite, record)
+    let output: Vec<(str, str)> = [("id", std.json.encode(id))]
+    for field in measured { output.push((field.0.clone(), field.1.clone())) }
     let file = "$home/bench/baseline-$suite.json"
     if std.sys.Fs.exists(file)? {
         let old = std.json.Value.parse_bytes(std.sys.Fs.read(file)?) ?? { fail Problem { message: "Damaged baseline $file" } }
@@ -1027,5 +1072,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
         std.sys.Fs.write_atomic("$home/bench/video.json", std.json.encode(comparison))?
         std.sys.Fs.write_atomic("$home/bench/modes.json", std.json.format_pretty(text) ?? text)?
     }
+    // Last, so that a full disk can't take the results that the pages show.
+    keep_benchmark(home, id, record)?
     text
 }

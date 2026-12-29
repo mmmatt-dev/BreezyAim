@@ -139,6 +139,7 @@ fn comparison_buttons(b: VideoComparison, metric: u64) -> Vec<Button> {
         Button { act: .Back, x: 16.0, y: 281.0, w: 72.0, label: "Back" }
         Button { act: .Performance, x: 96.0, y: 281.0, w: 140.0, label: "Run benchmark" }
     ]
+    list.push(Button { act: .History, x: if b.rows.is_empty() { 244.0 } else { 372.0 }, y: if b.rows.is_empty() { 281.0 } else { 11.0 }, w: 80.0, label: "History" })
     if b.rows.is_empty() { return list }
     list.push(Button { act: .CopyResults, x: 460.0, y: 11.0, w: 100.0, label: "Copy results" })
     for i in 0..4u64 {
@@ -155,7 +156,7 @@ fn comparison_buttons(b: VideoComparison, metric: u64) -> Vec<Button> {
 fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
     let t = c.t
     c.heading(16.0, 14.0, "Performance Lab", 1.55, WHITE)
-    c.text_to(if b.rows.is_empty() { 560.0 } else { 450.0 }, 18.0, "Fullscreen  /  Same replay in each mode", t.muted)
+    c.text_to(if b.rows.is_empty() { 560.0 } else { 362.0 }, 18.0, if b.rows.is_empty() { "Fullscreen  /  Same replay in each mode" } else { "Same replay in each mode" }, t.muted)
     c.buttons(comparison_buttons(b, v.metric), v.hot, .Tab { n: v.metric })
     if b.rows.is_empty() {
         c.heading(16.0, 73.0, "Compare video settings", 1.25, t.main)
@@ -232,8 +233,9 @@ fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
         .Fire => "Play the selected scenario once, then restore video settings."
         .Apply => "Save this mode and switch to fullscreen."
         .Performance => "Allow about a minute. Leave the desktop clear during the test."
+        .History => "See, compare, share and delete earlier results."
         .CopyResults => "Copy every number, with this PC's parts and settings, to send to someone."
-        _ => if b.rows.is_empty() { "B to run the test. Allow about a minute. Esc to go back." } else { "Arrows to compare   B test   C copy   T try once   Enter apply   Esc back" }
+        _ => if b.rows.is_empty() { "B to run the test. Allow about a minute. H for history. Esc to go back." } else { "Arrows to compare   B test   C copy   H history   T try once   Enter apply   Esc back" }
     }
     c.text(16.0, 258.0, if v.notice.is_empty() { tip } else { v.notice }, t.second)
 }
@@ -313,6 +315,7 @@ fn Game.performance(mut g: Game, home: str) -> Option<Reading>
                     0xff1b => { return .None }
                     't' if !b.rows.is_empty() => { act = .Fire }
                     'b' => { act = .Performance }
+                    'h' => { act = .History }
                     'c' if !b.rows.is_empty() => { act = .CopyResults }
                     0xff51 => { v.metric = (v.metric + 3) % 4 }
                     0xff53 => { v.metric = (v.metric + 1) % 4 }
@@ -338,6 +341,7 @@ fn Game.performance(mut g: Game, home: str) -> Option<Reading>
                     v = b.initial_view(g.look)
                 } else { v.notice = problem[0..problem.floor_char_boundary(std.num.min(problem.len(), 74))].clone() }
             }
+            .History => { g.history_page(home)?; if g.closed { return .None } }
             .CopyResults => {
                 let copy: Option<str> = try std.sys.Fs.read_text("$home/bench/modes.json")
                 if copy is .Some(text) { g.share(text)?; v.notice = "Copied. Paste it in a message." }

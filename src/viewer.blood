@@ -51,6 +51,8 @@ const SPEED_TEXT: [str; 4] = ["0.25x", "0.5x", "1x", "2x"]
     keys: [u32; 14] = REPLAY_KEYS, save_failed: bool = false
     /// The run's graph is open, how far it has slid up in nanoseconds, and the moment under the pointer.
     graph: bool = false, rise: u64 = 0, over: Option<u64> = .None
+    /// Someone else's replay can also be played. `practise` is the player's choice to, and whether with its seed.
+    offers: bool = false, practise: Option<bool> = .None
 }
 
 /// Clicking the button keeps slow motion on. Holding its key lasts until release.
@@ -152,6 +154,7 @@ fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
                 if act != v.editing { v.leave_preset() }
                 match act {
                     .Back => { return false }
+                    .Practise { same_seed } => { v.practise = .Some(same_seed); return false }
                     .Apply => v.toggle()
                     .Skip { forward } => v.step(forward, 500 * MS)
                     .Speed { .. } => { v.rate = (v.rate + 1) % 4 }
@@ -244,17 +247,33 @@ fn Desk.review(mut d: Desk) needs { Stage } {
 
 fn play_back_from(mut g: Game, s: Saved, start_ms: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     g.use("watch-replay")
-    view_run(mut g, s.rules.engine(), s.events, "Replay / ${s.rules.base.name}", start_ms, false)?
+    view_run(mut g, s.rules.engine(), s.events, "Replay / ${s.rules.base.name}", start_ms, .Run)?.finished
 }
 
-fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, autoplay: bool) -> bool
+/// A preview plays by itself. A received run is someone else's, and can be played too.
+@derive(Copy, Eq) enum Showing { Preview, Run, Received }
+
+/// How watching ended: at the end of the run or not, and the viewer's `practise`.
+@derive(Copy) struct Watched { finished: bool, practise: Option<bool> = .None }
+
+/// Someone else's run, with the player's own settings. Returns it if they want to play what it was played on.
+fn Game.watch_received(mut g: Game, saved: Saved, ms: u64) -> Option<Challenge> needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let mine = g.look.clone()
+    defer { g.look = move mine }
+    g.use("watch-replay")
+    let seen = view_run(mut g, saved.rules.engine(), saved.events, "Replay / ${saved.rules.base.name}", ms, .Received)?
+    if seen.practise is .Some(same) { .Some(Challenge { saved: saved.clone(), same_seed: same }) } else { .None }
+}
+
+fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, what: Showing) -> Watched
         needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let autoplay = what is .Preview
     g.prepare(c, MODE_WATCH)
     g.title(title)
     let index = ReplayIndex.new(c, events)
     let shown = Run.new(c)
     let trail = Trail {}
-    let v = Viewer { playing: autoplay, ns: std.num.min(start_ms, c.duration) * MS, end: c.duration * MS }
+    let v = Viewer { playing: autoplay, offers: what is .Received, ns: std.num.min(start_ms, c.duration) * MS, end: c.duration * MS }
     v.graph = g.graph
     v.show_mouse = g.show_mouse
     if v.graph { v.rise = RISE }
@@ -306,10 +325,10 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             if event.is_none() { event = g.poll() }
             let .Some(e) = event else { break }
             if e is .Redraw { redraw = true }
-            if e is .Close { g.closed = true; return finished }
+            if e is .Close { g.closed = true; return Watched { finished: finished } }
             let keys = v.keys
             let presets = v.chosen_presets()
-            if !v.input(e, viewer_place(g.canvas)) { return finished }
+            if !v.input(e, viewer_place(g.canvas)) { return Watched { finished: finished, practise: v.practise } }
             if v.keys != keys { v.save_failed = !(try save_replay_keys(home, v.keys)).is_ok() }
             if v.chosen_presets() != presets { v.save_failed = !(try save_presets(home, v.chosen_presets())).is_ok() }
             event = .None
@@ -320,7 +339,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
         if v.zoom_on && !before.zoom_on || v.zoom_key && !before.zoom_key { g.use("replay-zoom") }
         g.graph = v.graph
         g.show_mouse = v.show_mouse
-        if g.linked() { return finished }
+        if g.linked() { return Watched { finished: finished } }
         redraw = redraw || v.running() || v != before
         if was && !v.running() { g.sound.stop(); g.sound.rest(g.look) }
         if !was && v.running() {

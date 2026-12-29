@@ -242,8 +242,25 @@ fn Online.export_zip(o: Online, folder: str) -> Vec<u8> needs { std.sys.Fs, std.
 /// Delete the account on the server, then forget the login here. `a` is whose the player was shown.
 fn Online.delete_account(o: Online, a: Account) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
     o.need_login()?
+    // Which of the groups here have a link of this account. Ones that another account made keep working.
+    let groups = (try collections(o.home)).ok() ?? []
+    let links: Option<std.json.Value> = .None
+    if groups.any({ g => g.link.is_some() }) { links = try o.ask("GET", "/api/shared", .None) }
     let _ = o.ask("DELETE", "/api/account", .Some("{\"player_id\":${a.player_id}}"))?
     o.forget()?
+    if links is .Some(gone) { o.drop_links(gone)? }
+}
+
+/// Forget the links that went with an account, so that a group counts as not shared again.
+priv fn Online.drop_links(o: Online, gone: std.json.Value) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups = collections(o.home)?
+    let changed = false
+    for i in 0..gone.len() {
+        let .Some(item) = gone.at_view(i) else { break }
+        let .Some(id) = text_arg(item, "id") else { continue }
+        for n in 0..groups.len() { if groups[n].link == .Some(id.clone()) { groups[n].link = .None; changed = true } }
+    }
+    if changed { store_groups(o.home, groups)? }
 }
 
 /// Upload the saved bests that count, now. Returns how many went up.

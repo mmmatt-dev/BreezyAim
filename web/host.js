@@ -1,5 +1,6 @@
 // What the game asks of the page and of its workers alike: time, randomness, files and the leaderboard server.
 import * as files from './files.js'
+import { begin } from './wait.js'
 
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 const SUSPEND = ['sleep', 'wait', 'frame', 'grab', 'ask', 'login', 'job', ...files.WAITING]
@@ -34,24 +35,22 @@ async function ask(what, body, gone) {
     }
 }
 
-/** The calls that both have. `patient` runs a request so that the player can give up on it. */
-export const calls = (log, patient = act => act()) => ({
+/** The calls that both have. `patient` runs a request so that the player can give up on it, and `outside` has files from other pages by name. */
+export const calls = (log, patient = act => act(), outside) => ({
     aim_web_now: () => performance.now() * 1e6,
     aim_web_sleep: ms => new Promise(go => setTimeout(go, ms)),
     aim_web_wall: () => Date.now(),
     aim_web_zone: ms => -60 * new Date(ms).getTimezoneOffset(),
     aim_web_random: (at, n) => { crypto.getRandomValues(bytes(at, n)) },
     aim_web_log: (at, n) => log(text(at, n)),
-    ...files.calls({ bytes, text }),
+    ...files.calls({ bytes, text }, outside),
     aim_web_origin: () => held(location.origin),
     aim_web_ask: (at, n, from, size) => { const what = text(at, n), body = bytes(from, size).slice(); return patient(gone => ask(what, body, gone)) },
 })
 
-/** Start one of the game's exports. Anything that `env` lacks isn't for here, such as the two calls that only a Mac has. */
+/** Start one of the game's exports. */
 export async function start(module, env, name) {
-    for (const call of SUSPEND) if (env[`aim_web_${call}`]) env[`aim_web_${call}`] = new WebAssembly.Suspending(env[`aim_web_${call}`])
-    for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for here`) }
-    const { exports } = await WebAssembly.instantiate(module, { env })
+    const { exports, call } = await begin(module, env, SUSPEND, 'here')
     owned = exports.memory
-    return WebAssembly.promising(exports[name])()
+    return call(name)
 }

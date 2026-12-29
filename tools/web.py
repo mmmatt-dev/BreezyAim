@@ -1,6 +1,6 @@
 """Build the browser version into build/web and the replay viewer into build/replay, and serve them on this computer.
 
-Pass --no-serve to only build them, and --replay to build only the viewer. Both folders are plain static sites that any host can serve.
+Pass --no-serve to only build them, --replay to build only the viewer, and --fallback to also make the game's copies for browsers without JSPI. Both folders are plain static sites that any host can serve.
 Two headers make the browser's clock finer for the game, and `serve` sends them: Cross-Origin-Opener-Policy: same-origin and
 Cross-Origin-Embedder-Policy: require-corp. The viewer needs neither. Here it is at /replay/ and opens files, but there are no leaderboards.
 """
@@ -8,6 +8,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,15 +50,31 @@ def compile_wasm(entry, out):
 
 
 def build():
+    # Older copies would no longer match.
+    for old in OUT.glob("*-fallback.wasm"):
+        old.unlink()
     compile_wasm("aim.web.run", OUT/"aim.wasm")
     compile_wasm("aim.files.act", OUT/"files.wasm")
     for path in [*(ROOT/"web").iterdir(), *(ROOT/"assets/shaders").glob("*.vert"), *(ROOT/"assets/shaders").glob("*.frag"), ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
         shutil.copy(path, OUT/path.name)
 
 
+def build_fallback():
+    """Copies of both modules for browsers without WebAssembly JSPI. `web/wait.js` runs them. This takes a minute or two."""
+    tool = shutil.which("wasm-opt") or sys.exit("Install Binaryen, which has the wasm-opt that --fallback needs")
+    host, files = ((ROOT/"web"/name).read_text() for name in ["host.js", "files.js"])
+    names = [name for text, start in [(host, "const SUSPEND = "), (files, "export const WAITING = ")] for name in re.findall(r"'(\w+)'", text.split(start)[1].split("\n")[0])]
+    waits = ",".join(f"env.aim_web_{name}" for name in names)
+    # What Blood uses, and no more, so that nothing newer gets in.
+    features = [f"--enable-{f}" for f in ["simd", "bulk-memory", "nontrapping-float-to-int", "sign-ext", "mutable-globals", "multivalue", "reference-types", "tail-call", "extended-const"]]
+    does = [subprocess.Popen([tool, OUT/f"{name}.wasm", *features, "--asyncify", f"--pass-arg=asyncify-imports@{waits}", "-O1", "-o", OUT/f"{name}-fallback.wasm"]) for name in ["aim", "files"]]
+    if any([p.wait() for p in does]):
+        sys.exit("wasm-opt failed")
+
+
 def build_viewer():
     compile_wasm("aim.embed.open", VIEWER/"replay.wasm")
-    for path in [*(ROOT/"replay").iterdir(), ROOT/"web/painter.js", ROOT/"web/keys.js", ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
+    for path in [*(ROOT/"replay").iterdir(), ROOT/"web/painter.js", ROOT/"web/keys.js", ROOT/"web/pass.js", ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
         shutil.copy(path, VIEWER/path.name)
     # One file instead of three to wait for.
     text = {name: (ROOT/"assets/shaders"/file).read_text() for name, file in SHADERS.items()}
@@ -71,6 +88,9 @@ class Page(SimpleHTTPRequestHandler):
             path = path.removeprefix("/replay")
         else:
             self.directory = str(OUT)
+            # The website has the game here.
+            if path.startswith("/play/"):
+                path = path.removeprefix("/play")
         return super().translate_path(path)
 
     def end_headers(self):
@@ -100,5 +120,7 @@ if __name__ == "__main__":
     build_viewer()
     if "--replay" not in sys.argv:
         build()
+        if "--fallback" in sys.argv:
+            build_fallback()
     if "--no-serve" not in sys.argv:
         serve()
