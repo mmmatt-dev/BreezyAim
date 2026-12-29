@@ -348,10 +348,15 @@ fn Canvas.magazine(mut c: Canvas, run: Run) {
     c.fill(left, top, wide * std.f64.clamp(part, 0.0, 1.0), 4.0 * d, if run.gun.reloading { c.t.main } else { WHITE })
 }
 
-@derive(Copy) struct HudState { watching: bool = false, assisted: bool = false, stacked: bool = false, meter_top: f64 = 0.0 }
+@derive(Copy) struct HudState { lab: u64 = 0, offset: u64 = 0, watching: bool = false, assisted: bool = false, stacked: bool = false, meter_top: f64 = 0.0 }
 
 /// A run's progress in words, with `gap` between them.
 fn Look.progress(l: Look, s: Score, duration: u64, state: HudState, gap: str) -> str {
+    if state.lab > 0 {
+        let left = lab_duration() * (LAB_MODES - state.lab + 1)
+        let seconds = (left.saturating_sub(state.offset + s.elapsed) + 999) / 1000
+        return "Mode ${state.lab} of $LAB_MODES    $seconds s left"
+    }
     let text = if state.watching { "REPLAY" } else { "" }
     if l.choices[SHOW_TIME] == 0 {
         if !text.is_empty() { text.push(gap) }
@@ -413,7 +418,11 @@ fn Canvas.hud(mut c: Canvas, look: Look, x: f64, s: Score, duration: u64, state:
             c.write_hud(sign)
         }
     }
-    if look.choices[SHOW_PROGRESS] == 0 { c.fill(0.0, 0.0, c.w * s.elapsed.to_f64() / duration.to_f64(), 4.0 * d, c.t.main) }
+    if look.choices[SHOW_PROGRESS] == 0 {
+        let elapsed = if state.lab == 0 { s.elapsed } else { (state.lab - 1) * lab_duration() + state.offset + s.elapsed }
+        let total = if state.lab == 0 { duration } else { LAB_MODES * lab_duration() }
+        c.fill(0.0, 0.0, c.w * elapsed.to_f64() / total.to_f64(), 4.0 * d, c.t.main)
+    }
     c.opacity = 100
 }
 

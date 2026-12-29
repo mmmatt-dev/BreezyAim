@@ -7,6 +7,15 @@ const WARM_MS: u64 = 1200
 /// Drivers lower the GPU's clock a few seconds into light work, and then the same frame takes many times longer to draw.
 /// `--suite modes` waits for that, or light settings would look better than they are.
 const COOL_MS: u64 = 7000
+// The Lab replays the same four seconds for timing after measuring FPS.
+// Allow a few frames to settle after the seek, and some slack for the three CPU/GPU samples.
+const LAB_MS: u64 = 4000
+const SEEK_MS: u64 = 200
+const USE_MS: u64 = 3400
+const LAB_MODES: u64 = if std.os.target() is .MacOs { 2 } else { 3 }
+
+fn lab_duration() -> u64 { COOL_MS + LAB_MS + (if CAN_FOLLOW { SEEK_MS + LAB_MS } else { 0 }) + USE_MS }
+
 /// How long to play with the first settings when a play is to change them.
 const BEFORE_MS: u64 = 700
 
@@ -26,6 +35,15 @@ struct Shot {
     /// the game can't tell.
     gpu: str = "", presents: str = "", hz: f64 = 0.0, gpu_wait: u64 = 0, image_wait: u64 = 0, present_wait: u64 = 0,
     growth: i64, faults: u64, preemptions: u64
+}
+
+/// Pack the presentation timings with the FPS pass for the trip back to the Lab.
+fn Shot.take_timing(mut shot: Shot, mut lag: Shot) {
+    shot.screen = std.mem.take(mut lag.screen)
+    shot.uneven = std.mem.take(mut lag.uneven)
+    shot.refreshes = lag.refreshes
+    shot.repeated = lag.repeated
+    shot.refresh = lag.refresh
 }
 
 /// Match each movement to the first frame shown that has it. `landed` is when each frame shown looked for input and
@@ -169,7 +187,7 @@ fn play_segment(mut g: Game, s: Saved, begin: u64, end: u64, warm_ms: u64, timed
 }
 
 /// `aim bench-window KIND [RUN BEGIN END [SETTING=VALUE ...]]`, started by the benchmark. It reports
-/// one line, then stays idle until it is told to quit. The settings after a `then` are changed during the play.
+/// one line (preceded by "use" in the Lab), then stays idle until it is told to quit. The settings after a `then` are changed during the play.
 fn bench_window(home: str, words: [str]) needs { std.tasks.Tasks, Stage, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let kind = if words.is_empty() { "" } else { words[0].clone() }
     let look = read_settings(home)?
@@ -196,8 +214,14 @@ fn bench_window(home: str, words: [str]) needs { std.tasks.Tasks, Stage, std.sys
     let first: Option<Look> = .None
     look.sensitivity = s.rules.sensitivity
     look.fov = s.rules.fov
+    let mode: u64 = 0
     for word in words[4..] {
         let parts = word.split("=")
+        if parts.len() == 2 && parts[0] == "lab" {
+            mode = std.num.parse_u64(parts[1]) ?? 0
+            if mode == 0 || mode > LAB_MODES || words[1] != SAMPLE_RUN { fail Problem { message: "Expected a Lab mode" } }
+            continue
+        }
         if word == "cool" { warm_ms += COOL_MS - WARM_MS; continue }
         if word == "then" { warm_ms += BEFORE_MS; first = .Some(look.clone()); continue }
         if parts.len() != 2 { fail Problem { message: "Expected a setting and its value" } }
@@ -208,12 +232,40 @@ fn bench_window(home: str, words: [str]) needs { std.tasks.Tasks, Stage, std.sys
     if first is .Some(l) { change = .Some(look.clone()); look = l.clone(); tears = tears || look.tears() }
     let g = Game.open(look)?
     g.unattended = true
-    if kind == "timed" && !g.desk.is_empty() { g.desk[0].window.time_frames() }
+    if kind == "timed" && !g.desk.is_empty() { g.desk[0].window.time_frames(true) }
     // A pointer over the window would stop it tearing.
     if tears && !g.desk.is_empty() { g.desk[0].grab()? }
     // Players get here by way of a menu, which does this.
     screen.trim()
+    if mode > 0 {
+        g.lab_mode = mode
+        lab_window(mut g, s)?
+        return
+    }
     let (shot, shown) = play_segment(mut g, s, std.num.parse_u64(words[2]) ?? 0, std.num.parse_u64(words[3]) ?? 0, warm_ms, kind == "timed", move change)?
+    std.sys.Stdio.write_out("${std.json.encode(shot)}\n")?
+    g.linger(shown)?
+}
+
+/// Keep the window and the GPU clock state across passes. Following frames costs FPS,
+/// and sampling the GPU can disturb both, so tell the parent when timing is finished.
+fn lab_window(mut g: Game, s: Saved) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let end = COOL_MS + LAB_MS
+    let (shot, _) = play_segment(mut g, s, 0, end, COOL_MS, false, .None)?
+    if CAN_FOLLOW {
+        if !g.desk.is_empty() {
+            if g.look.tears() { g.desk[0].grab()? }
+            g.desk[0].window.time_frames(true)
+        }
+        g.lab_offset = LAB_MS + SEEK_MS
+        let (lag, _) = play_segment(mut g, s, COOL_MS - SEEK_MS, end, SEEK_MS, true, .None)?
+        if !g.desk.is_empty() { g.desk[0].window.time_frames(false) }
+        shot.take_timing(mut lag)
+    }
+    if g.look.tears() && !g.desk.is_empty() { g.desk[0].grab()? }
+    g.lab_offset = lab_duration() - USE_MS - COOL_MS
+    std.sys.Stdio.write_out("use\n")?
+    let (_, shown) = play_segment(mut g, s, COOL_MS, COOL_MS + USE_MS, USE_MS, false, .None)?
     std.sys.Stdio.write_out("${std.json.encode(shot)}\n")?
     g.linger(shown)?
 }
@@ -661,6 +713,7 @@ struct Conditions {
     run: str, scenario: str, start_s: f64, seconds: f64, repeat: u64,
     fps_limit: u32, fps_meter: str, walls: str, floor: str, ceiling: str, scale: str,
     enhanced_vsync: str, allow_tearing: str,
+    @std.Json(omit_empty) protocol: str = ""
     renderer: str = "", width: u32 = 0, height: u32 = 0, refresh_hz: f64 = 0.0, version: str = RELEASE
 }
 
@@ -702,6 +755,7 @@ const WATCH_NOTHING: u32 = 0
 const WATCH_IDLE: u32 = 1
 const WATCH_PLAYING: u32 = 2
 const WATCH_COOL: u32 = 3
+const WATCH_LAB: u32 = 4
 
 /// The ways of timing frames that `--suite modes` compares, all in full screen. The player's own FPS limit joins
 /// them if there is one.
@@ -713,19 +767,17 @@ const MODES: [(str, str); 3] = [
 
 struct Visit { report: str, seen: Option<Use> }
 
-/// How many windows `--suite modes` opens for one repeat.
-fn mode_windows(look: Look) -> u64 {
-    let modes = (if std.os.target() is .MacOs { 2u64 } else { 3 }) + (if look.numbers[FPS_LIMIT] > 0 { 1 } else { 0 })
-    modes * (if CAN_FOLLOW { 3 } else { 2 })
-}
-
 /// Open one benchmark window, collect its report and close it, whatever happens in between.
 fn visit(words: Vec<str>, seconds: u64, watch: u32, tick: str -> bool) -> Visit
         needs { meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     go_on(tick("window"))?
-        let child = start_window(words)?
+    let child = start_window(words)?
     defer close_window(move child)
     let seen: Option<Use> = .None
+    if watch == WATCH_LAB {
+        if read_report(mut child, seconds, tick)? != "use" { fail Problem { message: "Missing benchmark timing" } }
+        seen = .Some(watch_window(mut child, 0, 3, tick)?)
+    }
     if watch == WATCH_PLAYING || watch == WATCH_COOL {
         seen = .Some(watch_window(mut child, if watch == WATCH_COOL { COOL_MS } else { WARM_MS }, 3, tick)?)
     }
@@ -742,7 +794,7 @@ fn read_shot(v: Visit) -> Shot fails { Problem } {
 }
 
 /// What to measure: `span` ms from `begin` in one saved run.
-struct Plan { suite: str, start: f64, seconds: f64, repeat: u64, s: Saved, begin: u64, span: u64 }
+struct Plan { lab: bool = false, suite: str, start: f64, seconds: f64, repeat: u64, s: Saved, begin: u64, span: u64 }
 
 fn plan_bench(home: str, args: std.json.Value) -> Plan needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let suite = text_arg(args, "suite") ?? "all"
@@ -765,6 +817,14 @@ fn plan_bench(home: str, args: std.json.Value) -> Plan needs { std.tasks.Tasks, 
     Plan { suite: suite, start: start, seconds: seconds, repeat: repeat, s: s, begin: begin, span: span }
 }
 
+fn lab_plan(home: str) -> Plan needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let seconds = LAB_MS.to_f64() / 1000.0
+    let args = std.json.Value.parse("{\"suite\":\"modes\",\"start\":0,\"run\":\"sample\",\"seconds\":$seconds}") ?? std.json.Value.Null
+    let plan = plan_bench(home, args)?
+    plan.lab = true
+    plan
+}
+
 /// Run the chosen parts. Returns the result as JSON without its chart data, and saves both.
 fn bench(home: str, args: std.json.Value, tick: str -> bool) -> str
         needs { std.tasks.Tasks, meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
@@ -780,12 +840,12 @@ fn bench(home: str, args: std.json.Value, tick: str -> bool) -> str
 /// The parts that open windows. Without worker threads, so that `tick` can use the game's own window.
 fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>, tick: str -> bool) -> str
         needs { meter.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    let Plan { suite, start, seconds, repeat, s, begin, span } = plan.clone()
+    let Plan { lab, suite, start, seconds, repeat, s, begin, span } = plan.clone()
     let length = s.meta.summary.elapsed_ms
     let warm_ms = if suite == "modes" { COOL_MS } else { WARM_MS }
     let look = read_settings(home)?
     let shown = std.json.Value.parse(look.json()) ?? std.json.Value.Null
-    let conditions = Conditions { run: s.meta.run.clone(), scenario: s.rules.base.name.clone(), start_s: start, seconds: seconds,
+    let conditions = Conditions { protocol: if lab { "lab" } else { "" }, run: s.meta.run.clone(), scenario: s.rules.base.name.clone(), start_s: start, seconds: seconds,
         repeat: repeat, fps_limit: look.numbers[FPS_LIMIT], fps_meter: setting(shown, "fps_meter"), walls: setting(shown, "walls"),
         floor: setting(shown, "floor"), ceiling: setting(shown, "ceiling"), scale: setting(shown, "scale"),
         enhanced_vsync: setting(shown, "enhanced_vsync"), allow_tearing: setting(shown, "allow_tearing") }
@@ -840,7 +900,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
         let modes: Vec<(str, str)> = []
         for mode in MODES { modes.push((mode.0.clone(), mode.1.clone())) }
         let limit = look.numbers[FPS_LIMIT]
-        if limit > 0 { modes.push(("$limit FPS limit", "enhanced_vsync=off allow_tearing=off fps_limit=$limit")) }
+        if limit > 0 && !lab { modes.push(("$limit FPS limit", "enhanced_vsync=off allow_tearing=off fps_limit=$limit")) }
         for mode in modes {
             // A Mac never tears by choice, so that would be uncapped again.
             if std.os.target() is .MacOs && mode.0 == "Tearing" { continue }
@@ -851,7 +911,20 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
             for word in mode.1.split(" ") { words.push(word.clone()) }
             let shots: Vec<Shot> = []
             let timed: Option<Shot> = if CAN_FOLLOW { .None } else { .Some(Shot.none()) }
+            let usage: Option<Use> = .None
             for _ in 0..repeat {
+                if lab {
+                    words.push("lab=${rows.len() + 1}")
+                    let v = visit(words, 30, WATCH_LAB, tick)?
+                    let shot = read_shot(v)?
+                    if shot.frames.is_empty() { fail Problem { message: "No frames were measured" } }
+                    let lag = Shot.none()
+                    lag.take_timing(mut shot)
+                    timed = .Some(lag)
+                    shots.push(shot)
+                    usage = move v.seen
+                    break
+                }
                 shots.push(read_shot(visit(words, seconds.to_u64() + 30, WATCH_NOTHING, tick)?)?)
                 if !CAN_FOLLOW { continue }
                 words[0] = "timed"
@@ -876,16 +949,17 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
                 fps: p.fps, lag: p.input_to_screen_ms.p50, slow: p.input_to_screen_ms.p99,
                 peaks: drawn.worst_ms.clone(), bucket_ms: drawn.bucket_ms, cpu: .None, gpu: .None, watts: .None, repeats: p.repeated_refreshes, refreshes: p.refreshes }
             // Watching the GPU can disturb frames, so it gets a run of its own.
-            if length >= COOL_MS + 4500 {
+            if !lab && length >= COOL_MS + 4500 {
                 let from = std.num.min(begin, length - COOL_MS - 4500)
                 words[2] = "$from"
                 words[3] = "${from + COOL_MS + 4500}"
-                if visit(words, 30, WATCH_COOL, tick)?.seen is .Some(seen) {
-                    reading.cpu = .Some(seen.cpu_pct)
-                    reading.gpu = seen.gpu_pct
-                    reading.watts = seen.pc.gpu_watts
-                    row.push(("use", std.json.encode(seen)))
-                }
+                usage = visit(words, 30, WATCH_COOL, tick)?.seen
+            }
+            if usage is .Some(seen) {
+                reading.cpu = .Some(seen.cpu_pct)
+                reading.gpu = seen.gpu_pct
+                reading.watts = seen.pc.gpu_watts
+                row.push(("use", std.json.encode(seen)))
             }
             if mode.0 == "Uncapped" { comparison.refresh_ms = if CAN_FOLLOW { followed.refresh.to_f64() / MS.to_f64() } else if shots[0].hz > 0.0 { round_to(1000.0 / shots[0].hz, 3) } else { 0.0 } }
             comparison.rows.push(reading)
