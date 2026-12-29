@@ -119,7 +119,7 @@ jobs:
         run: blood --version && clang --version && python3 tools/package.py --release "$VERSION" && python3 tests/package.py && python3 tests/updates.py
       - name: Test
         # Only what differs on a Mac. Without --release the linker looks for what only a browser has.
-        run: blood test --release --timeout=180 src/update_tests.blood src/screen/mac/window_tests.blood src/screen/mac/screen_tests.blood src/speaker/mac/core_audio_tests.blood 'aim.a run in a real window goes on after pausing, resizing and leaving the window'
+        run: blood test --release --timeout=180 src/update_tests.blood src/backup_tests.blood src/screen/mac/window_tests.blood src/screen/mac/screen_tests.blood src/speaker/mac/core_audio_tests.blood 'aim.a run in a real window goes on after pausing, resizing and leaving the window'
       - uses: actions/upload-artifact@v7
         with:
           name: BreezyAim-mac
