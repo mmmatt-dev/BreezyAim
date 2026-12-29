@@ -80,7 +80,9 @@ The **(i)** works the same way on every **Swiftglide** and **Slowglide** level, 
 
 ![Swiftglide shows the crosshair gliding at the ball's speed with a smooth trail behind it](images/swiftglide-guide.png)
 
-**Preview** shows an aimbot playing the scenario with your current tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the list. Previews don’t save a run or change your scores.
+A scenario opens on its ready screen, which waits for you. Press **Space** to start without firing, or hold the fire button to start with a shot. **Preview**, or **V**, shows an aimbot playing the run you are about to start, with the same seed and tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the ready screen. Previews don’t save a run or change your scores.
+
+![The ready screen with its start, aimbot and preview keys, while the aimbot key is held](images/ready.png)
 
 ![Aimbot preview with replay controls](images/preview.png)
 
@@ -133,7 +135,7 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
 
 - **Aim** shows sensitivity as degrees per count, Overwatch, Valorant or cm/360. A count is one step of mouse motion. At 800 DPI, one inch of movement produces roughly 800 counts. Changing units preserves the turn rate. Enter the actual mouse DPI for cm/360 (default 600). The [hip-fire conversions](https://yuvalgg.com/tools/overwatch-to-valorant-sensitivity) use 0.0066 degrees per count per Overwatch unit and 0.07 per Valorant unit. For cm/360 the distance is 914.4 divided by DPI and degrees per count. Mouse acceleration or OS scaling can affect physical results.
 - Use the preset button under sensitivity or FOV to edit up to eight comma-separated values. Use the mouse or Shift and arrows to select text. Each game or unit keeps its own sensitivity presets.
-- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
+- **Controls** sets the fire, start, pause, random seed, same seed, aimbot, preview, reload and movement keys. Click one, then press a key or mouse button. Picking a key that is already in use swaps the two actions.
 - Click a colour to open the **colour box**, which has every preset at once. For any other colour, drag in the square and along the hues, or type or paste six hex digits. The change shows at once. **Enter** keeps it and **Esc** puts the old one back. It works for the room, target, crosshair, outline and menus.
 - **Theme** covers what you see and hear in a run.
   - **Arena** offers grid, tiles, plain, brick, stripes and diamonds. Drop a PNG or BMP up to 2048 × 2048 onto the **Walls**, **Floor** or **Ceiling** row to tile it there. The trainer saves the path, so keep the file in place for replays.
@@ -186,7 +188,7 @@ Double-clicking works once the [installed game](https://breezyaim.com/download) 
 
 ### Aimbot
 
-Hold the aimbot key to keep the crosshair on the centre of the target. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
+Hold the aimbot key (**B** unless you change it) to keep the crosshair on the centre of the target. You can already hold it on the ready screen. It ignores the mouse until you let go, and you still fire yourself. Using it at any point removes the score from that run, and a message at the top says so. The run is saved as `aimbot`, stays out of high scores and previous results, and can be replayed.
 
 ## Your own scenarios
 
