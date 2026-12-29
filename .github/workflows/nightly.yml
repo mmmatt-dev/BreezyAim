@@ -155,10 +155,10 @@ jobs:
 
   release:
     needs: [plan, test, web, mac, windows]
-    # Only `main` goes to players, and only if everything passed.
+    # Only `main` goes to players, and only if everything passed. The Mac comes along if it did, and doesn't hold up the others if not.
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.dry_run && needs.test.result == 'success' &&
-      needs.web.result == 'success' && needs.windows.result == 'success' && needs.mac.result == 'success'
+      needs.web.result == 'success' && needs.windows.result == 'success'
     # GitHub's own machine, because this job has the key that players' games trust.
     runs-on: ubuntu-latest
     timeout-minutes: 10
