@@ -87,10 +87,13 @@ export async function exportAccount(request: Request, env: Env) {
         env.DB.prepare('SELECT id AS "group", source, name, created, updated, hidden FROM shared_groups WHERE player = ? ORDER BY created').bind(id),
         env.DB.prepare('SELECT id AS run, board FROM replaced_runs WHERE player = ? ORDER BY board, id').bind(id),
     ])
+    // Games from before scenarios had links only know about groups.
+    const links = groups!.results as { group: string, source: string }[], isScenario = (link: { source: string }) => link.source.startsWith('scenario:')
     return json({
-        exported: Date.now(), about: 'Everything the BreezyAim server has about you. Times are in milliseconds since 1970. Each run has its replay in the replays folder, and each shared group its file in the groups folder.',
+        exported: Date.now(), about: 'Everything the BreezyAim server has about you. Times are in milliseconds since 1970. Each run has its replay in the replays folder, and each shared group and scenario its file in the groups and scenarios folders.',
         player: player!.results[0], login_accounts: identities!.results, logged_in_since: tokens!.results, unfinished_logins: logins!.results,
-        runs: runs!.results, deleted_scores: deleted!.results, shared_groups: groups!.results, replaced_runs: replaced!.results,
+        runs: runs!.results, deleted_scores: deleted!.results, replaced_runs: replaced!.results,
+        shared_groups: links.filter(link => !isScenario(link)), shared_scenarios: links.filter(isScenario).map(({ group, ...link }) => ({ scenario: group, ...link })),
     })
 }
 

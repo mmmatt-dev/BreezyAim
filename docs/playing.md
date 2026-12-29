@@ -209,6 +209,6 @@ Hold the aimbot key (**B** unless you change it) to keep the crosshair on the ce
 
 ## Your own scenarios
 
-You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one of yours, select it and click **Save/share** and choose **Save file to send**, which saves it in **BreezyAim scenarios** in your downloads. You can also [send a whole group](scenario-groups.md#sharing-a-group).
+You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one, built-in or your own, select it and click **Share**. That copies a [link](scenario-groups.md#sharing-a-scenario) with your tuning. For your own it can also save a file in **BreezyAim scenarios** in your downloads. **Copy link** on a scorecard includes the seed. You can also [send a whole group](scenario-groups.md#sharing-a-group).
 
 See the [command reference](agents.md) for launch options, settings examples and replay analysis.

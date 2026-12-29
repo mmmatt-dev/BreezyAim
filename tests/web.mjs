@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { BOARD, GROUP, LINKED, chromium, root, site, sleep } from './browser.mjs'
+import { BOARD, GROUP, LINKED, SCENARIO, chromium, root, site, sleep } from './browser.mjs'
 
 const shots = process.argv[2]
 const website = await site()
@@ -224,8 +224,11 @@ try {
     await click(...at(195, 266))
     await click(...at(195, 266))
     await key('ArrowDown', 'ArrowDown', 40)
-    await click(...at(430, 298))
-    await click(...at(220, 219))
+    // Only the desktop game can log in, so there is no button for a link here.
+    await click(...at(465, 298))
+    await sleep(300)
+    await shoot('share-scenario')
+    await click(...at(214, 193))
     await until('the scenario is downloaded', `downloads.length === 2`)
     await shoot('shared-scenario')
     const [ownFile, ownText] = (await run('downloads'))[1]
@@ -242,6 +245,45 @@ try {
         await key('Enter', 'Enter', 13, '\r')
         await sleep(500)
         assert.equal(JSON.parse(await saved('/aim/groups.json')).at(-1).name, 'From a link')
+
+        const follow = async (what, name) => {
+            await run(`document.title = 'leaving'`)
+            await send('Page.navigate', { url: `${address}?${what}` })
+            await until(`the game asks about ${what}`, `document.title === 'BreezyAim' && location.search === ''`)
+            await sleep(500)
+            await shoot(name)
+        }
+        await follow('group=swiftglide,snapglide&name=Warm%20up%20%26%20more', 'linked-builtin-group')
+        await key('Enter', 'Enter', 13, '\r')
+        await sleep(500)
+        assert.deepEqual(JSON.parse(await saved('/aim/groups.json')).at(-1), { name: 'Warm up & more', members: ['id swiftglide', 'id snapglide'] })
+        // Escape adds nothing. Enter plays with the seed and tuning of the link.
+        const count = async () => (await run(`import('./files.js').then(f => f.list())`)).filter(p => p.startsWith('/aim/scenarios/')).length
+        const had = await count()
+        await follow(`scenario=${SCENARIO}&size=150&seed=42`, 'linked-scenario')
+        await key('Escape', 'Escape', 27)
+        await sleep(300)
+        assert.equal(await count(), had)
+        await follow(`scenario=${SCENARIO}&size=150&seed=42`, 'linked-scenario')
+        await key('Enter', 'Enter', 13, '\r')
+        await sleep(500)
+        assert.equal(await count(), had + 1)
+        await shoot('linked-scenario-ready')
+        await follow('scenario=snapglide&speed=80&seed=42', 'linked-builtin')
+        await key('Enter', 'Enter', 13, '\r')
+        await sleep(500)
+        await shoot('linked-builtin-ready')
+        await key('Escape', 'Escape', 27)
+        await sleep(300)
+        // Share copies a link to one of ours, tuning and all, without a server.
+        await run(`navigator.clipboard.writeText = async text => { window.copied = text }`)
+        await click(...at(465, 298))
+        await until('the link is copied', `!!window.copied`)
+        assert.match(await run('copied'), /^https:\/\/[a-z.]+\/s\/snapglide\?speed=80$/)
+        await shoot('shared-link')
+        await follow('scenario=snapglide&speed=0', 'linked-damaged')
+        await key('Escape', 'Escape', 27)
+        await sleep(300)
     }
 
     // A replay's page can send the visitor here to play its scenario with the same seed. Nothing is saved until they play.

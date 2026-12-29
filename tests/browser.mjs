@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 
 export const root = resolve(import.meta.dirname, '..')
-export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309', GROUP = '0123456789abcdef'
+export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309', GROUP = '0123456789abcdef', SCENARIO = 'fedcba9876543210'
 /** Runs that the player of `LINKED` has since beaten: one that is still kept, and one that is gone. */
 export const BEATEN = 'b'.repeat(32), GONE = 'c'.repeat(32)
 export const RUN = join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')
@@ -25,6 +25,7 @@ export async function site() {
             [`/api/boards/${BOARD}`]: () => JSON.stringify({ ...about, entries: [{ rank: 1, run: LINKED, player_id: 1, player: 'Ann', score: 50, at: 0 }] }),
             [`/api/boards/${BOARD}/scene`]: () => readFileSync(join(root, 'tests/runs/scenarios', `${BOARD}.json`)),
             [`/api/groups/${GROUP}`]: () => JSON.stringify({ breezy: 'group', version: 1, id: 'linked-1', name: 'From a link', members: [{ builtin: 'slowglide', name: 'Slowglide' }] }),
+            [`/api/scenarios/${SCENARIO}`]: () => JSON.stringify({ id: 'linked-2', name: 'Linked scenario', pattern: [{ way: 'sideways', limit: 600, moves: [{ name: 'slide', speed: 400, seconds: 1, accel: 1200, turn: 1 }] }] }),
             [`/api/runs/${LINKED}`]: () => readFileSync(RUN),
             [`/api/runs/${BEATEN}`]: () => readFileSync(RUN),
             [`/api/runs/${LINKED}/about`]: () => JSON.stringify({ ...details, run: LINKED, rank: 1, best: null }),

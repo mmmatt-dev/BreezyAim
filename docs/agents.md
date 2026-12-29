@@ -233,7 +233,9 @@ For one target with `delay` or `lifetime`, the scorecard and `./aim summary ID` 
 
 ### Sharing a scenario
 
-`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Save/share** in the scenario browser makes the same file. To send several at once, [share a group](scenario-groups.md#sharing-a-group).
+`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Share** in the scenario browser makes the same file.
+
+`./aim share-scenario "NAME"` (`share_scenario`) prints a link instead, with your saved tuning unless you give other values. Add `--seed` for the same target movements. Built-in scenarios need no login and upload nothing. For your own, the link puts the scenario and your name online, so agents should ask first. `./aim import LINK --check` says what a link would add, and `./aim my-links --stop LINK` takes one down. See [sharing a scenario](scenario-groups.md#sharing-a-scenario). To send several at once, [share a group](scenario-groups.md#sharing-a-group).
 
 ## Settings
 

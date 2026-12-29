@@ -25,6 +25,10 @@ This goes for the file format, the CLI, the MCP tools and the website too. If yo
 
 Open **Groups** in the scenario browser and click **Share** beside a group.
 
+A group of nothing but built-in scenarios gets its link at once. The link itself lists them, up to 24, so nothing is uploaded and nobody logs in. This works in the browser version too. The link has the group as it was when you copied it. Its page on the website doesn't show the group's name, because nobody could take a rude one down.
+
+For any other group:
+
 - **Copy link** puts the group on our website and copies its address. The page lists the scenarios and opens the group in the desktop game or the browser version. This needs a [login](leaderboards.md), and shows your name, or your player number if you [hide it](accounts.md). You don't have to join the leaderboards. Anyone with the link can see the group. After you change it, click **Copy link** again to update what is behind the same link. **Stop sharing link** takes it down, but not out of the games of people who added it.
 - **Save file** makes a `.breezy` file in **BreezyAim scenarios** in your downloads and opens that folder. It needs no login or website. Your friend double-clicks it or drops it on the scenario browser. In the [browser version](playing.md#in-a-browser) it is a download, and that version can't make links yet.
 
@@ -34,9 +38,28 @@ The group has your own scenarios in it, including adjusted copies you made with 
 
 Tuning that you haven't saved as a scenario stays on your computer, and the game tells you when that happens. Choose **Save as** and add the copy to the group to share it.
 
-To send just one scenario of your own, select it, click **Save/share** and choose **Save file to send**. That makes a `.json` file, which works the same as [one from the CLI](agents.md#sharing-a-scenario). Built-in scenarios only have **Save as** there, because everyone has them.
+To send just one scenario, see [sharing a scenario](#sharing-a-scenario).
 
-### If you have some of it already
+## Sharing a scenario
+
+Select a scenario and click **Share** beside **Play**. The link opens it with your tuning in the desktop game or the browser version, whatever tuning the other person has saved. Their own tuning stays saved.
+
+- **Built-in scenarios:** the link is copied at once. It says everything itself, so there is no upload or login.
+- **Your own:** the dialog opens. **Copy link** puts the scenario on our website, which needs a [login](leaderboards.md) and shows your name, or your player number if you [hide it](accounts.md). If you're logged in already, the link is copied when the dialog opens. **Stop sharing link** takes it down, and **Save file** makes a `.json` file instead, without your tuning. The browser version can only make the file.
+- **The same run:** **Copy link** on a scorecard adds that run's seed, so the targets move the same way for both of you. The seed is for the first run only. Runs after that are random again.
+
+A link to your own scenario always leads to the version you shared. If you change the scenario and share it again, you get another link. Links that only differ in tuning or seed share one file.
+
+Before anything is saved, the game shows what the scenario is and how it is tuned:
+
+| The scenario | What happens |
+| --- | --- |
+| Comes with the game | Nothing to add. **Play** starts it, and **Show in list** selects it. |
+| Is new to you | It joins **Your scenarios**. |
+| Is one you have, unchanged | Nothing. You keep your own name for it. |
+| Is one you have, but it plays differently | **Replace mine** or **Replace and play** takes theirs and keeps your name. **Cancel** leaves yours alone. Your old runs stay either way. |
+
+## If you have some of a group already
 
 | In the file | What happens |
 | --- | --- |
@@ -59,9 +82,14 @@ To send just one scenario of your own, select it, click **Save/share** and choos
 ./aim share-group "Warm up"                      # prints a link, and updates it the next time
 ./aim share-group "Warm up" --stop
 ./aim import-group https://breezyaim.com/g/ID
+
+./aim share-scenario "Snapglide" --speed 80 --seed 42
+./aim import "https://breezyaim.com/s/snapglide?speed=80&seed=42" --check
+./aim my-links                                   # every link you have on our server
+./aim my-links --stop LINK
 ```
 
-The MCP tools are `export_scenario_group`, `import_scenario_group`, `share_scenario_group` and `edit_scenario_group`. Without `--update`, scenarios that differ are listed in `changed` and stay as they are. Exporting lists tuning that isn't in the file in `tuning_left_out`.
+The MCP tools are `export_scenario_group`, `import_scenario_group`, `share_scenario_group`, `edit_scenario_group`, `share_scenario`, `import_scenario` and `my_links`. Importing a link to a scenario returns the `setup` and `seed` to play it with. Without `--update`, scenarios that differ are listed in `changed` and stay as they are. Exporting lists tuning that isn't in the file in `tuning_left_out`.
 
 ## The file
 
@@ -95,15 +123,28 @@ The game ignores other fields around the scenarios, so a website can add some. A
 
 A scenario's ID could point to a copy on a server instead. Bundling works offline and between two players without an account. A file also keeps working if a server goes away or its copy changes. A scenario takes a few KB, so there is little to save.
 
-The IDs still do their part. They tell a scenario you have from a new one, and the full definition tells whether it changed. If scenarios get a home online later, a new kind of member can name one there in version 2.
+The IDs still do their part. They tell a scenario you have from a new one, and the full definition tells whether it changed.
 
-### Links
+## Links
 
-A link leads to a copy of the file on the [server](leaderboards.md#what-the-server-accepts), and the game checks and asks the same as for any file. `server/src/groups.ts` stores and serves the exact bytes, because `32` and `32.0` give a scenario different score IDs and most JSON libraries turn one into the other.
+| Link | Leads to | Stored on the server |
+| --- | --- | --- |
+| `/s/snapglide?speed=80&seed=42` | A built-in scenario | Nothing |
+| `/s/ID?size=120&seed=42` | A player's own scenario | One file for each version, whatever the tuning and seed |
+| `/g/snapglide,swiftglide?name=Warm%20up` | A group of built-in scenarios | Nothing |
+| `/g/ID` | Any other group | One file, replaced when its player copies the link again |
 
-The page at `/g/ID` opens `breezyaim://group/ID` or `/play/?group=ID`. Any web page can send those, so they only ever name a group on our own server, never an address.
+`ID` is 16 hexadecimal digits. The tuning has the names and values of the CLI: `speed`, `size`, `shape`, `acceleration`, `distance`, `elevation`, `racing_line`, `duration`, `targets`, `hits`, `mode` and `wobble`. Only what differs from the scenario's own values is in the link. A later version that changes a built-in scenario's defaults would change what old links mean, so give a changed scenario a new ID.
 
-### What the game checks
+An uploaded link leads to a copy of the file on the [server](leaderboards.md#what-the-server-accepts), and the game checks and asks the same as for any file. `server/src/groups.ts` stores and serves the exact bytes, because `32` and `32.0` give a scenario different score IDs and most JSON libraries turn one into the other.
+
+`server/src/scenarios.ts` has the pages of scenarios and of links that need no file. It knows the built-in scenarios from `server/src/builtin.json`, a copy that a test keeps equal to the game's. After changing a built-in scenario, run `AIM_SITE_LIST=1 blood test -k "the website lists"`.
+
+The pages open `breezyaim://scenario/…` and `breezyaim://group/…`, or `/play/?scenario=…` and `/play/?group=…`, with the same words after them. Any web page can send those, so they only ever name a built-in scenario or a file on our own server, never an address. The game refuses a link with anything it doesn't know in it, and asks before it saves anything.
+
+Chats such as Discord show the name, the tuning, the seed and who shared it, with one picture for all links (`server/public/img/share.jpg`). [Limits and moderation](leaderboards.md) are the same for both kinds.
+
+## What the game checks in a file
 
 Files come from strangers. The game checks all of one, on the player's computer, before it saves any of it. This is about whether the scenarios can be played, not about scores:
 

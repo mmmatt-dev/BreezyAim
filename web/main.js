@@ -4,9 +4,10 @@ import * as sound from './sound.js'
 import { open } from './window.js'
 
 const note = document.getElementById('note')
-const asked = new URLSearchParams(location.search)
-/** What to open first, when its page sent the visitor here: a group to add, or a run whose scenario to play. As `linked` in src/web.blood. */
-const linked = asked.get('group') ?? (asked.get('run') ?? '') + (asked.get('run') && asked.get('seed') === 'same' ? '/same-seed' : '')
+/** What to open first, when its page sent the visitor here, as the game's own links have it: a group or scenario to add, or a run whose scenario to play. */
+const asked = new URLSearchParams(location.search), kind = ['scenario', 'group'].find(name => asked.has(name)), more = new URLSearchParams(asked)
+more.delete(kind)
+const linked = kind ? `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20') : asked.has('run') ? `play/${asked.get('run')}${asked.get('seed') === 'same' ? '/same-seed' : ''}` : ''
 
 /** Say why there is no game. */
 function stop(title, text) {

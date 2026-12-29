@@ -1604,12 +1604,16 @@ test "the GPU draws every screen" {
             g.draw_browser(breezy, 0, .MoveMember { up: true }, Editor {}, "")?
             g.keep(mut booth, folder, "browser-group")?
             g.shelf.group = 0
-            g.shelf.overlay = .Save
-            g.shelf.note = "Saved in Downloads/BreezyAim scenarios"
+            g.shelf.overlay = .ShareScenario
+            g.shelf.note = "Copied a link with your tuning"
+            g.shelf.link = "0123456789abcdef"
             let mine: Vec<Entry> = [list[0].clone()]
             mine[0].base.source = "custom"
             g.draw_browser(mine, 0, .SaveFile, Editor {}, "")?
-            g.keep(mut booth, folder, "browser-save-or-share")?
+            g.keep(mut booth, folder, "browser-share-scenario")?
+            g.shelf.overlay = .List
+            g.draw_browser(mine, 0, .ShareScenario, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-shared")?
             g.shelf.note = ""
             // The most that adding a group has to say.
             let long = "A scenario with a name that is far too long to show"
@@ -1619,6 +1623,15 @@ test "the GPU draws every screen" {
             assert much.lines(sent).len() <= GROUP_LINES
             g.group_page(sent, much, .Confirm)?
             g.keep(mut booth, folder, "group-differs")?
+            // And a scenario.
+            let about = About { description: "word ".repeat(80), moves: "Sweeps", technique: "Tension management" }
+            let wild = Setup { speed: 87.125, size: 112.25, acceleration: 90.5, distance: 75.25, elevation: .Some(-20.5), duration: .Some(45.125), shape: "pill", racing_line: .Some(true) }
+            let theirs = SharedScenario { base: Scenario { name: long.clone(), about: .Some(about), ..mine[0].base.clone() }, own: true, setup: wild, seed: .Some(std.u64.MAX) }
+            for state in ["builtin", "added", "changed"] {
+                let what = ScenarioReport { scenario: long.clone(), id: "x", state: state.clone(), same_name: state == "added", setup: theirs.setup.clone() }
+                g.shared_page(theirs, what, .Apply)?
+                g.keep(mut booth, folder, "scenario-link-$state")?
+            }
             g.shelf.overlay = .Save
             g.shelf.typed = "Control Lite"
             g.draw_browser(list, 0, .None, Editor {}, "")?

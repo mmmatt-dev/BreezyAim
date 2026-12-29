@@ -287,7 +287,124 @@ test('only groups get in, and only so many', async () => {
     assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
 })
 
-const pageOf = async (where: string) => { const answer = await fetch(`${base}/replay/${where}`); return { status: answer.status, headers: answer.headers, html: await answer.text() } }
+/** A player's scenario, as the game writes it. */
+const scenario = (more: object = {}) => ({ id: 'dots-1', name: 'Dots & "lines"', seconds: 45, pattern: [], about: { description: 'One <i>dot</i>.', moves: 'Up', technique: 'Clicking' }, setup: { speed: 100 }, ...more })
+const pageOf = async (where: string) => { const answer = await fetch(base + where); return { status: answer.status, text: await answer.text(), headers: answer.headers } }
+const metaOf = (text: string, name: string) => text.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)">`))?.[1]
+
+test('links to built-in scenarios need no account and store nothing', async () => {
+    const before = await stored(async env => (await env.REPLAYS.list()).objects.length)
+    const tuned = await pageOf('/s/snapglide?seed=42&speed=80&racing_line=true&utm_source=%22%3E%3Cscript%3E')
+    assert.equal(tuned.status, 200)
+    for (const part of ['<h1>Snapglide (tuned)</h1>', '<td>80%</td>', '<td>42</td>', '<td>60 s</td>', 'breezyaim://scenario/snapglide?speed=80&#38;racing_line=true&#38;seed=42"', '/play/?scenario=snapglide&amp;speed=80&#38;racing_line=true&#38;seed=42"']) assert.ok(tuned.text.includes(part), part)
+    assert.ok(!/<script|%3Cscript|utm_/.test(tuned.text), 'only what a link can say gets onto the page')
+    assert.equal(metaOf(tuned.text, 'og:title'), 'Snapglide (tuned)')
+    assert.equal(metaOf(tuned.text, 'og:url'), `${base}/s/snapglide?speed=80&#38;racing_line=true&#38;seed=42`)
+    assert.match(metaOf(tuned.text, 'og:description')!, /^Speed 80% · Racing line On · Seed 42\n/)
+    assert.equal(metaOf(tuned.text, 'og:image'), `${base}/img/share.jpg`)
+    assert.equal(metaOf(tuned.text, 'twitter:card'), 'summary_large_image')
+    const image = await fetch(`${base}/img/share.jpg`)
+    assert.deepEqual([image.status, image.headers.get('content-type')], [200, 'image/jpeg'])
+    await image.arrayBuffer()
+    assert.ok(tuned.text.includes('noindex') && !(await pageOf('/s/snapglide')).text.includes('noindex'), 'search engines find the originals only')
+
+    for (const bad of ['speed=0', 'speed=1001', 'speed=abc', 'speed=', 'speed=1e999', 'speed=0x10', 'shape=star', 'shape=constructor', 'duration=0.5', 'elevation=31', 'targets=1.5', 'targets=13', 'seed=-1', 'seed=18446744073709551616', 'racing_line=1']) assert.equal((await pageOf(`/s/snapglide?${bad}`)).status, 400, bad)
+    assert.ok((await pageOf('/s/snapglide?seed=18446744073709551615&elevation=-20.5&speed=1e-3')).text.includes('<td>18446744073709551615</td>'))
+    for (const bad of ['/s/', '/s/moonglide', '/s/constructor', '/s/snapglide/', '/s/0123456789abcdef', '/g/moonglide', '/g/snapglide,', '/g/snapglide,snapglide', `/g/${Array(25).fill('snapglide').join(',')}`]) assert.equal((await pageOf(bad)).status, 404, bad)
+
+    // Nobody checks the name of such a group, so the page doesn't repeat it.
+    const list = await pageOf('/g/swiftglide,snapglide?name=Rude%20%3Cname%3E')
+    assert.equal(list.status, 200)
+    assert.ok(list.text.includes('<h1>2 Breezy scenarios</h1>') && list.text.indexOf('Swiftglide') < list.text.indexOf('Snapglide'))
+    assert.ok(list.text.includes('breezyaim://group/swiftglide,snapglide?name=Rude%20%3Cname%3E"') && !/Rude <|Rude &#60;/.test(list.text))
+    assert.equal(metaOf(list.text, 'og:title'), '2 Breezy scenarios')
+    assert.equal((await pageOf('/g/snapglide?name=%E2%80%AEx')).status, 400)
+    assert.equal(await stored(async env => (await env.REPLAYS.list()).objects.length), before)
+})
+
+test('a link to a player’s scenario gives the exact file, always the same one', async () => {
+    const [admin, ann, bob] = [await logIn('1'), await logIn('91'), await logIn('92')]
+    const file = Buffer.from(JSON.stringify(scenario(), null, 2).replace('100', '100.0'))
+    assert.equal((await call('POST', '/api/scenarios', '', file)).status, 401)
+    const { scenario: id } = (await call('POST', '/api/scenarios', ann, file)).body
+    assert.match(id, /^[0-9a-f]{16}$/)
+    const get = async () => { const answer = await fetch(`${base}/api/scenarios/${id}`); return { status: answer.status, file: Buffer.from(await answer.arrayBuffer()) } }
+    assert.deepEqual((await get()).file, file)
+
+    // The same one again is stored once. A changed one gets another link, and the first still leads to what it did.
+    const count = () => stored(async env => (await env.REPLAYS.list({ prefix: 'scenarios/' })).objects.length)
+    const files = await count()
+    assert.equal((await call('POST', '/api/scenarios', ann, file)).body.scenario, id)
+    assert.equal(await count(), files)
+    const changed = (await call('POST', '/api/scenarios', ann, scenario({ seconds: 30 }))).body.scenario
+    assert.notEqual(changed, id)
+    assert.deepEqual((await get()).file, file)
+
+    const shown = await pageOf(`/s/${id}?size=120&seed=7`)
+    assert.equal(shown.status, 200)
+    for (const part of ['Dots &#38; &#34;lines&#34; (tuned)', 'One &#60;i&#62;dot&#60;/i&#62;.', 'shared by Player 91', '<td>45 s</td>', '<td>120%</td>', `breezyaim://scenario/${id}?size=120&#38;seed=7"`, `/play/?scenario=${id}&amp;size=120`, `/api/scenarios/${id}`]) assert.ok(shown.text.includes(part), part)
+    assert.ok(!shown.text.includes('<i>') && shown.text.includes('noindex'))
+    assert.match(metaOf(shown.text, 'og:description')!, /&#60;i&#62;dot.*\nShared by Player 91\.$/)
+
+    // Neither kind passes for the other.
+    assert.equal((await pageOf(`/g/${id}`)).status, 404)
+    assert.equal((await call('GET', `/api/groups/${id}`)).status, 404)
+    const { group: pack } = (await call('POST', '/api/groups', ann, group({ id: 'with-links' }))).body
+    assert.equal((await pageOf(`/s/${pack}`)).status, 404)
+    const links = (await call('GET', '/api/shared', ann)).body
+    assert.deepEqual(links.map((link: any) => [link.id, link.kind, link.hidden]).sort(), [[id, 'scenario', false], [changed, 'scenario', false], [pack, 'group', false]].sort())
+    assert.deepEqual((await call('GET', '/api/shared', bob)).body, [])
+    assert.equal((await call('GET', '/api/shared')).status, 401)
+
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, bob, { hidden: true })).status, 403)
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, admin, { hidden: true })).status, 200)
+    assert.deepEqual([(await get()).status, (await pageOf(`/s/${id}`)).status], [404, 404])
+    assert.equal((await call('POST', '/api/scenarios', ann, file)).status, 403, 'sharing it again does not bring it back')
+    assert.equal((await call('DELETE', `/api/groups/${changed}`, bob)).status, 403)
+    assert.equal((await call('DELETE', `/api/groups/${changed}`, ann)).status, 200)
+    assert.equal((await pageOf(`/s/${changed}`)).status, 404)
+    assert.equal(await count(), files)
+})
+
+test('only scenarios get in as scenarios, and only so many', async () => {
+    const token = await logIn('93')
+    const refused: [string, unknown][] = [['a list', []], ['a group', group()], ['no ID', scenario({ id: '' })], ['no name', scenario({ name: ' ' })], ['a turned name', scenario({ name: 'a\u202eb' })],
+        ['nothing to play', scenario({ pattern: undefined, setup: undefined })], ['a long description', scenario({ about: { description: 'a'.repeat(4001) } })], ['an odd description', scenario({ about: { description: {} } })], ['an odd length', scenario({ seconds: '<b>' })]]
+    for (const [name, file] of refused) assert.equal((await call('POST', '/api/scenarios', token, file as object)).status, 400, name)
+    assert.equal((await call('POST', '/api/scenarios', token, Buffer.alloc(65 * 1024, 32))).status, 413)
+    const eager = await logIn('94')
+    for (let i = 0; i < 50; i++) assert.equal((await call('POST', '/api/scenarios', eager, scenario({ seconds: 10 + i }))).status, 200)
+    assert.equal((await call('POST', '/api/scenarios', eager, scenario({ seconds: 99 }))).status, 409)
+    assert.equal((await call('POST', '/api/scenarios', eager, scenario({ seconds: 17 }))).status, 200, 'one that has a link already')
+    assert.equal((await call('POST', '/api/groups', eager, group())).status, 200, 'groups have a limit of their own')
+    // Everything counts towards the hour's limit.
+    let last = 200
+    for (let i = 0; i < 10 && last === 200; i++) last = (await call('POST', '/api/scenarios', eager, scenario({ seconds: 17 }))).status
+    assert.equal(last, 429)
+})
+
+test('a shared scenario follows its player: hidden name, export, merge and deleted account', async () => {
+    const token = await logIn('95'), id = await idOf(token), theirs = await logIn('76561190000000095', 'steam')
+    const share = async (who: string, more: object = {}) => (await call('POST', '/api/scenarios', who, scenario(more))).body.scenario as string
+    const mine = await share(token), twin = await share(theirs), extra = await share(theirs, { seconds: 20 })
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.ok(!(await pageOf(`/s/${mine}`)).text.includes('Player 95') && (await pageOf(`/s/${mine}`)).text.includes(`Player ${id}.`))
+    const exported = (await call('GET', '/api/account', token)).body
+    assert.deepEqual([exported.shared_groups, exported.shared_scenarios.map((s: any) => [s.scenario, s.name])], [[], [[mine, 'Dots & "lines"']]])
+    const own = await fetch(`${base}/api/account/${mine}`, { headers: { authorization: `Bearer ${token}` } })
+    assert.deepEqual(await own.json(), scenario())
+
+    await (await startLink(token, 'steam', '76561190000000095')).redeem(await idOf(theirs))
+    for (const link of [mine, twin, extra]) assert.equal((await pageOf(`/s/${link}`)).status, 200, 'links keep working')
+    assert.ok([mine, twin].includes(await share(token)))
+    const keys = await stored(async env => (await env.DB.prepare('SELECT file_key FROM shared_groups WHERE player = ?').bind(id).all<{ file_key: string }>()).results.map(row => row.file_key))
+    assert.equal(keys.length, 3)
+    assert.deepEqual((await call('DELETE', '/api/account', token, { player_id: id })).body, { deleted: true })
+    await stored(async env => { for (const key of keys) assert.equal(await env.REPLAYS.head(key), null) })
+    assert.equal((await pageOf(`/s/${twin}`)).status, 404)
+})
+
+const runPage = async (where: string) => { const answer = await fetch(`${base}/replay/${where}`); return { status: answer.status, headers: answer.headers, html: await answer.text() } }
 const meta = (html: string, name: string) => html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))![1]!.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
 const details = (id: string) => call('GET', `/api/runs/${id}/about`)
 
@@ -297,7 +414,7 @@ test('a run has a page that says what it is, and old links lead to it', async ()
     const { run: id, url } = (await call('POST', '/api/runs', token, run(99.5, 770))).body
     assert.equal(url, `${base}/replay/${id}`)
     assert.equal((await call('GET', `/api/boards/${boardId}`)).body.entries.find((e: any) => e.run === id).url, url)
-    const linked = await pageOf(id)
+    const linked = await runPage(id)
     assert.equal(linked.status, 200)
     assert.deepEqual([linked.headers.get('cache-control'), linked.headers.get('x-robots-tag')], ['no-store', 'noindex'])
     assert.equal(meta(linked.html, 'og:title'), `${AWKWARD}: 99.50% on Snapglide`)
@@ -307,21 +424,21 @@ test('a run has a page that says what it is, and old links lead to it', async ()
     // The small kind of preview.
     assert.equal(meta(linked.html, 'twitter:card'), 'summary')
     for (const [t, text] of [['12.5', 'Watch from 0:12'], ['1m', 'Watch the replay'], ['0:59', 'Watch from 0:59'], ['x', 'Watch the replay'], ['%3Cb%3E', 'Watch the replay']])
-        assert.ok(meta((await pageOf(`${id}?t=${t}`)).html, 'og:description').includes(`${text} `), t)
+        assert.ok(meta((await runPage(`${id}?t=${t}`)).html, 'og:description').includes(`${text} `), t)
     const { player, score, rank, best, scenario, board, duration_ms, ...rest } = (await details(id)).body
     assert.deepEqual([player, score, rank, best, scenario, board, duration_ms], [AWKWARD, 99.5, 1, null, 'Snapglide', boardId, 60000])
     assert.deepEqual(Object.keys(rest).sort(), ['at', 'run', 'unit'], 'nothing else about the player')
     // It says no more about a player than the leaderboard does.
     await call('PATCH', '/api/me', token, { anonymous: true })
-    assert.equal(meta((await pageOf(id)).html, 'og:title'), `Player ${await idOf(token)}: 99.50% on Snapglide`)
+    assert.equal(meta((await runPage(id)).html, 'og:title'), `Player ${await idOf(token)}: 99.50% on Snapglide`)
     await call('PATCH', '/api/me', token, { anonymous: false })
 
     // The page without a run, or with a file from another site, is as it is.
     const plain = fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8')
-    for (const where of ['', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.deepEqual([(await pageOf(where)).status, (await pageOf(where)).html], [200, plain])
+    for (const where of ['', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.deepEqual([(await runPage(where)).status, (await runPage(where)).html], [200, plain])
     // A link that was cut short still gets a page.
     for (const where of [id.slice(0, 20), '0'.repeat(32), 'x%0d%0a']) {
-        const { status, html } = await pageOf(where)
+        const { status, html } = await runPage(where)
         assert.deepEqual([status, meta(html, 'og:title')], [404, 'Replay not available'], where)
     }
     for (const [where, to] of [[`/play/?replay=${id}`, id], [`/play/index.html?replay=${id}`, id], [`/replay/?run=${id}&t=12.5`, `${id}?t=12.5`], [`/replay/${id}/?t=3`, `${id}?t=3`], ['/play/?replay=a%26b%0d%0a', 'a%26b%0D%0A']]) {
@@ -333,9 +450,9 @@ test('a run has a page that says what it is, and old links lead to it', async ()
 
 test('taking a run out of sight ends its links at once, and undoing that brings them back', async () => {
     await publish()
-    const admin = await logIn('1'), token = await join('93'), player = await idOf(token)
+    const admin = await logIn('1'), token = await join('96'), player = await idOf(token)
     const { run: id } = (await call('POST', '/api/runs', token, run(90, 9200))).body
-    const seen = async () => [await watch(id), (await details(id)).status, (await pageOf(id)).status]
+    const seen = async () => [await watch(id), (await details(id)).status, (await runPage(id)).status]
     const ways: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
         ['hidden', () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: true }), () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: false })],
         ['banned', () => call('POST', `/api/players/${player}/ban`, admin, { banned: true }), () => call('POST', `/api/players/${player}/ban`, admin, { banned: false })],
@@ -347,7 +464,7 @@ test('taking a run out of sight ends its links at once, and undoing that brings 
         assert.deepEqual(await seen(), [404, 404, 404], way)
         // Not why, and nothing about whose it was.
         assert.deepEqual((await details(id)).body, { error: 'This replay isn’t available. Its player or a moderator may have taken it down' }, way)
-        assert.ok(!(await pageOf(id)).html.includes('Player 93'), way)
+        assert.ok(!(await runPage(id)).html.includes('Player 96'), way)
         await back()
     }
     assert.deepEqual(await seen(), [200, 200, 200])
@@ -355,7 +472,7 @@ test('taking a run out of sight ends its links at once, and undoing that brings 
 
 test('a link to a run that was beaten leads to the better one', async () => {
     await publish()
-    const token = await join('94'), other = await logIn('76561190000000094', 'steam')
+    const token = await join('97'), other = await logIn('76561190000000097', 'steam')
     const runs: string[] = []
     for (const score of [51, 52, 53, 54]) runs.push((await call('POST', '/api/runs', token, run(score, 9300 + score))).body.run)
     const [first, second, , last] = runs as [string, string, string, string]
@@ -363,11 +480,11 @@ test('a link to a run that was beaten leads to the better one', async () => {
     assert.equal(await watch(second), 200)
     const kept = (await details(second)).body
     assert.deepEqual([kept.rank, kept.score, kept.best.run, kept.best.score], [null, 52, last, 54])
-    assert.match(meta((await pageOf(second)).html, 'og:description'), /^Since beaten by the same player\. /)
+    assert.match(meta((await runPage(second)).html, 'og:description'), /^Since beaten by the same player\. /)
     // The rest are deleted, and only where their links lead is kept.
     const gone = async (who = first) => { const { status, body } = await details(who); return [status, body.replaced?.best.run, body.replaced?.player] }
-    assert.deepEqual([await watch(first), (await pageOf(first)).status], [404, 404])
-    assert.deepEqual(await gone(), [404, last, 'Player 94'])
+    assert.deepEqual([await watch(first), (await runPage(first)).status], [404, 404])
+    assert.deepEqual(await gone(), [404, last, 'Player 97'])
     assert.deepEqual((await call('GET', '/api/account', token)).body.replaced_runs, [{ run: first, board: boardId }])
     // It follows the player's choices, and never leads to a run that nobody may see.
     const admin = await logIn('1')
@@ -381,7 +498,7 @@ test('a link to a run that was beaten leads to the better one', async () => {
     await call('PATCH', '/api/me', token, { leaderboards: true })
     // It moves along when two accounts become one.
     await call('PATCH', '/api/me', other, { leaderboards: true })
-    await (await startLink(other, 'discord', '94')).redeem(await idOf(token))
+    await (await startLink(other, 'discord', '97')).redeem(await idOf(token))
     assert.deepEqual((await gone())[1], last)
     // Deleting the scores leaves nothing that says there was one.
     await call('DELETE', `/api/scores/${boardId}`, other)
@@ -585,7 +702,7 @@ test('a deleted score stays deleted until it is beaten or restored, whichever ga
     assert.equal((await call('POST', `/api/scores/${boardId}/restore`, token)).status, 200)
     assert.equal((await call('POST', '/api/runs', token, run(45, 3104))).body.accepted, true)
     assert.deepEqual((await call('DELETE', '/api/scores', await logIn('33'))).body, { deleted: 0, replays: 0 })
-    const files = await stored(async env => [(await env.REPLAYS.list()).objects.filter(file => !file.key.startsWith('groups/')).length, await env.DB.prepare('SELECT count(*) AS n FROM runs').first('n')])
+    const files = await stored(async env => [(await env.REPLAYS.list()).objects.filter(file => !/^(groups|scenarios)\//.test(file.key)).length, await env.DB.prepare('SELECT count(*) AS n FROM runs').first('n')])
     assert.equal(files[0], files[1], 'no file is left behind')
 })
 
@@ -752,7 +869,7 @@ test('an upload that is still arriving when its player leaves, deletes the score
         assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM runs WHERE player = ?').bind(id).first('n'), 0)
         assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM trash WHERE key <> 'just/coming.aat'").first('n'), 0)
         const kept = new Set((await env.DB.prepare('SELECT replay_key FROM runs').all<{ replay_key: string }>()).results.map(r => r.replay_key))
-        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !key.startsWith('groups/')), ['just/coming.aat'])
+        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !/^(groups|scenarios)\//.test(key)), ['just/coming.aat'])
     })
 })
 
