@@ -81,7 +81,7 @@ Choose **Benchmark** in the scenario browser to compare video modes. For more de
 
 Check the slowest frames alongside the average frame rate. A high average can hide a hitch in the middle of a turn.
 
-Use `./aim report` to reopen the page. The [benchmark guide](docs/benchmarks.md) covers saving a baseline, comparing runs and interpreting mouse-to-frame timing.
+Use `./aim report` to reopen the page. The [benchmark guide](docs/benchmarks.md) covers the history of results, comparing computers, builds and settings, saving a baseline and interpreting mouse-to-frame timing.
 
 ## Guides
 

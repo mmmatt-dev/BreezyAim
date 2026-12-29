@@ -6,6 +6,19 @@ fn write_report(home: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.
     if !std.sys.Fs.exists(latest)? { fail Problem { message: "No benchmark yet. Run aim bench first" } }
     let data = std.text.from_utf8_lossy(std.sys.Fs.read(latest)?)
     if !(std.json.Value.parse(data) ?? std.json.Value.Null).is_object() { fail Problem { message: "Damaged benchmark $latest" } }
+    write_page(home, data)?
+}
+
+/// A result from the history, in the same place.
+fn write_past_report(home: str, id: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let p = load_benchmark(home, id)?
+    // Only what `check_benchmark` knows, because the result can be a stranger's.
+    let fields: Vec<(str, str)> = []
+    for key in BENCH_FIELDS { if p.v.get_view(key) is .Some(x) { fields.push((key.clone(), x.encode())) } }
+    write_page(home, object_json(fields))?
+}
+
+priv fn write_page(home: str, data: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$home/bench/report.html"
     // A scenario name must not be able to end the script element.
     std.sys.Fs.write_atomic(path, PAGE.replace("/*DATA*/null", data.replace("<", "\\u003c")))?

@@ -1528,6 +1528,11 @@ test "the GPU draws every screen" {
             g.start_page()
             g.canvas.comparison(if sample.refresh_ms == 0.0 { example_modes() } else { sample }, CompareView { selected: 0, metric: DRAWING })
             g.keep(mut booth, folder, "performance-drawing")?
+            let old = BenchResult { id: "a", v: json(object_json(Sent { repeats: [40000.0, 40400.0, 39600.0] }.fields())) }
+            let new = BenchResult { id: "b", v: json(object_json(Sent { fps: 48000.0, repeats: [48000.0, 48300.0, 47700.0], when: "2026-12-29T10:00:00Z", build: "bbbbbbbbbbbb" }.fields())) }
+            let past = [(history_form(BriefList { total: 2, results: [new.brief(), old.brief()] }, "Open", "2 results. Drop a $BENCH_FILE file to add more", ""), "history")
+                (new.form(""), "history-result"), (compare_benchmarks(old, new, [], [])?.form("Add matching results", "Copied every measurement"), "history-compare")]
+            for f in past { g.draw_form(f.0, .None)?; g.keep(mut booth, folder, "performance-${f.1}")? }
             g.mode = MODE_SESSION
             g.look = plain_look()
 
