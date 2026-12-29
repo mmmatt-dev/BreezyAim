@@ -8,7 +8,7 @@ struct Tool {
 }
 
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
-const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
+const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
 const TOOLS: [Tool; 40] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
@@ -64,7 +64,7 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 54] = [
+const DETAILS: [(str, str); 55] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -91,6 +91,7 @@ const DETAILS: [(str, str); 54] = [
     ("display", "Monitor for fullscreen, or 0 for automatic"),
     ("key_fire", "Fire key or button, such as space, f, lshift or mouse1"), ("key_start", "Key that starts or resumes without firing"),
     ("key_pause", "Pause key"), ("key_restart", "Restart with a random seed"), ("key_same_seed", "Restart with the same seed"),
+    ("key_preview", "Watch an aimbot play the scenario, before starting a run"),
     ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
     ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
     ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),

@@ -167,13 +167,15 @@ try {
         await mouse('mouseReleased', x, y, { button: 'left', clickCount: 1 })
         await sleep(200)
     }
-    await click(...at(426, 297))
+    await key('Enter', 'Enter', 13, '\r')
+    await key('v', 'KeyV', 86, 'v')
     assert.match(await run('document.title'), /^Preview/)
     await run('drawn.length = 0')
     await sleep(1000)
     await shoot('preview')
     const moved = await run('drawn.length')
     assert.ok(moved > 45, `the preview only drew ${moved} refreshes in a second`)
+    await key('Escape', 'Escape', 27)
     await key('Escape', 'Escape', 27)
 
     await click(...at(512, 123))

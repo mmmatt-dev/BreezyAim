@@ -116,6 +116,23 @@ fn preview_inputs(c: Config) -> Vec<Input> {
 }
 
 fn Game.show_preview(mut g: Game, rules: Rules) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
-    let c = rules.engine()
-    let _ = view_run(mut g, c, preview_inputs(c), "Preview / ${rules.base.name}", 0, true)?
+    g.show_moves(rules.engine(), rules.base.name)?
+}
+
+fn Game.show_moves(mut g: Game, c: Config, name: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let _ = view_run(mut g, c, preview_inputs(c), "Preview / $name", 0, true)?
+}
+
+/// Preview the run on the ready screen, seed and all, then get ready for it again.
+fn Game.preview_first(mut g: Game, c: Config, title: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let mode = g.mode
+    // The aim may have changed in the settings since `c` was made.
+    let now = c.clone()
+    now.sensitivity = g.look.sensitivity
+    now.fov = g.look.fov
+    g.show_moves(now, title)?
+    g.prepare(now, mode)
+    g.title(title)
+    // The scenario browser opens links.
+    if g.linked() { g.to_list = true }
 }
