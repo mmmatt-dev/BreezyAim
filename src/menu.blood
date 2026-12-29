@@ -4,7 +4,7 @@ namespace aim
 /// What a click on something means.
 @derive(Copy, Eq) enum Act {
     Account, LogIn { steam: bool }, LogOut, Logins, Link { steam: bool }, Unlink { steam: bool }, UseName { steam: bool }, Join { saved: bool }, AddSaved, Leave, Name, Profile, Scores, DeleteScore { n: u64 }, DeleteScores, Restore { n: u64 }, Export, DeleteAccount
-    Update, Rankings, LocalScores, Share, RefreshBoard, WatchOnline { n: u64 }
+    Update, Rankings, LocalScores, Share, RefreshBoard, WatchOnline { n: u64 }, CopyReplay { n: u64 }
     MouseTrail, SlowToggle, SlowRate, ZoomToggle, ZoomRate, ZoomPreset { n: u64 }, ResetPresets, Skip { forward: bool },
     Search, SaveAs, Groups, NewGroup, ShareScenario, ShareGroup { n: u64 }, CopyLink, StopLink, SaveFile, MoveMember { up: bool }, Member { n: u64 }, Filter { n: u64 }, Recent { n: u64 }, Confirm, RemoveGroup { n: u64 }
     None, Resume, Tab { n: u64 }, Change { row: u64, up: bool }, Edit { field: Field }, Hear { hit: u64 }, Slide { row: u64 }, Moment { best: bool }

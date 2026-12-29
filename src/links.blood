@@ -1,17 +1,87 @@
 /// Links and files that open the game. An installed game registers both with the system.
 ///
-/// Links such as `breezyaim://replay/RUN`, `breezyaim://group/ID` and `breezyaim://scenario/ID` come from the website. Any page can send
-/// one, so they name something on our own server or in the game, and nothing else. `scenario_links.blood` has the last kind. Files are replays (`sharing.blood`) and scenario groups
+/// Links such as `breezyaim://replay/RUN`, `breezyaim://play/RUN`, `breezyaim://group/ID` and `breezyaim://scenario/ID` come from the
+/// website. Any page can send one, so they name something on our own server or in the game, and nothing else. `scenario_links.blood`
+/// has the last kind. Files are replays (`sharing.blood`) and scenario groups
 /// (`group_file.blood`) that someone shared.
 namespace aim
 
 const REPLAY_LINK: str = "breezyaim://replay/"
 
-/// The run that a link names.
-fn linked_run(link: str) -> Option<str> {
-    if !link.starts_with(REPLAY_LINK) { return .None }
-    let run = link[REPLAY_LINK.len()..].clone()
-    if run.len() == 32 && all_hex(run) { .Some(run) } else { .None }
+fn is_run_id(id: str) -> bool { id.len() == 32 && all_hex(id) }
+
+/// A run on the leaderboards, and where in it to start.
+@derive(Eq) struct ReplayLink { run: str, ms: u64 = 0 }
+
+/// The run and the moment that a link names. `server` also allows the run's page, `/replay/RUN?t=12.5`, which is what players send each
+/// other, and the address it had before, `/replay/?run=RUN`.
+fn linked_replay(link: str, server: str) -> Option<ReplayLink> {
+    let old = "$OLD_SERVER/replay/"
+    if server == SERVER && link.starts_with(old) { return linked_replay("$server/replay/${link[old.len()..]}", server) }
+    let page = "$server/replay/"
+    let ours = link.starts_with(REPLAY_LINK)
+    if !ours && (server.is_empty() || !link.starts_with(page)) { return .None }
+    let rest = link[(if ours { REPLAY_LINK.len() } else { page.len() })..].clone()
+    let parts = std.text.split_once(rest.split("#")[0], "?") ?? std.text.Pair { before: rest.split("#")[0].clone(), after: "" }
+    let out = ReplayLink { run: parts.before.clone() }
+    for word in parts.after.split("&") {
+        if word.starts_with("run=") && !ours && out.run.is_empty() { out.run = word[4..].clone() }
+        if word.starts_with("t=") { out.ms = read_moment(word[2..]) ?? 0 }
+    }
+    if is_run_id(out.run) { .Some(out) } else { .None }
+}
+
+/// Milliseconds from `83.5`, `83.5s`, `1m23s` or `1:23.5`, as the website takes them.
+fn read_moment(text: str) -> Option<u64> {
+    let rest = text.replace("%3A", ":")
+    if rest.ends_with("s") { rest = rest[..rest.len() - 1].clone() }
+    if rest.is_empty() { return .None }
+    let pair = std.text.split_once(rest, ":") ?? std.text.split_once(rest, "m") ?? std.text.Pair { before: "0", after: rest.clone() }
+    // `parse_f64` also takes signs, exponents and `nan`.
+    for i in 0..rest.len() { let c = rest.byte(i); if c != '.' && c != ':' && c != 'm' && (c < '0' || c > '9') { return .None } }
+    let minutes = std.num.parse_f64(pair.before) ?? { return .None }
+    let seconds = if pair.after.is_empty() && !pair.before.is_empty() { 0.0 } else { std.num.parse_f64(pair.after) ?? { return .None } }
+    // Longer than any run, and small enough for a whole number.
+    .Some(std.f64.round(std.f64.min(minutes * 60.0 + seconds, 1000000.0) * 1000.0).to_u64())
+}
+
+const PLAY_LINK: str = "breezyaim://play/"
+const WITH_SEED: str = "/same-seed"
+
+/// Play what a run was played on, exactly as it was tuned. `same_seed` also has the target make the same moves.
+@derive(Eq) struct PlayLink { run: str, same_seed: bool }
+
+fn linked_play(link: str) -> Option<PlayLink> {
+    if !link.starts_with(PLAY_LINK) { return .None }
+    let run = link[PLAY_LINK.len()..].clone()
+    let same = run.ends_with(WITH_SEED)
+    if same { run = run[..run.len() - WITH_SEED.len()].clone() }
+    if is_run_id(run) { .Some(PlayLink { run: run, same_seed: same }) } else { .None }
+}
+
+/// Someone's run, to play the same scenario.
+struct Challenge { saved: Saved, same_seed: bool }
+
+fn Game.challenge_from(mut g: Game, home: str, link: PlayLink) -> Option<Challenge>
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
+    let answer = g.request(Online.open(home)?, .Run { run: link.run.clone() }, "Opening scenario")?
+    if answer is .Replay { saved } { .Some(Challenge { saved: saved, same_seed: link.same_seed }) } else { .None }
+}
+
+/// What the player would set to get the rules of this run. Its file only claims some of this, so compare what comes out.
+fn Rules.tuning(r: Rules) -> Setup {
+    Setup { speed: r.rate.to_f64() / 10000.0 / r.base.timescale.value, size: r.size, shape: r.shape.clone(), acceleration: r.acceleration, distance: r.distance
+        elevation: if r.elevation == 0.0 { .None } else { .Some(r.elevation) }, wall: r.base.defaults().wall, racing_line: r.line
+        duration: if r.duration == r.base.lasting(1000000) { .None } else { .Some(r.duration.to_f64() / 1000.0) } }
+}
+
+/// The scenario in this library that gives exactly these rules, and its tuning. `None` if the player doesn't have it, or their version differs.
+fn find_tuned(home: str, r: Rules) -> Option<(Scenario, Setup)> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let setup = r.tuning()
+    for base in library(home)? {
+        if (try make_rules(base, setup, 0, Look.defaults())).ok() is .Some(mine) && mine.variant == r.variant { return .Some((base.clone(), setup.clone())) }
+    }
+    .None
 }
 
 const GROUP_LINK: str = "breezyaim://group/"
@@ -40,22 +110,27 @@ fn Game.linked(g: Game) -> bool { !g.desk.is_empty() && g.desk[0].window.linked(
 /// Check the run that a link or a file leads to, then watch it in this window. The system gives a file as a path or an address.
 fn Game.watch_from(mut g: Game, home: str, link: str)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
-    if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?)? }
-    let .Some(run) = linked_run(link) else { fail Problem { message: "This link is damaged, or needs a newer version of BreezyAim" } }
-    let answer = g.request(Online.open(home)?, .Run { run: run }, "Opening replay")?
-    if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
+    if !link.starts_with("breezyaim:") { return g.watch_online(read_shared(screen.path_at(link) ?? link)?, 0)? }
+    let .Some(to) = linked_replay(link, "") else { fail damaged_link() }
+    let answer = g.request(Online.open(home)?, .Run { run: to.run }, "Opening replay")?
+    if !g.closed && answer is .Replay { saved } { g.watch_online(saved, to.ms)? }
 }
 
-/// `aim open LINK`, which the system runs for a link or a shared replay. A group opens the scenario browser instead. The player may never have opened the game, so a problem gets a page.
-fn open_link(home: str, link: str)
+/// Whether a link needs the scenario browser.
+fn for_browser(link: str) -> bool { linked_play(link).is_some() || opens_browser(link) }
+
+/// `aim open LINK`, which the system runs for a link or a shared replay. The player may never have opened the game, so a problem gets a page.
+/// On a Mac another link can arrive meanwhile. Returns one that needs the scenario browser.
+fn open_link(home: str, link: str) -> Option<str>
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let g = Game.open(read_settings(home)?)?
     let next = link.clone()
+    let left: Option<str> = .None
     let problem = try {
         g.watch_from(home, next)?
-        while !g.closed && g.linked() {
+        while !g.closed && left.is_none() && g.linked() {
             next = g.desk[0].window.take_link()
-            g.watch_from(home, next)?
+            if for_browser(next) { left = .Some(next.clone()) } else { g.watch_from(home, next)? }
         }
         ""
     } catch {
@@ -66,6 +141,7 @@ fn open_link(home: str, link: str)
         g.show_broken_link(problem)?
     }
     Game.close(move g)?
+    left
 }
 
 fn Game.show_broken_link(mut g: Game, problem: str) needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {

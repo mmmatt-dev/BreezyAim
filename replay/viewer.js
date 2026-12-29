@@ -12,6 +12,8 @@
 //   fill   be as high as the element. Otherwise the picture is 16:9
 //
 // `open(bytes)` shows a file that the page already has, and `play()` and `pause()` do what they say. `ready` and `problem` events say how it went.
+// `details` has what the leaderboards know about a run, as `About` in server/src/runs.ts, once that is here. A `problem` can have a `status`
+// from the server, the run it was `replaced` by, or be `unreadable`.
 import { ACT, MOST_BYTES, RATES, Replay, load } from './engine.js'
 import { keysym } from './keys.js'
 import { painter } from './painter.js'
@@ -40,7 +42,11 @@ async function get(path, what) {
     try { answer = await fetch(path, { credentials: 'omit', referrerPolicy: 'no-referrer' }) } catch (e) {
         throw new Error(far ? `Could not get ${what} from ${host}. That site may not let other sites read its files` : `Could not reach the server for ${what}`, { cause: e })
     }
-    if (!answer.ok) throw new Error(far ? `Could not get ${what} from ${host}. It answered ${answer.status}` : await answer.json().then(a => a.error, () => '') || `Could not load ${what}`)
+    if (!answer.ok) {
+        // Another site's own words stay out of it.
+        const said = far ? {} : await answer.json().catch(() => ({}))
+        throw Object.assign(new Error(far ? `Could not get ${what} from ${host}. It answered ${answer.status}` : said.error || `Could not load ${what}`), { status: answer.status, replaced: said.replaced })
+    }
     const parts = [], reader = answer.body.getReader()
     let size = 0
     for (let next; !(next = await reader.read()).done;) {
@@ -207,13 +213,21 @@ export class BreezyReplay extends HTMLElement {
     openRun(run) {
         return this.#load(async turn => {
             if (!/^[0-9a-f]{32}$/.test(run)) throw new Error('This link is not to a replay')
-            const file = await get(`/api/runs/${run}`, 'this replay')
+            // Only for the name above the picture and the page, so nothing waits for it.
+            const details = get(`/api/runs/${run}/about`, 'its details').then(raw => {
+                const about = JSON.parse(new TextDecoder().decode(raw))
+                if (turn !== this.#turn) return
+                this.#player = about
+                this.#by.player.textContent = this.#name
+                this.dispatchEvent(new CustomEvent('details', { detail: about }))
+            })
+            details.catch(() => {})
+            const file = await get(`/api/runs/${run}`, 'this replay').catch(async error => {
+                // They also know what a run that is gone was replaced by.
+                if (error.status === 404) await details
+                throw error
+            })
             const board = boardOf(file)
-            // Only for the name above the picture, so nothing waits for it.
-            get(`/api/boards/${board}`, 'its leaderboard').then(raw => {
-                const entry = JSON.parse(new TextDecoder().decode(raw)).entries.find(e => e.run === run)
-                if (entry && turn === this.#turn) { this.#player = entry; this.#by.player.textContent = `${entry.player}, #${entry.rank}` }
-            }).catch(() => {})
             return { file, scene: await get(`/api/boards/${board}/scene`, 'its scenario'), run, board }
         })
     }
@@ -229,14 +243,19 @@ export class BreezyReplay extends HTMLElement {
     pause() { this.#act(ACT.pause) }
     /** The replay as a `.breezy` file. */
     file() { return this.#replay?.file() }
-    /** The page that shows this moment, or nothing for a file that only this visitor has. */
+    /** Who played, and their place if the leaderboard shows this run. */
+    get #name() { return this.#player ? `${this.#player.player}${this.#player.rank ? `, #${this.#player.rank}` : ''}` : this.#host && `Hosted on ${this.#host}` }
+
+    /** The page that shows this moment, or nothing for a file that only this visitor has. The end leads to the start, since nothing comes after it. */
     get link() {
         const from = this.#from, home = new URL(here('./'))
         // The page takes the same ones.
         if (!this.#run && !(from && (from.protocol === 'https:' || from.origin === home.origin))) return
-        const at = Math.round(this.time * 1000) / 1000
-        return `${home}?${this.#run ? `run=${this.#run}` : `src=${encodeURIComponent(from)}`}${at ? `&t=${at}` : ''}`
+        const at = this.#moment
+        return this.#run ? `${home}${this.#run}${at ? `?t=${at}` : ''}` : `${home}?src=${encodeURIComponent(from)}${at ? `&t=${at}` : ''}`
     }
+
+    get #moment() { return this.about && this.time * 1000 < this.about.duration_ms ? Math.round(this.time * 1000) / 1000 : 0 }
 
     /** The other site that the file came from. Anyone can put any name and score in a file, so the picture always says so. */
     get #host() { return this.#from && this.#from.origin !== location.origin ? this.#from.host : '' }
@@ -249,7 +268,7 @@ export class BreezyReplay extends HTMLElement {
             // The code and the replay come at the same time.
             const [{ file, scene, run = '', board = '', from }] = await Promise.all([find(turn), load()])
             if (turn !== this.#turn) return
-            const replay = await Replay.open(file, scene)
+            const replay = await Replay.open(file, scene).catch(error => { throw Object.assign(error, { unreadable: true }) })
             if (turn !== this.#turn) return
             this.#replay = replay
             this.#run = run
@@ -302,7 +321,7 @@ export class BreezyReplay extends HTMLElement {
     #show() {
         const by = this.#by, a = this.#replay.about, percent = x => `${x.toLocaleString(undefined, { maximumFractionDigits: 1 })}%`
         by.scenario.textContent = a.scenario
-        by.player.textContent = this.#player ? `${this.#player.player}, #${this.#player.rank}` : this.#host && `Hosted on ${this.#host}`
+        by.player.textContent = this.#name
         by.score.hidden = !a.curve.length
         by.unit.textContent = a.counted ? 'points' : '%'
         by.end.textContent = clock(a.duration_ms, 0)
@@ -439,10 +458,17 @@ export class BreezyReplay extends HTMLElement {
             setTimeout(() => URL.revokeObjectURL(url), 60000)
         })
         press('link', async () => {
-            const link = this.link
-            try { await navigator.clipboard.writeText(link); this.#tell(`Copied a link to ${clock(this.time * 1000)}`) } catch { this.#tell(link, 20000) }
+            const link = this.link, at = this.#moment
+            // Phones have a better place to send it from.
+            if (navigator.share && matchMedia('(pointer: coarse)').matches) return navigator.share({ title: document.title, url: link }).catch(() => {})
+            try { await navigator.clipboard.writeText(link); this.#tell(at ? `Copied a link to ${clock(at * 1000)}` : 'Copied a link to the replay') } catch { this.#tell(link, 20000) }
         })
-        press('app', () => { this.pause(); this.#tell('This needs the desktop game.', 8000, { href: '/download', text: 'Get it' }) })
+        press('app', () => {
+            this.pause()
+            // The link is followed after this.
+            by.app.href = `breezyaim://replay/${this.#run}${this.#moment ? `?t=${this.#moment}` : ''}`
+            this.#tell('This needs the newest desktop game.', 8000, { href: '/download', text: 'Get it' })
+        })
         press('full', () => document.fullscreenElement ? document.exitFullscreen() : this.requestFullscreen().catch(() => {}))
     }
 

@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { LINKED, RUN, chromium, root, site, sleep } from './browser.mjs'
+import { BEATEN, BOARD, GONE, LINKED, RUN, chromium, root, site, sleep } from './browser.mjs'
 import { ACT, Replay, load } from '../build/replay/engine.js'
 
 // The module by itself first: every sample, and files that aren't replays.
@@ -47,7 +47,10 @@ const click = async (x, y) => {
 }
 const press = async id => { const [x, y] = await middle(id); await click(x, y) }
 const go = async (where, ready = `!!${viewer}.about`) => { await send('Page.navigate', { url: page + where }); await until('the replay opens', `document.readyState === 'complete' && !!customElements.get('breezy-replay') && ${ready}`); await sleep(200) }
-const size = (width, height, mobile = false) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile })
+const size = async (width, height, mobile = false) => {
+    await send('Emulation.setTouchEmulationEnabled', { enabled: mobile })
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile })
+}
 
 try {
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -55,11 +58,16 @@ try {
         window.frames_ = 0; const draw = WebGL2RenderingContext.prototype.clear
         WebGL2RenderingContext.prototype.clear = function (...a) { frames_++; return draw.apply(this, a) }` })
     // A link to a moment of a run.
-    await go(`?run=${LINKED}&t=12.5`)
+    await go(`${LINKED}?t=12.5`)
     assert.ok(await run(`!('Suspending' in WebAssembly) && ${viewer}.playing && ${viewer}.time >= 12.5`))
-    assert.equal(await run('document.title'), 'Snapglide replay | BreezyAim')
     await until('the player shows', `${part('player')}.textContent === 'Ann, #1'`)
-    assert.equal(await run(`${part('app')}.href`), `breezyaim://replay/${LINKED}`)
+    assert.equal(await run('document.title'), 'Ann: 50.00% on Snapglide | BreezyAim')
+    // What the page says and does about the run.
+    const about = id => run(`document.getElementById('${id}')?.textContent`), href = id => run(`document.getElementById('${id}').getAttribute('href')`)
+    assert.deepEqual([await about('final'), await about('board'), await about('place'), await run(`document.getElementById('beaten').hidden`)], ['50.00%', 'Snapglide leaderboard', '#1', true])
+    assert.deepEqual([await href('board'), await href('play-app'), await href('play-web')], [`/leaderboards#${BOARD}`, `breezyaim://play/${LINKED}`, `/play/?run=${LINKED}`])
+    await run(`document.getElementById('same').click()`)
+    assert.deepEqual([await href('play-app'), await href('play-web')], [`breezyaim://play/${LINKED}/same-seed`, `/play/?run=${LINKED}&seed=same`])
     await key(' ', 'Space', 32, ' ')
     assert.equal(await run(`${viewer}.playing`), false)
     await shoot('replay')
@@ -79,13 +87,18 @@ try {
     assert.ok(Math.abs(await run(`${viewer}.time`) - half - .005) < .002, 'one step is 5 ms')
     await key('Home', 'Home', 36)
     assert.equal(await run(`${viewer}.time`), 0)
-    // Links have this moment in them, and lead back to it.
+    // Links have this moment in them, and lead back to it. At the end there is nothing left to see from there.
     await run(`${viewer}.time = 61`)
     await sleep(100)
-    assert.equal(await run(`${viewer}.link`), `${page}?run=${LINKED}&t=60`)
+    assert.equal(await run(`${viewer}.link`), `${page}${LINKED}`)
     await run(`${viewer}.time = 7.25`)
     await sleep(100)
-    assert.equal(await run(`${viewer}.link`), `${page}?run=${LINKED}&t=7.25`)
+    // The desktop game opens at the same moment. The copied link is the page's.
+    assert.equal(await run(`(() => { const a = ${part('app')}; a.addEventListener('click', e => e.preventDefault(), { once: true }); a.click(); return a.href })()`), `breezyaim://replay/${LINKED}?t=7.25`)
+    await run(`navigator.clipboard.writeText = async text => { window.copied = text }`)
+    await press('link')
+    assert.deepEqual(await run(`[copied, ${part('status')}.textContent]`), [`${page}${LINKED}?t=7.25`, 'Copied a link to 0:07.25'])
+    assert.equal(await run(`${viewer}.link`), `${page}${LINKED}?t=7.25`)
 
     // Slow motion, zoom, the mouse's path and the graphs.
     for (const id of ['slow', 'zoom', 'path', 'graph']) { await press(id); assert.equal(await run(`${part(id)}.getAttribute('aria-pressed')`), 'true', id) }
@@ -139,19 +152,53 @@ try {
     // On phones everything fits across, and the buttons are large enough.
     for (const [name, w, h] of [['phone', 390, 844], ['small-phone', 320, 568], ['sideways', 844, 390]]) {
         await size(w, h, true)
-        await go(`?run=${LINKED}&t=1m`.replace('1m', '0:20'))
+        await go(`${LINKED}?t=1m`.replace('1m', '0:20'))
         await shoot(name)
         const fit = await run(`({ wide: document.documentElement.scrollWidth, low: ${part('bar')}.getBoundingClientRect().bottom, small: [...${part('bar')}.querySelectorAll('button, select')].filter(b => b.offsetParent && b.offsetHeight < 40).map(b => b.id), picture: ${part('picture')}.clientHeight })`)
         assert.ok(fit.wide <= w && fit.low <= h && !fit.small.length && fit.picture >= 160, `${name}: ${JSON.stringify(fit)}`)
+        // Only a tall phone has room for more than the replay, and the game needs a mouse.
+        assert.equal(await run(`!!document.getElementById('run').offsetHeight`), name === 'phone')
+        assert.equal(await run(`document.getElementById('again').offsetParent`), null)
     }
     await size(1280, 800)
 
     // A run that is gone, and a link that was cut short.
+    const bad_ = `${part('card')}.classList.contains('bad')`, offered = () => run(`[...${viewer}.querySelectorAll('button, a')].filter(b => !b.hidden).map(b => b.textContent)`)
     for (const [id, why] of [['f'.repeat(32), 'There is no such run'], ['abc', 'This link is not to a replay']]) {
-        await go(`?run=${id}`, `${part('card')}.classList.contains('bad')`)
+        await go(id, bad_)
         assert.equal(await run(`${part('message')}.textContent`), why)
+        assert.deepEqual(await offered(), ['Open a file', 'Leaderboards'])
+        assert.ok(await run(`document.getElementById('run').hidden`))
     }
     await shoot('missing')
+    // One that its player has beaten leads to the better one, whether it is still kept or not.
+    await go(BEATEN)
+    await until('the better run is linked', `!document.getElementById('beaten').hidden && !document.getElementById('run').hidden`)
+    assert.deepEqual([await about('beaten'), await run(`document.getElementById('best').href`), await about('place')], ['Since beaten: 50.00%, #1', `${page}${LINKED}`, ''])
+    assert.equal(await run(`${part('player')}.textContent`), 'Ann')
+    await shoot('beaten')
+    await go(GONE, bad_)
+    assert.match(await run(`${part('message')}.textContent`), /^Ann has beaten this run/)
+    assert.deepEqual(await offered(), ['Watch their best, 50.00%', 'Open a file', 'Leaderboards'])
+    assert.deepEqual([await run(`document.getElementById('instead').href`), await href('boards')], [`${page}${LINKED}`, `/leaderboards#${BOARD}`])
+    await shoot('replaced')
+    // A server in trouble, and a run that this page is too old or too new for.
+    for (const [code, body, why, offers] of [[503, '{}', /Could not load this replay/, ['Try again', 'Open a file', 'Leaderboards']], [200, raw.with(3, 9), /newer version/, ['Open in app', 'Open a file', 'Leaderboards']]]) {
+        on('Fetch.requestPaused', ({ requestId }) => send('Fetch.fulfillRequest', { requestId, responseCode: code, body: Buffer.from(body).toString('base64') }))
+        await send('Fetch.enable', { patterns: [{ urlPattern: `*/api/runs/${LINKED}` }] })
+        await go(LINKED, bad_)
+        assert.match(await run(`${part('message')}.textContent`), why)
+        assert.deepEqual(await offered(), offers)
+        await shoot(`refused-${code}`)
+        await send('Fetch.disable')
+    }
+    // The leaderboard leads there and copies the same address.
+    await send('Page.navigate', { url: `${website.address}/leaderboards` })
+    await until('the leaderboard shows', `document.querySelectorAll('#entries tr').length === 1`)
+    await run(`navigator.clipboard.writeText = async text => { window.copied = text }; document.querySelector('#entries button').click()`)
+    await sleep(100)
+    assert.deepEqual(await run(`[copied, document.querySelector('#entries a').href, document.querySelector('#entries button').textContent]`), [`${page}${LINKED}`, `${page}${LINKED}`, 'Copied'])
+    await shoot('leaderboard')
     // Files on other sites. These answer without any network.
     const asked = [], sites = {
         'https://files.example/a%20run.breezy?v=1&w=2': { body: file },
@@ -225,7 +272,7 @@ try {
     assert.deepEqual(errors, [])
 
     // Lose the graphics card and get it back.
-    await go(`?run=${LINKED}&t=20`)
+    await go(`${LINKED}?t=20`)
     await run(`(() => { const gl = ${part('picture')}.getContext('webgl2'), lose = gl.getExtension('WEBGL_lose_context'); lose.loseContext(); setTimeout(() => lose.restoreContext(), 200) })()`)
     await sleep(700)
     const before = await run('frames_')

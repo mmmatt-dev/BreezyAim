@@ -86,12 +86,12 @@ fn Runs.abandon(mut runs: Runs, move saved: PausedRun, mut latest: Option<Row>) 
     latest = .Some(runs.save_played(saved.rules, a.look, a.run.score, a.events, "player", .Some(a.played))?)
 }
 
-/// Show a saved run as it looked, with the player's own keys and screen. True once it has played to the end.
-fn watch(home: str, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
+/// Show a saved run as it looked from `ms` on, with the player's own keys and screen. True once it has played to the end.
+fn watch(home: str, s: Saved, ms: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let look = s.meta.look()?
     look.localise(read_settings(home)?)
     let g = Game.open(look)?
-    let finished = play_back(mut g, s)?
+    let finished = play_back_from(mut g, s, ms)?
     Game.close(move g)?
     finished
 }
@@ -206,6 +206,18 @@ fn results(runs: Runs, row: Row, run: Run, entry: Entry) -> Results {
     Results { id: row.run.clone(), entry: setup, run: run.clone(), best: earlier.best, history: earlier.history }
 }
 
+/// One attempt at a scenario that isn't in the player's library, such as an older version that still has its leaderboard.
+fn Game.play_unlisted(mut g: Game, home: str, mut runs: Runs, q: BoardQueue, move rules: Rules) -> Option<Row>
+        needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let .Some(p) = attempt(mut g, rules, MODE_PLAY)? else { return .None }
+    if p.run.score.elapsed == 0 { return .None }
+    rules.sensitivity = p.sensitivity
+    rules.fov = p.fov
+    let row = runs.save_played(rules, p.look, p.run.score, p.events, "player", .Some(p.played))?
+    g.shelf.board.finished(q, home, runs, row)
+    .Some(row)
+}
+
 /// Make or update the link to a group and copy it, or stop it if `act` is `StopLink`. Returns what to say. Only `CopyLink` asks a logged out player to
 /// log in, if it takes that.
 fn Game.change_link(mut g: Game, name: str, act: Act) -> str
@@ -237,8 +249,9 @@ struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .No
     groups: Vec<GroupFile> = []
     /// The same for links to scenarios.
     scenarios: Vec<SharedScenario> = []
-    /// Links to a group or a scenario, to fetch once the window is open.
+    /// Links to a group, a scenario, or to play what a run was played on, to fetch once the window is open.
     links: Vec<str> = []
+    challenges: Vec<Challenge> = []
 }
 
 /// Enter follows the launch options. Explicit restarts override them for one attempt.
@@ -304,6 +317,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let paused: Option<PausedRun> = .None
     let incoming = launch.groups.clone()
     let links = launch.links.clone()
+    let challenges = launch.challenges.clone()
     let offers = launch.scenarios.clone()
     // Another scenario from a link takes the place of what the game was started with.
     let session_seed: Option<u64> = if launch.name.is_some() { launch.seed } else { .None }
@@ -316,7 +330,32 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             // The scorecard has settings of its own.
             save_changes(home, mut look, g.look)?
             if (try links.pop()).ok() is .Some(link) {
+                if linked_play(link) is .Some(to) {
+                    try { if g.challenge_from(home, to)? is .Some(c) { challenges.push(c) } } catch { Problem { message } => { error = message.clone() } }
+                    continue
+                }
                 try { match g.arrival(home, link)? { .Group { file } => { incoming.push(file.clone()) }, .Scenario { shared } => { offers.push(shared.clone()) }, .None => {} } } catch { Problem { message } => { error = message.clone() } }
+                continue
+            }
+            if (try challenges.pop()).ok() is .Some(c) {
+                let rules = c.saved.meta.rules
+                if find_tuned(home, rules)? is .Some(found) {
+                    // The tuning stays for this session, but isn't saved over the player's own.
+                    let key = found.0.member_key()
+                    start = .Some((key.clone(), found.1))
+                    session_seed = .None
+                    sent_seed = if c.same_seed { .Some((key.clone(), rules.seed)) } else { .None }
+                    list = catalogue(home, start)?
+                    g.shelf.select(0)
+                    selected = list.entries.find_index({ e => e.key == key }) ?? 0
+                    fixed = selected
+                    ready = true
+                } else {
+                    let seed = if c.same_seed { rules.seed } else { random_seed()? }
+                    try {
+                        if g.play_unlisted(home, mut runs, q, rules.scene().rules(seed, look)?)? is .Some(row) { latest = .Some(row); g.shelf.note = "Saved. This version isn't in your list" }
+                    } catch { Problem { message } => { error = message.clone() }, _ => ? }
+                }
                 continue
             }
             if (try offers.pop()).ok() is .Some(shared) {
@@ -413,7 +452,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     let path = if g.desk.is_empty() { g.clip.clone() } else { g.desk[0].window.dropped() }
                     try {
                         if linked_group(path)? is .Some(file) { incoming.push(file); continue }
-                        if is_shared(path) { g.watch_online(read_shared(path)?)?; continue }
+                        if is_shared(path) { g.watch_online(read_shared(path)?, 0)?; continue }
                         let added = import_scenario(home, path)?.member_key()
                         g.shelf.select(0)
                         list = catalogue(home, start)?
@@ -428,6 +467,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 .Link { at } => {
                     selected = at
                     let link = g.desk[0].window.take_link()
+                    if linked_play(link).is_some() { links.push(link); continue }
                     try {
                         match g.arrival(home, link)? {
                             .Group { file } => { incoming.push(file.clone()) }

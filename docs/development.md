@@ -68,9 +68,9 @@ python3 tests/updates.py   # on Linux and a Mac, offer it updates that it should
 - **Mac:** a disk image with the app and a link to Applications.
 - **Linux:** `server/public/install.sh` puts the game in `~/.local/bin` and adds it to the desktop's apps. The website serves the script for `curl | sh`, and the archive has a copy that installs what is beside it.
 
-Each registers `breezyaim:` links and `.breezy` files, which are replays or [scenario groups](scenario-groups.md#the-file). The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` and `src/scenario_links.blood` take only `breezyaim://replay/RUN`, `breezyaim://group/…` and `breezyaim://scenario/…`, because any web page can send one. They only fetch from our own server, and [links to built-in scenarios](scenario-groups.md#links) need no server at all. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)) or `src/group_file.blood` ([the same for groups](scenario-groups.md#what-the-game-checks-in-a-file)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after a replay and goes on to the scenario browser after a group or a scenario.
+Each registers `breezyaim:` links and `.breezy` files, which are replays or [scenario groups](scenario-groups.md#the-file). The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` and `src/scenario_links.blood` take only `breezyaim://replay/RUN`, which can end in `?t=12.5`, `breezyaim://play/RUN`, which can end in `/same-seed`, `breezyaim://group/…` and `breezyaim://scenario/…`, because any web page can send one. They only fetch from our own server, and [links to built-in scenarios](scenario-groups.md#links) need no server at all. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)) or `src/group_file.blood` ([the same for groups](scenario-groups.md#what-the-game-checks-in-a-file)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after a replay and goes on to the scenario browser after a group or a scenario. A `play` link opens the ready screen with the scenario and tuning of that run. The player's own tuning stays saved, and a version that isn't in their list still plays once.
 
-**Open in app** on the website's leaderboards and **Open in BreezyAim** on the pages of scenarios and groups use these links. **Watch** goes to `/replay/?run=RUN` instead, where the [replay viewer](#the-replay-viewer) gets the run from the server and checks it like the desktop game does. The server sends links from before the viewer, `/play/?replay=RUN`, there too.
+**Open in app** on the website's leaderboards and **Open in BreezyAim** on the pages of scenarios and groups use these links. **Watch** goes to `/replay/RUN` instead, where the [replay viewer](#the-replay-viewer) gets the run from the server and checks it like the desktop game does. The server sends older links, `/replay/?run=RUN` and `/play/?replay=RUN`, there too. **Play in browser** on that page goes to `/play/?run=RUN`, with `&seed=same` for the same seed. Games from before `play` links and `?t=` refuse both and say so, and the page mentions the newest version.
 
 An update on Windows replaces the game without running the installer, so the game registers `.breezy` itself the first time it is used after one. Keep `replay_type` in `src/update.blood` the same as `setup.iss`.
 
@@ -131,7 +131,7 @@ node tests/replay.mjs                      # try it in a headless Chromium
 - `src/embed.blood` is a replay on a page. It opens, checks, simulates, plays and draws with the same code as the game, so the page has no copy of any of that. `src/embed/exports.blood` has what the page can call. Those exports have a namespace of their own, which is how the module leaves out the rest of the game.
 - `replay/engine.js` makes the calls. It also runs in Node. Each replay gets an instance of its own, so a file that breaks one can't touch another.
 - `replay/viewer.js` is `<breezy-replay>`, the picture with its controls and graphs. `web/painter.js` draws, as it does for the browser version. It only asks for pictures while something moves and is on the screen.
-- `replay/index.html` and `page.js` are the page around it: choosing files, drag and drop, and links.
+- `replay/index.html` and `page.js` are the page around it: choosing files, drag and drop, links, and what to do with a run from the leaderboards.
 
 Any page on the website can show a replay:
 
@@ -155,7 +155,7 @@ A file can still waste time. The longest and busiest that we could make, ten min
 
 ### Previews in chats
 
-For `/replay/?run=RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags. It names players as the leaderboard does and says nothing about a run that is hidden or whose player left. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
+For `/replay/RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags, and the moment if the link has one. It names players as the leaderboard does and says nothing about a run that is hidden or whose player left. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
 
 The tests check it against the digest that the desktop game gives. After changing how it looks or draws, also try Firefox and Safari, which the test doesn't cover.
 

@@ -13,7 +13,7 @@ const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integ
 const TOOLS: [Tool; 55] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
-    Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run or a .breezy file that someone shared.", args: "run:string!" },
+    Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
     Tool { cli: "list", mcp: "list_scenarios", about: "List local tracking scenarios.", args: "" },
     Tool { cli: "families", mcp: "scenario_families", about: "Group related scenario versions.", args: "" },
     Tool { cli: "save-as", mcp: "save_scenario_as", about: "Save a standalone copy with its own scores. Omitted values use the current browser tuning.",
@@ -74,17 +74,17 @@ const TOOLS: [Tool; 55] = [
     Tool { cli: "delete-score", mcp: "delete_score", about: "Permanently delete the player's scores and replays on one leaderboard, or on all. Only a better score is uploaded there again. Runs on this computer stay. Ask the player first.", args: "scenario:string all:boolean restore:boolean" },
     Tool { cli: "export-account", mcp: "export_account", about: "Save everything the server has about the player, with their replays, in a new folder.", args: "path:string" },
     Tool { cli: "delete-account", mcp: "delete_account", about: "Permanently delete the player's account and everything the server has about them. Runs on this computer stay. Never do this unless the player asked for exactly this. Over MCP the player has to approve it in their app.", args: "confirm:string!" },
-    Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all.", args: "scenario:string" },
-    Tool { cli: "player", mcp: "player_profile", about: "Show a player's public profile: their best score on each leaderboard, its rank and the run ID of its replay. The rank is null below the top 100. Only works for players who made their profile public, which leaderboard entries mark with profile.", args: "player:string!" },
-    Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. A new personal best is submitted if the player has joined the leaderboards.", args: "scenario:string! seed:integer sensitivity:number fov:number" },
-    Tool { cli: "watch-online", mcp: "watch_online", about: "Check a run from a leaderboard, then watch it.", args: "run:string!" },
+    Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all. Each entry has the url of its replay, which others can watch in a browser and which the commands that look at a run also take. Add ?t=12.5 to it for a moment.", args: "scenario:string" },
+    Tool { cli: "player", mcp: "player_profile", about: "Show a player's public profile: their best score on each leaderboard, its rank, and the run ID and url of its replay. The rank is null below the top 100. Only works for players who made their profile public, which leaderboard entries mark with profile.", args: "player:string!" },
+    Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. A new personal best is submitted if the player has joined the leaderboards. Takes a scenario, or a link to a replay to play what it was played on, with same_seed for the same target movements.", args: "scenario:string! seed:integer same_seed:boolean sensitivity:number fov:number" },
+    Tool { cli: "watch-online", mcp: "watch_online", about: "Check a run from a leaderboard, by its ID or link, then watch it.", args: "run:string!" },
     Tool { cli: "check-board", mcp: "check_leaderboard", about: "Simulate every run on a leaderboard and list those whose score is wrong.", args: "scenario:string!" },
     Tool { cli: "publish", mcp: "publish_leaderboard", about: "Admins only. Open a leaderboard for a run's scenario, exactly as it was played.", args: "run:string!" },
     Tool { cli: "hide", mcp: "hide_run", about: "Admins only. Take a run off its leaderboard, or put it back.", args: "run:string! restore:boolean" },
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 69] = [
+const DETAILS: [(str, str); 72] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -102,7 +102,8 @@ const DETAILS: [(str, str); 69] = [
     ("duration", "Seconds the run lasts, 1 to 600. Speed doesn't change it"),
     ("seed", "Unsigned seed, random if omitted"), ("fov", "Horizontal field of view in degrees"),
     ("sensitivity", "Degrees per mouse count"), ("events", "JSON array of mouse inputs in timestamp order"),
-    ("run", "Saved run ID or latest. To look at a run that someone shared, the path of its .breezy file"), ("scenario", "Scenario name from list"),
+    ("first", "Run to compare, as for run"), ("second", "Run to compare it with"), ("same_seed", "Use the seed of the linked replay"),
+    ("run", "Saved run ID or latest. To look at someone else's run, the link to its replay on the leaderboards or the path of its .breezy file"), ("scenario", "Scenario name from list"),
     ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
     ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),
     ("allow_tearing", "Experimental. Less delay in full screen, but the picture tears. Turns Enhanced VSync off"),
@@ -257,7 +258,7 @@ fn taking(args: std.json.Value) -> Taking { if flag(args, "check") { .Look } els
 
 /// Everything that needs no window. `None` for a command that does.
 fn call(home: str, name: str, args: std.json.Value) -> Option<str>
-        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     let answer = match name {
         "list" => std.json.encode(library(home)?),
         "families" => std.json.encode(family_names(home)?),

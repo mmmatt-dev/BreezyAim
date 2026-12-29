@@ -832,7 +832,7 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
                         g.shelf.board.fetch(q, r.entry.variant, false)
                     }
                     .RefreshBoard => { g.shelf.board.fetch(q, r.entry.variant, true) }
-                    .WatchOnline | .Account | .LogIn | .Join => { return .Online { act: hot } }
+                    .WatchOnline | .CopyReplay | .Account | .LogIn | .Join => { return .Online { act: hot } }
                     .Share => { return .Share }
                     .CopyLink => { return .Link }
                     .ToList => { return .Library }

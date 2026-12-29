@@ -836,7 +836,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Update => { return .Update { at: at } }
             .Performance => { return .Performance { at: at } }
-            .Account | .LogIn | .Join | .WatchOnline => { return .Online { at: at, act: act } }
+            .Account | .LogIn | .Join | .WatchOnline | .CopyReplay => { return .Online { at: at, act: act } }
             .Groups => { g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
             .Filter { n } => {
                 g.shelf.select(n)

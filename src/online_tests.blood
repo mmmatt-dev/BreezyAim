@@ -73,6 +73,7 @@ test "a scrolled leaderboard keeps server ranks and watch the right run" {
     r.buttons(mut buttons)
     assert r.first() == 1
     assert hit(buttons, Place { x: 0.0, y: 0.0, s: 1.0 }, 350.0, 79.0) is .WatchOnline { n: 1 }
+    assert hit(buttons, Place { x: 0.0, y: 0.0, s: 1.0 }, 327.0, 79.0) is .CopyReplay { n: 1 }
     assert scroll(mut r.scroll, -1.0, r.count(), BOARD_ROWS) && r.first() == 0
 }
 
@@ -184,6 +185,8 @@ test "leaderboard watch keeps the browser visible while checking a replay" {
             g.online_action(list, 0, .WatchOnline { n: 0 })?
             assert g.canvas.eye.is_some() && g.shelf.board.open && g.shelf.board.board.is_some()
             assert g.shelf.board.loading == .None && !g.shelf.board.notice.is_empty()
+            g.online_action(list, 0, .CopyReplay { n: 0 })?
+            assert g.clip == "$SERVER/replay/invalid" && g.shelf.board.notice == "Copied a link to Player's replay"
         }
     } }
 }

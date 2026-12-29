@@ -2,7 +2,7 @@
 
 This is a prototype, hosted at https://breezyaim.com. `AIM_SERVER` points the game at another server.
 
-In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
+In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay, the chain beside it to copy a link to the [replay's page](#links-to-replays), or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
 Choose **Discord login** or **Steam login** under a leaderboard and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. There is no code to confirm. Logging in makes nothing public. To take part, choose **Join leaderboards** in the same place. Your saved personal bests upload at once and new ones as you play, and anyone can see them with their full replays. Under **Account** you can instead join with new runs only, hide your name, delete scores or leave. [Accounts and privacy](accounts.md) explains each of these.
 
@@ -24,11 +24,23 @@ Unless you have joined, nothing is submitted. If you logged in before joining be
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/s/…` and `/g/…` are the pages of [shared scenarios and groups](scenario-groups.md#links).
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. **Copy link** copies the address of its page. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/s/…` and `/g/…` are the pages of [shared scenarios and groups](scenario-groups.md#links).
 
 `/players/ID` is the page of a player who made their [profile public](accounts.md#public-profile), and names on the leaderboards link to it. It can be searched, filtered by difficulty and sorted by rank, date or scenario. `/api/players/ID` has the same as JSON. Ranks below 100 show as `100+`, because leaderboards list 100 runs.
 
 A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord or Steam ID and display name, and nothing else from there.
+
+## Links to replays
+
+Every run on a leaderboard has a page, `/replay/RUN_ID`. `?t=12.5` starts it at 12.5 seconds. [Watching in a browser](playing.md#watching-in-a-browser) has what players can do there. The older addresses `/replay/?run=RUN_ID` and `/play/?replay=RUN_ID` lead to it.
+
+A link always shows the same run, so what becomes of the run decides what becomes of the link:
+
+- **Beaten by the same player, but still in their best three:** the replay plays, and the page links to the better run.
+- **Beaten and no longer kept:** the page says so and offers the player's best on that leaderboard. For this the server remembers the run's ID, player and leaderboard, and nothing else (`replaced_runs`).
+- **Hidden, or its player was banned, left or deleted the score:** the page says that the replay isn't available, without saying why. If the run or player comes back, so does the link, except after deleting.
+
+The page, its preview in chats, the details at `/api/runs/RUN_ID/about` and the replay itself ask the same question every time, `VISIBLE` in `server/src/runs.ts`. Use it for anything new that shows a run. Pages aren't cached or listed in searches, so taking a run down works at once. Chats can keep a preview they already made.
 
 ## Keeping requests down
 
@@ -100,7 +112,7 @@ From `server/`, create the private replay bucket, apply `npx wrangler d1 migrati
 
 Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
 
-Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it.
+Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it. The same goes for `0007_replaced_runs.sql`, which remembers where [links to replays that are gone](#links-to-replays) should lead.
 
 ### The official server
 

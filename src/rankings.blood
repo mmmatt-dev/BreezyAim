@@ -66,7 +66,33 @@ fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
     let .Some(b) = r.board else { return }
     let first = r.first()
     for n in first..std.num.min(b.entries.len(), first + BOARD_ROWS) {
-        out.push(area(.WatchOnline { n: n }, 338.0, 73.0 + (n - first).to_f64() * 18.0, 37.0, 16.0))
+        let y = 73.0 + (n - first).to_f64() * 18.0
+        out.push(area(.CopyReplay { n: n }, 319.0, y, 17.0, 16.0))
+        out.push(area(.WatchOnline { n: n }, 338.0, y, 37.0, 16.0))
+    }
+}
+
+/// Two links of a chain, for a button that copies a link.
+fn Canvas.chain(mut c: Canvas, x: f64, y: f64) {
+    let points: Vec<(f64, f64)> = [(-1.7, 0.0), (1.7, 0.0)]
+    c.leaning(x, y, points)
+    for side in [-1.0f64, 1.0] {
+        points = [(side * 0.9, -2.1)]
+        for i in 0..=8u64 {
+            let turn = (i.to_f64() / 8.0 - 0.5) * std.f64.PI
+            points.push((side * (2.4 + 2.1 * std.f64.cos(turn)), 2.1 * std.f64.sin(turn)))
+        }
+        points.push((side * 0.9, 2.1))
+        c.leaning(x, y, points)
+    }
+}
+
+/// A thin stroke through these points around `x` and `y`, turned to lean to the right.
+fn Canvas.leaning(mut c: Canvas, x: f64, y: f64, points: Vec<(f64, f64)>) {
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        c.line(x + (a.0 + a.1) * 0.7071, y + (a.1 - a.0) * 0.7071, x + (b.0 + b.1) * 0.7071, y + (b.1 - b.0) * 0.7071, 1.1, ink(WHITE, SOLID))
     }
 }
 
@@ -81,9 +107,11 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
             .Account => "Account"
             .RefreshBoard => if r.pending { "Loading..." } else { "Refresh" }
             .WatchOnline => if b.act == r.loading { "Loading" } else { "Watch" }
+            .CopyReplay => ""
             _ => { continue }
         }
         c.chip(b, label, hot, b.act == r.loading || b.act is .Join)
+        if b.act is .CopyReplay { c.chain(b.x + b.w / 2.0, b.y + b.h / 2.0) }
     }
     if !r.notice.is_empty() { c.fit_note(202.0, 278.0, 172.0, cut(ascii(r.notice), 65), t.second) }
     else if r.step() is .Join {
@@ -94,7 +122,7 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     if r.pending && r.board.is_none() {
         for i in 0..6u64 {
             let y = 76.0 + i.to_f64() * 18.0
-            let bars: [(f64, f64); 4] = [(204.0, 13.0), (229.0, if i % 2 == 0 { 48.0 } else { 37.0 }), (306.0, 26.0), (342.0, 29.0)]
+            let bars: [(f64, f64); 4] = [(204.0, 13.0), (225.0, if i % 2 == 0 { 48.0 } else { 37.0 }), (289.0, 26.0), (342.0, 29.0)]
             for bar in bars {
                 c.pane(bar.0, y, bar.1, 7.0, 3.5, ink(WHITE, see_through(10)))
             }
@@ -112,19 +140,19 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
         return
     }
     c.note(203.0, 60.0, "Rank", t.muted)
-    c.note(229.0, 60.0, "Player", t.muted)
-    c.note_to(332.0, 60.0, if b.unit == "points" { "Points" } else { "Score" }, t.muted)
+    c.note(225.0, 60.0, "Player", t.muted)
+    c.note_to(315.0, 60.0, if b.unit == "points" { "Points" } else { "Score" }, t.muted)
     if b.entries.is_empty() { c.note_in(288.0, 140.0, "No scores yet. Be the first!", WHITE) }
     let first = r.first()
     for i in first..std.num.min(first + BOARD_ROWS, b.entries.len()) {
         let e = b.entries[i]
         let y = 78.0 + (i - first).to_f64() * 18.0
-        if i % 2 == 0 { c.pane(201.0, y - 5.0, 134.0, 16.0, 4.0, ink(WHITE, see_through(9))) }
+        if i % 2 == 0 { c.pane(201.0, y - 5.0, 116.0, 16.0, 4.0, ink(WHITE, see_through(9))) }
         c.note(204.0, y, "#${e.rank}", if e.rank == 1 { GOLD } else { t.second })
-        c.fit_note(229.0, y, 61.0, cut(ascii(e.player), 18), WHITE)
+        c.fit_note(225.0, y, 52.0, cut(ascii(e.player), 18), WHITE)
         let score = if b.unit == "points" { plain(round_to(e.score, 3)) } else { percent(e.score) }
-        let w = std.f64.min(39.0, width(BODY, score, NOTE))
-        c.fit_note(332.0 - w, y, w, score, t.main)
+        let w = std.f64.min(36.0, width(BODY, score, NOTE))
+        c.fit_note(315.0 - w, y, w, score, t.main)
     }
     c.scrollbar(377.5, 73.0, 178.0, first, BOARD_ROWS, b.entries.len())
     if b.entries.len() > BOARD_ROWS { c.note_in(288.0, 259.0, "${first + 1} - ${std.num.min(first + BOARD_ROWS, b.entries.len())} of ${b.entries.len()}", WHITE) }
@@ -339,15 +367,20 @@ fn Game.run_online_action(mut g: Game, id: str, act: Act)
         g.shelf.board.sync = true
         return
     }
-    let .WatchOnline { n } = act else { return }
     let .Some(b) = g.shelf.board.board else { return }
+    if act is .CopyReplay { n } {
+        g.share(o.replay_page(b.entries[n].run))?
+        g.shelf.board.notice = "Copied a link to ${b.entries[n].player}'s replay"
+        return
+    }
+    let .WatchOnline { n } = act else { return }
     let answer = g.request(o, .Replay { id: id.clone(), entry: b.entries[n].clone() }, "Checking replay")?
-    if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
+    if !g.closed && answer is .Replay { saved } { g.watch_online(saved, 0)? }
 }
 
-/// Someone else's run, with the player's own settings.
-fn Game.watch_online(mut g: Game, saved: Saved) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+/// Someone else's run from `ms` on, with the player's own settings.
+fn Game.watch_online(mut g: Game, saved: Saved, ms: u64) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     let mine = g.look.clone()
     defer { g.look = move mine }
-    let _ = play_back(mut g, saved)?
+    let _ = play_back_from(mut g, saved, ms)?
 }

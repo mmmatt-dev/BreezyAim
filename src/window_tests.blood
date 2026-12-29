@@ -549,6 +549,32 @@ test "the selected seed goes from history through the ready screen into a saved 
     } }
 }
 
+test "a link to play someone's run gives the same scenario, tuning and seed, even without that version in the list" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
+        let home = fresh("challenge")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        keep_scenario(home, test_range())?
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let first = Launch { name: .Some("Test range"), setup: Setup { speed: 1000.0, size: 133.3, shape: "sphere" }, seed: .Some(42), look: plain_look() }
+            keys(mut g, [RETURN, SPACE])
+            let .Some(theirs) = play_session(mut g, home, first)? else { fail Problem { message: "Expected a run" } }
+            let saved = Runs.open(home)?.load(theirs.run)?
+            for same in [true, false] {
+                g = Game.open(plain_look())?
+                keys(mut g, [SPACE, ESCAPE])
+                let .Some(mine) = play_session(mut g, home, Launch { setup: Setup {}, look: plain_look(), challenges: [Challenge { saved: saved.clone(), same_seed: same }] })? else { fail Problem { message: "Expected an attempt" } }
+                assert mine.run != theirs.run && mine.variant == theirs.variant && (mine.seed == theirs.seed) == same
+            }
+            std.sys.Fs.remove_tree("$home/scenarios")?
+            g = Game.open(plain_look())?
+            keys(mut g, [SPACE, ESCAPE])
+            let .Some(mine) = play_session(mut g, home, Launch { setup: Setup {}, look: plain_look(), challenges: [Challenge { saved: saved.clone(), same_seed: true }] })? else { fail Problem { message: "Expected an attempt" } }
+            assert mine.variant == theirs.variant && mine.seed == theirs.seed
+        }
+    } }
+}
+
 test "Escape pauses in Scenarios and Resume keeps the run across settings and browsing" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
         let home = fresh("resume-browser")?
@@ -1190,9 +1216,9 @@ test "a whole session: play, retry, choose from the list, replay" {
             assert g.scorecard(Runs.open(home)?, move r, true)? is .Retry
             assert g.look.fov == before && g.typed.is_empty()
             keys(mut g, [SPACE, ESCAPE])
-            assert play_back(mut g, saved)?
+            assert play_back_from(mut g, saved, 0)?
             keys(mut g, [ESCAPE, ESCAPE])
-            assert !play_back(mut g, saved)?
+            assert !play_back_from(mut g, saved, 0)?
         }
     } }
 }
