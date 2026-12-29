@@ -1,0 +1,10 @@
+/// What a server calls to check a replay. `src/verify.blood` does the work.
+namespace aim.verify
+
+/// Check a replay and write its summary, or `error: ` and why it was refused, to `out`. Returns how many bytes that took.
+@export("aim_verify") pub fn verify(raw: [u8], scene: [u8], mut out: [u8]) -> i32 {
+    let text = try { aim.check_replay(raw, scene)? } catch { aim.Problem { message } => { "error: $message" } }
+    let n = std.num.min(text.len(), out.len())
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_i32()
+}

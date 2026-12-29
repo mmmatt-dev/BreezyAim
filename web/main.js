@@ -4,12 +4,8 @@ import * as sound from './sound.js'
 import { open } from './window.js'
 
 const note = document.getElementById('note')
-/** The run to watch, when a leaderboard sent the visitor here. */
-const asked = new URLSearchParams(location.search), linked = asked.get('replay')
-/** The group to add, when its page did. */
-const group = asked.get('group')
-/** The leaderboard that the run is on, once we know. */
-let board = ''
+/** The group to add, when its page sent the visitor here. */
+const group = new URLSearchParams(location.search).get('group')
 
 /** Say why there is no game. */
 function stop(title, text) {
@@ -19,7 +15,6 @@ function stop(title, text) {
     p.textContent = text
     const again = Object.assign(document.createElement('button'), { textContent: 'Reload', onclick: () => location.reload() })
     note.append(h, p, again)
-    if (linked) note.append(' ', Object.assign(document.createElement('a'), { href: '/download', className: 'button', textContent: 'Get the desktop game' }))
     note.hidden = false
     document.getElementById('game').hidden = true
 }
@@ -32,7 +27,6 @@ const text = (at, n) => new TextDecoder().decode(bytes(at, n))
 
 /** Get something from the leaderboard server for the game. A size below zero means that it is why there is nothing. */
 async function ask(path) {
-    board = path.match(/^\/api\/boards\/([0-9a-f]+)/)?.[1] ?? board
     let why = 'Could not reach the leaderboard server'
     try {
         const answer = await fetch(path)
@@ -59,7 +53,7 @@ async function start() {
         aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
         aim_web_erase: (at, n) => files.erase(text(at, n)),
         aim_web_paths: () => files.paths(),
-        aim_web_linked: () => files.hold(new TextEncoder().encode(linked ?? (group ? `group/${group}` : ''))),
+        aim_web_linked: () => files.hold(new TextEncoder().encode(group ?? '')),
         aim_web_fetch: (at, n) => ask(text(at, n)),
     }
     for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
@@ -74,7 +68,7 @@ async function start() {
     memory = exports.memory
     const fine = await WebAssembly.promising(exports.aim_web_run)()
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')
-    if (linked) location.replace(`/leaderboards${board && `#${board}`}`); else location.href = 'files.html'
+    location.href = 'files.html'
 }
 
 start().catch(e => { console.error(e); stop('Something went wrong', `${e.message}. Your finished runs are saved.`) })

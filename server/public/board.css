@@ -15,15 +15,20 @@ main nav a[aria-current]:not(.button) { background: #ff5c9a; color: #17141f; }
 #search { margin-bottom: 8px; }
 #find { width: 100%; padding: 8px 14px; border: 3px solid #17141f; border-radius: 10px; background: #2e1f30; color: #fff; font: inherit; }
 #find::placeholder { color: #c9bbd3; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 12px; }
+.filters #find { flex: 1 1 220px; width: auto; }
+.filters select { flex: 0 1 auto; }
 main .levels { gap: 8px; margin-top: 12px; }
 .levels a { flex: 1; padding: 6px 12px; text-align: center; white-space: nowrap; }
-main nav[hidden] { display: none; }
+main nav[hidden], .filters[hidden] { display: none; }
 
 #board { margin-top: 28px; min-height: 260px; }
 #board h2 { margin: 0 0 8px; font: 25px/1.2 Titan, system-ui, sans-serif; overflow-wrap: anywhere; }
 #table[aria-busy=true] { opacity: .4; }
 #table td { padding-block: 9px; white-space: nowrap; }
 #table td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
+/* Names of scenarios break between words, unlike those of players, which can be one long word. */
+#table td.scenario { overflow-wrap: break-word; }
 #table th:first-child, #table td:first-child { width: 64px; }
 #table .score { text-align: right; font-variant-numeric: tabular-nums; }
 #table td.score { color: #3df27a; }
@@ -46,5 +51,9 @@ main nav[hidden] { display: none; }
     .types span, #table .date, #table .plain { display: none; }
     main .levels { gap: 6px; }
     .levels a { padding: 6px 4px; }
-    #table th:first-child, #table td:first-child { width: 48px; }
+    .filters select { flex: 1; }
+    #table th, #table td { padding-inline: 4px; }
+    #table td { font-size: 16px; }
+    #table .button { margin: 0; padding: 3px 8px; }
+    #table th:first-child, #table td:first-child { width: 44px; }
 }
