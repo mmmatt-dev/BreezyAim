@@ -5,13 +5,21 @@
 <title>BreezyAim leaderboards</title>
 <link rel="icon" href="/img/icon.png">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/board.css">
 <header><nav aria-label="Main"><a class="brand" href="/">BreezyAim</a><a href="/leaderboards" aria-current="page">Leaderboards</a><a href="/download">Download</a><a href="/play/">Play in browser</a></nav></header>
 <main>
 <h1>Leaderboards</h1>
-<p><label>Scenario <select id="board" disabled></select></label></p>
+<form id="search" hidden><input id="find" type="search" placeholder="Search scenarios" aria-label="Search scenarios" autocomplete="off"></form>
+<nav id="types" class="types" aria-label="Scenario"></nav>
+<p id="none" role="status" hidden>No scenarios match.</p>
+<nav id="levels" class="levels" aria-label="Difficulty" hidden></nav>
+<section id="board" aria-labelledby="name">
+<h2 id="name" hidden></h2>
 <p id="status" role="status">Loading…</p>
-<div class="scroll"><table id="table" hidden><thead><tr><th>Rank<th>Player<th>Score<th>Date<th>Replay</thead><tbody id="entries"></tbody></table></div>
+<p id="empty" hidden>No runs yet. <a href="/download">Get the game</a>, log in there and yours could be the first.</p>
+<table id="table" hidden><thead><tr><th>Rank<th>Player<th class="score">Score<th class="date">Date<th><span class="unseen">Replay</span></thead><tbody id="entries"></tbody></table>
 <p id="help" hidden><strong>Watch</strong> opens the replay in BreezyAim. If nothing happens, <a href="/download">install the game</a> first.</p>
+</section>
 </main>
 <script type="module" src="/board.js"></script>
 </html>
