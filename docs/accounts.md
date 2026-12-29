@@ -2,7 +2,7 @@
 
 You don't need an account to play. Runs, scores and settings are saved on your computer, and stay there whatever happens to an account. The game also sends [anonymous usage stats](usage-stats.md), which you can turn off. An account only says who you are. Joining the [online leaderboards](leaderboards.md) is a separate choice.
 
-Select **Account** at the top of the scenario browser to log in, join or leave the leaderboards, hide your name, see and delete your scores, export your data or delete your account. The website has the same explanation for players at `/privacy`.
+Open the **Leaderboard** tab in the scenario browser to log in. **Account** then appears at the bottom of it, where you can join or leave the leaderboards, hide your name, see and delete your scores, export your data or delete your account. The website has the same explanation for players at `/privacy`.
 
 ## What goes where
 

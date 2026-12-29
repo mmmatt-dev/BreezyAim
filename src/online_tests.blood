@@ -104,9 +104,6 @@ test "leaderboard controls work without local scores, and the next step is alway
             g.typed.push(tap(550.0, 644.0))
             assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
             g.shelf.board = Rankings {}
-            let p = page_place(g.canvas)
-            g.typed.push(tap(p.x + 330.0 * p.s, p.y + 12.0 * p.s))
-            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
             // Going back opens no browser and leaves the player logged out.
             keys(mut g, [ESCAPE])
             g.account_page(Online { home: "/nowhere", server: "http://127.0.0.1:9" })?

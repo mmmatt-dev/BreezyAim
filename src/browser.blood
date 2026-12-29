@@ -176,9 +176,6 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     if s.paused.is_empty() && s.update is .Some(u) { out.push(Button { act: .Update, x: 341.0, y: 2.0, w: 126.0, label: "Update to ${u.version}" }) }
     if s.paused.is_empty() && TIMED { out.push(Button { act: .Performance, x: if s.update.is_some() { 247.0 } else { 379.0 }, y: 2.0, w: 88.0, label: "Benchmark" }) }
     if !(std.os.target() is .Wasm) {
-        // Left of whatever else is up there.
-        let left = if !s.paused.is_empty() { 365.0 } else if s.update.is_some() { if TIMED { 247.0 } else { 341.0 } } else if TIMED { 379.0 } else { 473.0 }
-        out.push(Button { act: .Account, x: left - 82.0, y: 2.0, w: 76.0, label: "Account" })
         for online in [false, true] { out.push(score_tab(online)) }
     }
     if s.board.open { s.board.buttons(mut out) }
