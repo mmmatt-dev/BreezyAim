@@ -4,7 +4,7 @@
 namespace aim
 
 /// Where the leaderboards are. `AIM_SERVER` names another.
-const SERVER: str = "https://breezyaim.mmmattaus.workers.dev"
+const SERVER: str = "https://breezyaim.com"
 const LOGIN_WAIT_MS: u64 = 600000
 const LOGIN_ASK_MS: u64 = 2000
 
@@ -26,8 +26,11 @@ fn is_local(server: str) -> bool {
     false
 }
 
-/// The header with this server's token. Each server has its own, so that none is ever sent another's.
-fn Online.token_path(o: Online) -> str { "${o.home}/online/${sha(o.server)[0..16]}.header" }
+/// Both official addresses serve the same Worker. Keep the original key for logins and pending uploads.
+fn Online.token_path(o: Online) -> str {
+    let key = if o.server == "https://breezyaim.com" { "https://breezyaim.mmmattaus.workers.dev" } else { o.server.clone() }
+    "${o.home}/online/${sha(key)[0..16]}.header"
+}
 
 /// A file that other users of this computer cannot read.
 fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {

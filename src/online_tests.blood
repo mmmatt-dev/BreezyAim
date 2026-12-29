@@ -9,6 +9,17 @@ test "only https servers and this computer are accepted" {
     }
 }
 
+test "only the official domain inherits the original desktop login" {
+    let old = Online { home: "/h", server: "https://breezyaim.mmmattaus.workers.dev" }
+    let current = Online { home: "/h", server: SERVER.clone() }
+    assert current.server == "https://breezyaim.com"
+    assert current.token_path() == "/h/online/4b38e1ccbddacfde.header"
+    assert current.token_path() == old.token_path()
+    for other in ["https://breezyaim.com.example.org", "https://breezyaim.com:8443", "https://breezyaim.com/other"] {
+        assert current.token_path() != Online { home: "/h", server: other.clone() }.token_path()
+    }
+}
+
 test "a submitted replay keeps the run and nothing about the player's computer" {
     provide { std.sys.Host } {
         let runs = Runs { folder: "tests/runs" }
