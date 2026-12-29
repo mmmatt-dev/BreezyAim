@@ -84,6 +84,16 @@ Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after lo
 
 [Releasing a version](development.md#releasing-a-version) fills the releases bucket. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
 
+### Stopping floods before the Worker
+
+The Worker's own limit saves the database and buckets, but Cloudflare still counts each request that it refuses. A rate limiting rule on your domain stops those first. In the Cloudflare dashboard, open the domain, then **Security > Security rules**, and create a rate limiting rule. A free domain can have one:
+
+- **If** (edit the expression): `starts_with(http.request.uri.path, "/")`
+- **Counting** by IP address, 100 requests in 10 seconds
+- **Then** block, for 10 seconds
+
+It only covers your domain, not the `workers.dev` address.
+
 ### Upgrading an existing leaderboard
 
 From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
