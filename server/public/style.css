@@ -9,6 +9,7 @@ nav a { padding: 6px 12px; border-radius: 10px; color: #fff; text-decoration: no
 nav a:hover { background: #574660; }
 nav a[aria-current] { background: #17141f; color: #3df27a; }
 nav .brand { margin-right: auto; color: #ff5c9a; font-family: Titan, system-ui, sans-serif; }
+nav svg { display: block; width: 22px; height: 22px; fill: currentColor; }
 main { max-width: 860px; margin: 24px auto; padding: 28px 32px; background: #392a42; border: 3px solid #17141f; border-radius: 18px; }
 h1 { margin: 0 0 16px; font: 30px/1.2 Titan, system-ui, sans-serif; color: #ff5c9a; }
 h2 { margin: 28px 0 8px; font-size: 20px; line-height: 1.3; }

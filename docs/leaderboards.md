@@ -1,6 +1,6 @@
 # Online leaderboards
 
-This is a prototype, hosted at https://breezyaim.mmmattaus.workers.dev. `AIM_SERVER` points the game at another server.
+This is a prototype, hosted at https://breezyaim.com. `AIM_SERVER` points the game at another server.
 
 In the desktop scenario browser, select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
