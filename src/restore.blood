@@ -14,7 +14,6 @@ struct Held { path: str, part: u64, size: u64, sha256: str }
 struct Opened { path: str, zip: ZipIn, note: BackupNote, files: Vec<Held> = [], unknown: u64 = 0 }
 
 fn read_backup(path: str) -> Opened needs { std.sys.Fs } fails { Problem } {
-    if std.os.target() is .Wasm { refuse("Restore backups in the desktop game")? }
     let name = std.text.lower(path)
     if !name.ends_with(BACKUP) && !name.ends_with(".zip") { refuse("Expected a $BACKUP file")? }
     try { open_backup(path)? } catch {

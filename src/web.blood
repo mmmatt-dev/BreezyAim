@@ -15,8 +15,21 @@ shareable extern service Browser {
     /// Find a saved file. Its size, or -1. `take` then copies it out.
     fn find(path: [u8]) -> f64 = "aim_web_find"
     fn take(mut out: [u8]) = "aim_web_take"
-    fn store(path: [u8], bytes: [u8]) = "aim_web_store"
-    fn erase(path: [u8]) = "aim_web_erase"
+    /// Save a file. This and the other two that change files return `KEPT`, or why it isn't saved.
+    fn store(path: [u8], bytes: [u8]) -> i32 = "aim_web_store"
+    fn erase(path: [u8]) -> i32 = "aim_web_erase"
+    fn move_to(path: [u8], to: [u8]) -> i32 = "aim_web_move"
+    /// Open a file to read parts of it, and `length` says how long it is. Below zero if there is none.
+    fn open(path: [u8]) -> i32 = "aim_web_open"
+    fn length(file: i32) -> f64 = "aim_web_length"
+    /// Fill `out` from `at`. How many bytes there were, or -1 if it can't be read any more.
+    fn read(file: i32, at: f64, mut out: [u8]) -> i32 = "aim_web_read"
+    /// Make a file outside the library, for the player to download, and add to its end.
+    fn create(path: [u8]) -> i32 = "aim_web_create"
+    fn write(file: i32, bytes: [u8]) = "aim_web_write"
+    fn close(file: i32) = "aim_web_close"
+    /// What the files page asked for, as JSON.
+    fn answer(text: [u8]) = "aim_web_answer"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
     /// A link that the page's address asks to open, as `breezyaim://` has it, such as `group/ID` or `play/RUN`, for `take`. How many bytes, or 0 for none.
@@ -132,8 +145,48 @@ fn is_shared_now(path: str) -> bool { path.starts_with("$WEB_HOME/online/") }
 /// Whether memory has the newest of it. A worker starts with nothing there.
 fn in_memory(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { !is_shared_now(path) && std.sys.Fs.exists(path)? }
 
+/// Files that the player picked, or gets as a download, by name. They are never in the library, and never in memory as a whole.
+const OUTSIDE: str = "/outside/"
+
+/// Files that can be many or large. Only their names are in memory.
+fn by_name(path: str) -> bool {
+    path.starts_with(OUTSIDE) || path.starts_with("$WEB_HOME/backups/") || path.starts_with("$WEB_HOME/pictures/") || path.starts_with("$WEB_HOME/runs/") && !path.ends_with(".json") && !path.ends_with(".jsonl")
+}
+
+const KEPT: i32 = 0
+const NO_ROOM: i32 = 1
+
+/// As a full disk and a broken one say it on Linux.
+fn page_kept(answer: i32, path: str) fails { std.sys.IoError } {
+    if answer != KEPT { fail std.sys.IoError { kind: .Other { code: if answer == NO_ROOM { 28 } else { 5 } }, path: path.clone() } }
+}
+
+/// Descriptors from here on are the page's, and the ones below are of files in memory.
+const PAGE_FILES: i32 = 1048576
+
+/// The page's number for a file, or `None` if it is in memory.
+fn of_page(fd: std.os.Fd) -> Option<i32> { let raw = fd.borrow().raw_fd(); if raw >= PAGE_FILES { .Some(raw - PAGE_FILES) } else { .None } }
+
+fn file_stat(len: u64) -> std.sys.Stat { std.sys.Stat { kind: .File, len: len, modified: std.time.Timestamp { ns: 0 }, inode: 0 } }
+
+fn page_open(path: str) -> std.os.Fd needs { Browser } fails { std.sys.IoError } {
+    let file = Browser.open(std.bytes.of_str(path))
+    if file < 0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+    std.os.from_raw(PAGE_FILES + file)
+}
+
+fn page_read(file: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { Browser } fails { std.sys.IoError } {
+    let all = Browser.length(file).to_u64()
+    if at >= all || len == 0 { return 0 }
+    let out = Vec.filled<u8>(std.num.min(len, all - at), 0)
+    let n = Browser.read(file, at.to_f64(), mut out)
+    if n < 0 { fail std.sys.IoError { kind: .Other { code: 5 }, path: "" } }
+    into.push_bytes(out.view_of()[..n.to_u64()])
+    n.to_u64()
+}
+
 /// Files in memory that the browser also keeps. Runs stay out of memory, as there can be thousands: only their
-/// names are here, and `read` fetches the run asked for.
+/// names are here, and the page has the bytes of the ones that are open.
 layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
         if path == PAGE_REPLIES { return taken(Browser.replies().to_u64()) }
@@ -144,12 +197,44 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     }
     fn exists(path: str) -> bool fails { std.sys.IoError } { in_memory(path)? || !only_in_memory(path) && Browser.find(std.bytes.of_str(path)) >= 0.0 }
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
-        if how is .Read && path.ends_with(".aat") { std.sys.Fs.write(path, saved(path)?)? }
+        if by_name(path) && (how is .Read || how is .ReadNonBlock) { return page_open(path)? }
         std.sys.Fs.open(path, how)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let name = path.display_safe()
+        if name.starts_with(OUTSIDE) && how is .CreateNew { return std.os.from_raw(PAGE_FILES + Browser.create(std.bytes.of_str(name))) }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if !by_name(path) { return std.sys.Fs.stat(path)? }
+        let file = Browser.open(std.bytes.of_str(path))
+        if file < 0 { return std.sys.Fs.stat(path)? }
+        let len = Browser.length(file).to_u64()
+        Browser.close(file)
+        file_stat(len)
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { if of_page(fd) is .Some(file) { file_stat(Browser.length(file).to_u64()) } else { std.sys.Fs.stat_fd(fd)? } }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { if of_page(fd) is .Some(file) { Browser.length(file).to_u64() } else { std.sys.Fs.size(fd)? } }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if of_page(fd) is .Some(file) { page_read(file, at, len, mut into)? } else { std.sys.Fs.read_at(fd, at, len, mut into)? }
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { if of_page(fd) is .Some(file) { Browser.write(file, bytes) } else { std.sys.Fs.write_all(fd, bytes)? } }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { if of_page(fd).is_none() { std.sys.Fs.sync(fd, how)? } }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        if of_page(fd) is .Some(file) { let _ = std.os.into_raw(move fd); Browser.close(file) } else { std.sys.Fs.close(move fd)? }
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        page_kept(Browser.move_to(std.bytes.of_str(from), std.bytes.of_str(to)), to)?
+        std.sys.Fs.rename(from, to)?
     }
     /// How `write_atomic` ends, so this is where a file is really saved.
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
         let path = to.display_safe()
+        if path.starts_with(OUTSIDE) {
+            page_kept(Browser.move_to(std.bytes.of_str(from.display_safe()), std.bytes.of_str(path)), path)?
+            std.sys.Fs.write(path, [])?
+            return
+        }
         let bytes = std.sys.Fs.read(from.display_safe())?
         if path == WEB_REPORT { Browser.report(bytes); std.sys.Fs.remove(from.display_safe())?; return }
         if path == PAGE_BOARD_JOB || path == PAGE_RUN_JOB {
@@ -157,25 +242,30 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
             std.sys.Fs.remove(from.display_safe())?
             return
         }
-        if !only_in_memory(path) { Browser.store(std.bytes.of_str(path), bytes) }
+        if !only_in_memory(path) { page_kept(Browser.store(std.bytes.of_str(path), bytes), path)? }
         std.sys.Fs.rename_os(from, to)?
-        if path.ends_with(".aat") { std.sys.Fs.write(path, [])? }
+        if by_name(path) { std.sys.Fs.write(path, [])? }
     }
     fn remove(path: str) fails { std.sys.IoError } {
         // Another tab may have made it.
         if is_shared_now(path) { let _ = (try std.sys.Fs.remove(path)).ok() } else { std.sys.Fs.remove(path)? }
-        Browser.erase(std.bytes.of_str(path))
+        page_kept(Browser.erase(std.bytes.of_str(path)), path)?
+    }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        let name = path.display_safe()
+        if name.starts_with(OUTSIDE) { page_kept(Browser.erase(std.bytes.of_str(name)), name)?; return }
+        std.sys.Fs.remove_os(path)?
     }
     ..
 }
 
-/// Bring what the browser has kept into memory, and import the scenarios and groups left in the inbox by the files page.
+/// Bring what the browser has kept into memory, or only the names of what can be large.
 fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$WEB_HOME/runs")?
     std.sys.Fs.make_dir_all(PAGE_FOLDER)?
     for path in std.text.from_utf8_lossy(taken(Browser.paths().to_u64())).lines() {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? WEB_HOME)?
-        std.sys.Fs.write(path, if path.ends_with(".aat") { [] } else { saved(path)? })?
+        std.sys.Fs.write(path, if by_name(path) { [] } else { saved(path)? })?
     }
 }
 

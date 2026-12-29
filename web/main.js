@@ -47,12 +47,22 @@ function login(what, gone) {
     }).finally(() => channel.close())
 }
 
+/** Take what was dropped on the game. The files page opens backups and shared replays. */
+async function add(list) {
+    const said = await files.add(list)
+    if (!said.later.length) return said
+    await files.pass(said.later[0]).catch(console.warn)
+    location.href = 'files.html#dropped'
+    return {}
+}
+
 async function start() {
     if (!WebAssembly.Suspending) return stop('Your browser is too old for this', 'BreezyAim needs WebAssembly JSPI. Use a current desktop version of Chrome or Edge.')
     const [scene, room, paint] = await Promise.all(['scene.vert', 'room.vert', 'scene.frag'].map(async name => (await fetch(name)).text()))
-    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory, bytes, text, keep: files.store, add: files.add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
+    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory, bytes, text, keep: files.store, add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
     await files.open()
+    if (!await files.playing()) return stop('A backup is being restored', 'Wait until it is done in the other tab, then reload.')
     // Reloading later is for playing, not for opening the link again.
     if (linked) history.replaceState(null, '', location.pathname)
     const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
@@ -66,6 +76,7 @@ async function start() {
         aim_web_replies: () => held(away.take()),
         aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
     }, 'aim_web_run')
+    if (!fine && /No space left/.test(lines.at(-1))) return stop('This browser has no more room', 'The last thing could not be saved, but everything before it is. Make room on the disk, then reload. Under Files you can back up what you have.')
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')
     location.href = 'files.html'
 }

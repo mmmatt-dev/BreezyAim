@@ -1,0 +1,54 @@
+/// What the files page of the browser version asks for, over files in memory. `tests/files.mjs` tries the page itself.
+namespace aim
+
+/// A backup of the library in memory, as if it came from `system`.
+priv fn from_system(system: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let made = std.json.decode<BackedUp>(web_back_up(true)?) ?? { fail Problem { message: "No answer" } }
+    let o = read_backup(made.path)?
+    let to = "$OUTSIDE$system$BACKUP"
+    let file = std.sys.AtomicFile.create(to, 0o600)?
+    let zip = ZipOut {}
+    let went = try {
+        for f in o.files { zip.put(file, f.path, o.read(f)?, true)? }
+        zip.put(file, BACKUP_NOTE, std.bytes.of_str(std.text.from_utf8_lossy(o.zip.read(BACKUP_NOTE, MOST_BACKUP_NOTE)?).replace("\"system\":\"${system_name()}\"", "\"system\":\"$system\"")), true)?
+        zip.finish(file)?
+        true
+    } catch { Problem { .. } | std.sys.IoError { .. } => false }
+    if !went { std.sys.AtomicFile.abort(move file); fail Problem { message: "Could not write $system" } }
+    std.sys.AtomicFile.commit(move file)?
+    // Every backup of a second has the same name.
+    std.sys.Fs.remove(made.path)?
+    to
+}
+
+priv fn look(path: str, display: bool, how: Taking) -> WebRestore needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    std.json.decode<WebRestore>(web_restore(path, display, how)?) ?? { fail Problem { message: "No answer" } }
+}
+
+test "display settings only come along from the same kind of place, and only if the player asks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, std.sys.Env.Fixed(alone(WEB_HOME)) } {
+            std.sys.Fs.make_dir_all(WEB_HOME)?
+            let theirs = Look.defaults()
+            theirs.numbers[FPS_LIMIT] = 240
+            theirs.numbers[DPI] = 1600
+            write_settings(WEB_HOME, theirs)?
+            let near = from_system(system_name())?
+            let far = from_system("elsewhere")?
+            std.sys.Fs.remove("$WEB_HOME/settings.json")?
+
+            let r = look(far, true, .Look)?
+            assert !r.display && r.system == "elsewhere" && r.left_out == ["Display settings"] && r.lines == ["Settings: 1 new"] && !r.idle && !r.clashes
+            let _ = look(far, true, .Keep)?
+            let mine = read_settings(WEB_HOME)?
+            assert mine.numbers[DPI] == 1600 && mine.numbers[FPS_LIMIT] == Look.defaults().numbers[FPS_LIMIT]
+            assert look(far, false, .Look)?.idle
+
+            r = look(near, false, .Look)?
+            assert r.display && r.left_out == ["Display settings"] && r.idle
+            r = look(near, true, .Keep)?
+            assert r.left_out.is_empty() && !r.idle
+            assert read_settings(WEB_HOME)?.numbers[FPS_LIMIT] == 240
+        }
+    }
+}

@@ -1,0 +1,73 @@
+/// Backups and shared replays for the files page of the browser version. `src/backup.blood`, `src/restore.blood` and `src/sharing.blood`
+/// do the work, exactly as on a desktop, over the files of `PageFs`.
+///
+/// The page hands over what the player picked as a file in `OUTSIDE`, and gets what it downloads the same way. Nothing leaves the computer.
+namespace aim
+
+/// Back up everything here, or everything but the runs, to a file for the player to download.
+fn web_back_up(runs: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let chosen = Chosen.all()
+    chosen.on[PART_RUNS] = runs
+    std.sys.Fs.make_dir_all(OUTSIDE)?
+    std.json.encode(back_up(WEB_HOME, chosen, .Some("${OUTSIDE}breezyaim-${run_stamp()[..15]}$BACKUP"))?)
+}
+
+/// What the page shows before and after a restore.
+@derive(std.Json)
+struct WebRestore {
+    report: RestoreReport
+    /// One for each part, in words.
+    lines: Vec<str>, clashes: bool, idle: bool
+    /// The kind of computer that it was made on, as the backup claims.
+    system: str
+    /// Parts of the backup that stay out of it.
+    left_out: Vec<str>
+    /// It has display settings from a browser, which would fit here.
+    display: bool
+}
+
+/// Display settings are only offered from another browser. A desktop's are about its monitor and graphics card, and its pictures aren't here.
+/// Benchmarks never come along, since the browser version has none.
+fn web_restore(path: str, display: bool, how: Taking) -> str needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let o = read_backup(path)?
+    let has = o.parts()
+    let fits = has.on[PART_COMPUTER] && o.note.system == system_name()
+    let chosen = Chosen.portable()
+    chosen.on[PART_COMPUTER] = fits && display
+    let r = restore(WEB_HOME, o, chosen, how)?
+    // Reads the new runs into the index, so that the game opens as quickly as ever.
+    if r.saved { let _ = Runs.open(WEB_HOME)? }
+    let out = WebRestore { report: r.clone(), lines: [], clashes: r.clashes(), idle: r.idle(), system: tidy_name(o.note.system), left_out: [], display: fits }
+    for t in r.parts { out.lines.push(t.line()) }
+    for i in 0..PARTS.len() { if has.on[i] && !chosen.on[i] { out.left_out.push(PARTS[i].name.clone()) } }
+    std.json.encode(out)
+}
+
+@derive(std.Json) struct WebShared { path: str }
+
+/// Write one saved run to a file for others.
+fn web_share(run: str) -> str needs { std.sys.Fs, Browser } fails { Problem, std.sys.IoError } {
+    if !valid_run_id(run) { refuse("There is no such run")? }
+    let raw = saved("$WEB_HOME/runs/$run.aat")?
+    let s = if is_old(raw) { open_old(run, raw)? } else {
+        let head = read_head(raw)?
+        let scene = scene_path("$WEB_HOME/runs", head.scene)
+        // Only this one, where the others need the whole library.
+        std.sys.Fs.make_dir_all("$WEB_HOME/runs/scenarios")?
+        let text = saved(scene) ?? { fail Problem { message: "The scenario of this run is missing" } }
+        std.sys.Fs.write(scene, text)?
+        open_replay(run, raw, head, read_scene("$WEB_HOME/runs", head.scene)?)?
+    }
+    let path = "$OUTSIDE${s.file_stem()}$SHARED"
+    std.sys.Fs.make_dir_all(OUTSIDE)?
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    try { std.sys.AtomicFile.write_all(file, s.shared()?)? } catch {
+        Problem { message } => { std.sys.AtomicFile.abort(move file); fail Problem { message: message.clone() } }
+        std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } }
+    }
+    std.sys.AtomicFile.commit(move file)?
+    std.json.encode(WebShared { path: path })
+}
+
+/// What went wrong, for the page.
+fn web_problem(why: str) -> str { "{\"error\":${std.json.encode(why)}}" }

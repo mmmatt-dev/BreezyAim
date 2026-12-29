@@ -2,7 +2,7 @@
 import * as files from './files.js'
 
 const encoder = new TextEncoder(), decoder = new TextDecoder()
-const SUSPEND = ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'ask', 'login', 'job']
+const SUSPEND = ['sleep', 'wait', 'frame', 'grab', 'ask', 'login', 'job', ...files.WAITING]
 /** As much as the installed game takes. */
 const MOST = 4194304
 
@@ -42,11 +42,7 @@ export const calls = (log, patient = act => act()) => ({
     aim_web_zone: ms => -60 * new Date(ms).getTimezoneOffset(),
     aim_web_random: (at, n) => { crypto.getRandomValues(bytes(at, n)) },
     aim_web_log: (at, n) => log(text(at, n)),
-    aim_web_find: (at, n) => files.find(text(at, n)),
-    aim_web_take: (at, n) => { bytes(at, n).set(files.held()) },
-    aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
-    aim_web_erase: (at, n) => files.erase(text(at, n)),
-    aim_web_paths: () => files.paths(),
+    ...files.calls({ bytes, text }),
     aim_web_origin: () => held(location.origin),
     aim_web_ask: (at, n, from, size) => { const what = text(at, n), body = bytes(from, size).slice(); return patient(gone => ask(what, body, gone)) },
 })

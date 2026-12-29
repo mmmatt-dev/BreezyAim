@@ -133,7 +133,7 @@ def upload_web():
         if not (folder / code).exists(): sys.exit('Build them first with tools/web.py --no-serve')
     # Each page last, so that it never asks for a file that isn't there yet. The server knows the types.
     for folder, where, _ in folders:
-        for path in sorted(folder.iterdir(), key=lambda p: p.name == 'index.html'): put(f'{where}/{path.name}', 'application/octet-stream', path)
+        for path in sorted(folder.iterdir(), key=lambda p: p.suffix == '.html'): put(f'{where}/{path.name}', 'application/octet-stream', path)
 
 
 def output(*words):

@@ -484,9 +484,8 @@ fn Canvas.technique(mut c: Canvas, r: Results, chart: Chart, hot: Act) {
 fn result_buttons() -> Vec<Button> {
     let out = [scenarios_button(MODE_SESSION)
         Button { act: .Open, x: 396.0, y: 310.5, w: 92.0, label: "Watch replay" }
-        Button { act: .Apply, x: 496.0, y: 310.5, w: 112.0, label: "Retry  [Enter]" }]
-    // A browser would have to download the file.
-    if !(std.os.target() is .Wasm) { out.push(Button { act: .Share, x: 273.0, y: 313.0, w: 64.0, h: 17.0, label: "Share replay" }) }
+        Button { act: .Apply, x: 496.0, y: 310.5, w: 112.0, label: "Retry  [Enter]" }
+        Button { act: .Share, x: 273.0, y: 313.0, w: 64.0, h: 17.0, label: "Share replay" }]
     out.push(Button { act: .CopyLink, x: 343.0, y: 313.0, w: 47.0, h: 17.0, label: "Copy link" })
     out
 }
