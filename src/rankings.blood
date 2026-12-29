@@ -196,6 +196,7 @@ enum Request {
     Join { saved: bool }
     Leave
     Name { hide: bool }
+    Profile { on: bool }
     Scores
     DeleteScores { board: str }
     Restore { board: str }
@@ -244,6 +245,7 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Join { saved } => { if o.join(saved)?.banned { fail Problem { message: "This account is banned" } }; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
         .Leave => { let _ = o.leave()?; .Message { text: "The leaderboards are off. Your scores are out of sight." } }
         .Name { hide } => { let a = o.change("{\"anonymous\":$hide}")?; .Message { text: "Leaderboards now show you as ${a.shown_as}." } }
+        .Profile { on } => { let a = o.change("{\"profile\":$on}")?; .Message { text: if a.profile { "Your profile is public at ${o.profile_page(a)}" } else { "Your profile is off. Its link no longer works." } } }
         .Scores => .Scores { all: o.submissions()? }
         .DeleteScores { board } => { let _ = o.delete_scores(board)?; .Message { text: "Deleted from the server. Your runs on this computer are still here." } }
         .Restore { board } => { let _ = o.restore_score(board)?; .Message { text: "Your saved best can go up again." } }

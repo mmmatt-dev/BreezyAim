@@ -310,7 +310,7 @@ fn Online.check_board(o: Online, id: str) -> Checked needs { std.sys.Fs, std.sys
 /// The commands that use the server. `None` for any other.
 fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         needs { std.tasks.Tasks, Stage, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !"import-group share-group account link unlink join-leaderboards leave-leaderboards my-scores delete-score export-account delete-account update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
+    if !"import-group share-group account link unlink join-leaderboards leave-leaderboards my-scores delete-score export-account delete-account update login logout leaderboard player play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
     let o = Online.open(home)?
     .Some(match name {
         "update" => o.update(flag(args, "check"))?
@@ -332,6 +332,10 @@ fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         "leaderboard" => {
             let path = if text_arg(args, "scenario") is .Some(wanted) { "/api/boards/${o.find_board(wanted)?}" } else { "/api/boards" }
             o.ask("GET", path, .None)?.encode()
+        }
+        "player" => {
+            let id = profile_id(need_arg(args, "player")?, o.server) ?? { fail Problem { message: "Use a player ID from aim leaderboard, or a link to a profile" } }
+            o.ask("GET", "/api/players/$id", .None)?.encode()
         }
         "play-online" => {
             let look = look_args(home, args)?

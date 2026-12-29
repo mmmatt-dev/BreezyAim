@@ -11,6 +11,7 @@ Select **Account** at the top of the scenario browser to log in, join or leave t
 | Not logged in | Nothing | Nothing |
 | Logged in | Discord or Steam ID, display name there, when the account and its logins began, hashes of logins, your choices, uploads in the last hour you uploaded | Nothing |
 | Joined | Also your best three runs on each leaderboard, with their replays | Name or number, best score, when it was uploaded, and full replays with every input, the seed, sensitivity and FOV |
+| Made the profile public | Also that choice | One page with the same scores, ranks and replays |
 | Left | The same, kept for if you return | Nothing |
 | Shared a group | Also the group, with your own scenarios in it | The group and your name or number, for anyone with the link |
 
@@ -27,6 +28,16 @@ The button under a leaderboard is always the next step: a Discord or Steam login
 Under **Account** you can choose **Join with new runs** instead. Then only runs finished after joining on this computer count. If you join on one computer and log in on another, the second one also starts from that moment, so it never publishes its history by itself.
 
 A run is uploaded only if the server says you take part, this computer has that choice saved and the run is one it covers. The game asks the server again just before it sends a replay, in case you left elsewhere.
+
+## Public profile
+
+Under **Account > Public profile**, or with `./aim account --profile`, a player who is on the leaderboards can get a page at `/players/ID`. It's off until they turn it on, for existing players too, because gathering someone's scores on one page is more than each leaderboard shows. The page has their best score on each leaderboard, its rank and its replay, and leaderboard entries link to it. It never has second bests, local runs, login details or when they joined.
+
+- The address uses the player's number, so it survives a new name. **Hide name** hides it there too.
+- A score that is deleted or hidden by a moderator is gone from the page as well, and the next best takes its place if the leaderboard shows one.
+- Without a profile, after leaving the leaderboards, while banned and after deleting the account, the address gives the same "no public profile" answer. Joining again brings a public profile back.
+- When two accounts merge, the profile of the one that stays keeps its address. The other address stops working. If the other account had scores but no public profile, the profile is turned off, so that its scores don't appear there unasked.
+- Search engines are asked not to list profiles. Chat apps can keep a preview they already made.
 
 ## Shared groups
 
@@ -51,6 +62,7 @@ Copies that others have downloaded can't be taken back, and someone could upload
 ./aim account --name-from steam                # which login the name comes from
 ./aim account                                  # who is logged in and what is shared
 ./aim account --anonymous                      # hide the name. --anonymous=false shows it again
+./aim account --profile                        # a public page with your scores. --profile=false turns it off
 ./aim join-leaderboards [--saved]
 ./aim leave-leaderboards
 ./aim my-scores
@@ -75,7 +87,7 @@ Logging in used to start uploads. After the upgrade those accounts count as **no
 
 `server/src/account.ts` has what players can do with their own data, and `server/src/runs.ts` what happens to runs. `src/account.blood` has the game's side and `src/account_page.blood` the page.
 
-- `players.leaderboards` is NULL (not chosen), 1 or 0. `chosen` is when it last changed, which tells other computers that it is a new choice. Later features should get a choice of their own instead of using this one.
+- `players.leaderboards` is NULL (not chosen), 1 or 0. `chosen` is when it last changed, which tells other computers that it is a new choice. Later features should get a choice of their own instead of using this one, as `players.profile` is for profiles (`server/src/profile.ts`).
 - `deleted_scores` has the score to beat. `refused_runs` and `banned_logins` have the hashes that moderation leaves behind.
 - Replay files and database rows can't be deleted in one step. A file is listed in `trash` before its run is stored and again before it goes, and later requests delete what is left over.
 - The game keeps its copy of the choice in its `online` folder, for one login. A login that the server no longer accepts is forgotten.
@@ -86,7 +98,7 @@ Players log in with Discord or Steam. Under **Account > Logins** they can add th
 
 - To add a login, the game first tells the server which account it is for (`POST /api/link`). The browser then proves who the player is with the other provider, and only the same game with that account's token can redeem it (`POST /api/links`). Names are never matched, and a link that someone sends you can't add your login to their account by itself.
 - If the login already has an account, the player is asked before the two are merged. The best three runs on each leaderboard stay, and so does the higher score to beat after a deletion. The other account and its logins on other computers end.
-- A merge never makes something public. If the other account hid its name, this one hides it too. If it had left the leaderboards with scores on the server, this one leaves as well.
+- A merge never makes something public. If the other account hid its name, this one hides it too. If it had scores but no public profile, this one's is turned off. If it had left the leaderboards with scores on the server, this one leaves as well.
 - Banned accounts can't add, remove or merge logins.
 - Admins are recognised by Discord ID only.
 

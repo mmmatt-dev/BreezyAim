@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
-const TOOLS: [Tool; 52] = [
+const TOOLS: [Tool; 53] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
@@ -63,7 +63,7 @@ const TOOLS: [Tool; 52] = [
     Tool { cli: "link", mcp: "link_login", about: "Add a Discord or Steam login to the player's account, so that either gets into it. Opens the browser and waits for the player. If that login already has an account, nothing changes unless merge is given, which moves its scores over and removes it for good. Ask the player first.", args: "with:string! merge:boolean" },
     Tool { cli: "unlink", mcp: "unlink_login", about: "Take a login off the player's account. The last one can't be removed. Ask the player first.", args: "with:string!" },
     Tool { cli: "logout", mcp: "logout", about: "Forget the login on this computer. Local runs stay, and so do scores that are online.", args: "everywhere:boolean" },
-    Tool { cli: "account", mcp: "account", about: "Show who is logged in, whether they take part in the leaderboards, the name others see and which runs can be uploaded. Changes the shown name with anonymous or name_from.", args: "anonymous:boolean name_from:string" },
+    Tool { cli: "account", mcp: "account", about: "Show who is logged in, whether they take part in the leaderboards, the name others see and which runs can be uploaded. Changes the shown name with anonymous or name_from. Turns their public profile, a page with all their leaderboard scores, on or off with profile. Ask the player before turning it on.", args: "anonymous:boolean name_from:string profile:boolean" },
     Tool { cli: "join-leaderboards", mcp: "join_leaderboards", about: "Take part in the public leaderboards. New personal bests on leaderboard scenarios are then uploaded, and anyone can see the player's name, score and full replay. Tell the player this and only join if they agree. Ask separately before using saved.", args: "saved:boolean" },
     Tool { cli: "leave-leaderboards", mcp: "leave_leaderboards", about: "Stop uploading and take the player's scores and replays out of public view. They come back if the player joins again. Use delete-score to delete them.", args: "" },
     Tool { cli: "my-scores", mcp: "my_scores", about: "List the player's scores on the server, public or not, and the ones they deleted.", args: "" },
@@ -71,6 +71,7 @@ const TOOLS: [Tool; 52] = [
     Tool { cli: "export-account", mcp: "export_account", about: "Save everything the server has about the player, with their replays, in a new folder.", args: "path:string" },
     Tool { cli: "delete-account", mcp: "delete_account", about: "Permanently delete the player's account and everything the server has about them. Runs on this computer stay. Never do this unless the player asked for exactly this. Over MCP the player has to approve it in their app.", args: "confirm:string!" },
     Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all. Each entry has the url of its replay, which others can watch in a browser and which the commands that look at a run also take. Add ?t=12.5 to it for a moment.", args: "scenario:string" },
+    Tool { cli: "player", mcp: "player_profile", about: "Show a player's public profile: their best score on each leaderboard, its rank, and the run ID and url of its replay. The rank is null below the top 100. Only works for players who made their profile public, which leaderboard entries mark with profile.", args: "player:string!" },
     Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. A new personal best is submitted if the player has joined the leaderboards. Takes a scenario, or a link to a replay to play what it was played on, with same_seed for the same target movements.", args: "scenario:string! seed:integer same_seed:boolean sensitivity:number fov:number" },
     Tool { cli: "watch-online", mcp: "watch_online", about: "Check a run from a leaderboard, by its ID or link, then watch it.", args: "run:string!" },
     Tool { cli: "check-board", mcp: "check_leaderboard", about: "Simulate every run on a leaderboard and list those whose score is wrong.", args: "scenario:string!" },
@@ -79,7 +80,7 @@ const TOOLS: [Tool; 52] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 71] = [
+const DETAILS: [(str, str); 72] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -114,7 +115,7 @@ const DETAILS: [(str, str); 71] = [
     ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group can also be a link. For export-account, a new folder"), ("stop", "Make the link stop working"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
     ("limit", "How many to return"), ("reset", "Restore the defaults first"),
-    ("player", "Player ID from a leaderboard"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
+    ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
     ("anonymous", "Show a number instead of the player's name on leaderboards. Turn off with --anonymous=false"), ("everywhere", "End the logins on all computers"),
     ("saved", "Also upload the personal bests already saved on this computer"), ("all", "Every leaderboard"),
     ("with", "Which login"), ("merge", "Take in the account that the login already has"), ("name_from", "Which login the shown name comes from"),

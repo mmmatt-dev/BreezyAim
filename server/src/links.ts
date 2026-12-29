@@ -68,8 +68,9 @@ async function takeIn(env: Env, player: number, other: number) {
     const beyond = `id IN (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY board ORDER BY score DESC, created) AS place FROM runs WHERE player = ?1 AND hidden = 0) WHERE place > ${KEPT})`
     await env.DB.batch([
         env.DB.prepare(`UPDATE players SET banned = max(players.banned, them.banned), anonymous = max(players.anonymous, them.anonymous),
-            leaderboards = CASE WHEN them.hides THEN 0 ELSE leaderboards END, chosen = CASE WHEN them.hides AND leaderboards IS NOT 0 THEN ?3 ELSE chosen END
-            FROM (SELECT banned, anonymous, leaderboards IS 0 AND EXISTS (SELECT 1 FROM runs WHERE player = ?2) AS hides FROM players WHERE id = ?2) AS them WHERE players.id = ?1`).bind(player, other, now),
+            profile = CASE WHEN them.unlisted THEN 0 ELSE profile END, leaderboards = CASE WHEN them.hides THEN 0 ELSE leaderboards END, chosen = CASE WHEN them.hides AND leaderboards IS NOT 0 THEN ?3 ELSE chosen END
+            FROM (SELECT banned, anonymous, leaderboards IS 0 AND EXISTS (SELECT 1 FROM runs WHERE player = ?2) AS hides,
+                profile = 0 AND EXISTS (SELECT 1 FROM runs WHERE player = ?2) AS unlisted FROM players WHERE id = ?2) AS them WHERE players.id = ?1`).bind(player, other, now),
         env.DB.prepare('UPDATE identities SET player = ?1, name = coalesce(name, (SELECT name FROM players WHERE id = ?2)) WHERE player = ?2').bind(player, other),
         // Every link keeps working. If both have one to the same group, the game goes on updating the one that `player` had.
         env.DB.prepare(`UPDATE shared_groups SET player = ?1, source = CASE WHEN EXISTS (SELECT 1 FROM shared_groups mine WHERE mine.player = ?1 AND mine.source = shared_groups.source)

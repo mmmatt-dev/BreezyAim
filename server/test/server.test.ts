@@ -159,7 +159,7 @@ test('from login to a moderated leaderboard', async () => {
     const [admin, ann, bob] = [await logIn('1'), await join('2'), await join('3')]
     const annId = await idOf(ann)
     const { player_id, ...me } = (await call('GET', '/api/me', admin)).body
-    assert.deepEqual(me, { player: 'Player 1', admin: true, banned: false, providers: ['discord'], logins: [{ provider: 'discord', name: 'Player 1' }], name_from: 'discord', leaderboards: null, chosen: null, anonymous: false, shown_as: 'Player 1' })
+    assert.deepEqual(me, { player: 'Player 1', admin: true, banned: false, providers: ['discord'], logins: [{ provider: 'discord', name: 'Player 1' }], name_from: 'discord', leaderboards: null, chosen: null, anonymous: false, shown_as: 'Player 1', profile: false })
     assert.ok(player_id >= 1e9)
     assert.equal(await idOf(await logIn('2')), annId, 'logging in again is the same player')
 
@@ -327,8 +327,8 @@ test('a run has a page that says what it is, and old links lead to it', async ()
 
 test('taking a run out of sight ends its links at once, and undoing that brings them back', async () => {
     await publish()
-    const admin = await logIn('1'), token = await join('90'), player = await idOf(token)
-    const { run: id } = (await call('POST', '/api/runs', token, run(90, 9000))).body
+    const admin = await logIn('1'), token = await join('93'), player = await idOf(token)
+    const { run: id } = (await call('POST', '/api/runs', token, run(90, 9200))).body
     const seen = async () => [await watch(id), (await details(id)).status, (await pageOf(id)).status]
     const ways: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
         ['hidden', () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: true }), () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: false })],
@@ -341,7 +341,7 @@ test('taking a run out of sight ends its links at once, and undoing that brings 
         assert.deepEqual(await seen(), [404, 404, 404], way)
         // Not why, and nothing about whose it was.
         assert.deepEqual((await details(id)).body, { error: 'This replay isn’t available. Its player or a moderator may have taken it down' }, way)
-        assert.ok(!(await pageOf(id)).html.includes('Player 90'), way)
+        assert.ok(!(await pageOf(id)).html.includes('Player 93'), way)
         await back()
     }
     assert.deepEqual(await seen(), [200, 200, 200])
@@ -349,9 +349,9 @@ test('taking a run out of sight ends its links at once, and undoing that brings 
 
 test('a link to a run that was beaten leads to the better one', async () => {
     await publish()
-    const token = await join('91'), other = await logIn('76561190000000091', 'steam')
+    const token = await join('94'), other = await logIn('76561190000000094', 'steam')
     const runs: string[] = []
-    for (const score of [51, 52, 53, 54]) runs.push((await call('POST', '/api/runs', token, run(score, 9100 + score))).body.run)
+    for (const score of [51, 52, 53, 54]) runs.push((await call('POST', '/api/runs', token, run(score, 9300 + score))).body.run)
     const [first, second, , last] = runs as [string, string, string, string]
     // The best few stay. They say that there is a better one instead of a rank.
     assert.equal(await watch(second), 200)
@@ -361,7 +361,7 @@ test('a link to a run that was beaten leads to the better one', async () => {
     // The rest are deleted, and only where their links lead is kept.
     const gone = async (who = first) => { const { status, body } = await details(who); return [status, body.replaced?.best.run, body.replaced?.player] }
     assert.deepEqual([await watch(first), (await pageOf(first)).status], [404, 404])
-    assert.deepEqual(await gone(), [404, last, 'Player 91'])
+    assert.deepEqual(await gone(), [404, last, 'Player 94'])
     assert.deepEqual((await call('GET', '/api/account', token)).body.replaced_runs, [{ run: first, board: boardId }])
     // It follows the player's choices, and never leads to a run that nobody may see.
     const admin = await logIn('1')
@@ -375,7 +375,7 @@ test('a link to a run that was beaten leads to the better one', async () => {
     await call('PATCH', '/api/me', token, { leaderboards: true })
     // It moves along when two accounts become one.
     await call('PATCH', '/api/me', other, { leaderboards: true })
-    await (await startLink(other, 'discord', '91')).redeem(await idOf(token))
+    await (await startLink(other, 'discord', '94')).redeem(await idOf(token))
     assert.deepEqual((await gone())[1], last)
     // Deleting the scores leaves nothing that says there was one.
     await call('DELETE', `/api/scores/${boardId}`, other)
@@ -898,6 +898,110 @@ test('a shared group follows its player: hidden name, export, merge and deleted 
     assert.deepEqual((await call('DELETE', '/api/account', token, { player_id: id })).body, { deleted: true })
     await stored(async env => { for (const key of keys) assert.equal(await env.REPLAYS.head(key), null) })
     assert.equal((await page(twin))[0], 404)
+})
+
+/** A player's page as others get it, and what agents get. */
+async function profileOf(id: number) {
+    const [page, api] = await Promise.all([fetch(`${base}/players/${id}`), call('GET', `/api/players/${id}`)])
+    return { status: [page.status, api.status], page, text: await page.text(), ...api.body as { player: string, bests: any[], error?: string } }
+}
+
+test('a profile is a choice of its own, and shows exactly what the leaderboards do', async () => {
+    await publish()
+    const token = await join('90'), id = await idOf(token), admin = await logIn('1')
+    const { run: low } = (await call('POST', '/api/runs', token, run(20, 9000))).body
+    const { run: high } = (await call('POST', '/api/runs', token, run(99.5, 9001))).body
+    const entry = async () => (await call('GET', `/api/boards/${boardId}`)).body.entries.find((e: any) => e.player_id === id)
+    const gone = async (why: string) => {
+        const { status, text, error } = await profileOf(id)
+        assert.deepEqual([status, error], [[404, 404], 'This player has no public profile'], why)
+        assert.ok(!text.includes('Player 90') && !text.includes(high) && !text.includes('og:title'), why)
+    }
+    await gone('joining alone makes no profile')
+    assert.equal((await entry()).profile, false)
+    assert.equal((await call('PATCH', '/api/me', token, { profile: 1 })).status, 400)
+    assert.equal((await call('PATCH', '/api/me', token, { profile: true })).body.profile, true)
+    assert.equal((await entry()).profile, true)
+
+    const seen = await profileOf(id), listed = await entry()
+    assert.deepEqual(seen.status, [200, 200])
+    assert.equal(seen.player, 'Player 90')
+    assert.deepEqual(seen.bests, [{ board: boardId, scenario: 'Snapglide', level: 'Normal', unit: 'percent', duration_ms: seen.bests[0].duration_ms, score: 99.5, rank: listed.rank, run: high, at: listed.at, url: `${base}/replay/${high}` }])
+    for (const part of ['<h1>Player 90</h1>', `/replay/${high}"`, `breezyaim://replay/${high}`, `/leaderboards#${boardId}`, '99.50%', `<meta property="og:url" content="${base}/players/${id}">`, `Snapglide (99.50%).`, 'noindex'])
+        assert.ok(seen.text.includes(part), part)
+    assert.ok(!seen.text.includes(low) && !JSON.stringify(seen.bests).includes(low), 'only the best is listed')
+    assert.deepEqual(Object.keys((await call('GET', `/api/players/${id}`)).body), ['player_id', 'player', 'bests'], 'nothing about logins')
+    assert.equal((await fetch(`${base}/img/profile.png`)).headers.get('content-type'), 'image/png')
+    assert.equal((await call('GET', '/api/account', token)).body.player.profile, 1)
+
+    // A new name from Discord, one that tries to be HTML, then a hidden one. The address stays.
+    await stored(env => env.DB.prepare('UPDATE players SET name = ? WHERE id = ?').bind('<img src=x> "B"', id).run())
+    const renamed = await profileOf(id)
+    assert.ok(renamed.text.includes('<h1>&#60;img src=x&#62; &#34;B&#34;</h1>') && !renamed.text.includes('<img'))
+    await logIn('90')
+    assert.equal((await profileOf(id)).player, 'Player 90')
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    const hidden = await profileOf(id)
+    assert.ok(hidden.player === `Player ${id}` && !hidden.text.includes('Player 90'))
+    await call('PATCH', '/api/me', token, { anonymous: false })
+
+    // Everything that takes a score or a player off the leaderboards does so here.
+    await call('POST', `/api/runs/${high}/hide`, admin, { hidden: true })
+    assert.deepEqual((await profileOf(id)).bests.map(b => b.run), [low])
+    await call('POST', `/api/runs/${high}/hide`, admin, { hidden: false })
+    await call('POST', `/api/players/${id}/ban`, admin, { banned: true })
+    await gone('banned')
+    await call('POST', `/api/players/${id}/ban`, admin, { banned: false })
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    await gone('left')
+    await call('PATCH', '/api/me', token, { leaderboards: true })
+    assert.equal((await profileOf(id)).bests.length, 1)
+    await call('PATCH', '/api/me', token, { profile: false })
+    await gone('turned off')
+    await call('PATCH', '/api/me', token, { profile: true })
+    await call('DELETE', '/api/scores', token)
+    const empty = await profileOf(id)
+    assert.ok(empty.status[0] === 200 && !empty.bests.length && empty.text.includes('No scores on the leaderboards right now'))
+    await call('DELETE', '/api/account', token, { player_id: id })
+    await gone('deleted')
+    for (const where of ['/players/', '/players/0', '/players/zz', `/players/${id}/x`, '/api/players/0', '/api/players/ab']) assert.equal((await fetch(base + where)).status, 404, where)
+})
+
+test('a merge doesn’t put scores on a profile that their player never made public', async () => {
+    await publish()
+    const token = await join('91'), id = await idOf(token), steam = '76561190000000091', theirs = await logIn(steam, 'steam')
+    await call('PATCH', '/api/me', token, { profile: true })
+    await call('PATCH', '/api/me', theirs, { leaderboards: true })
+    await call('POST', '/api/runs', theirs, run(21, 9100))
+    assert.equal((await (await startLink(token, 'steam', steam)).redeem(await idOf(theirs))).body.profile, false)
+    assert.deepEqual((await profileOf(id)).status, [404, 404])
+    // An account without scores has nothing to protect.
+    const other = '76561190000000092', bare = await logIn(other, 'steam'), second = await join('92')
+    await call('PATCH', '/api/me', second, { profile: true })
+    assert.equal((await (await startLink(second, 'steam', other)).redeem(await idOf(bare))).body.profile, true)
+})
+
+test('a profile names variants like the leaderboards page, counts ranks up to 100 and stays cheap', async () => {
+    const id = 77, cost = await stored(async env => {
+        const board = env.DB.prepare("INSERT INTO boards (id, name, unit, scene, duration, created) VALUES (?, ?, ?, '{}', ?, ?)")
+        const player = env.DB.prepare('INSERT INTO players (id, name, created, leaderboards, profile) VALUES (?, ?, 1, 1, 1)')
+        const score = env.DB.prepare("INSERT INTO runs (id, board, player, score, format, created, best, replay) VALUES (?, ?, ?, ?, 1, 1, 1, X'')")
+        const hex = (n: number, size: number) => n.toString(16).padStart(size, 'f')
+        await env.DB.batch([
+            board.bind(hex(1, 20), 'Orbit Hard', 'points', 60000, 3), board.bind(hex(2, 20), 'Orbit Hard', 'points', 30000, 2), board.bind(hex(3, 20), 'Orbit Hard', 'points', 60000, 1),
+            ...Array.from({ length: 150 }, (_, i) => player.bind(1000 + i, `Bot ${i}`)), player.bind(id, 'Ranked'),
+            ...Array.from({ length: 150 }, (_, i) => score.bind(hex(5000 + i, 32), hex(1, 20), 1000 + i, 1000 + i)),
+            score.bind(hex(1, 32), hex(1, 20), id, 1049), score.bind(hex(2, 32), hex(2, 20), id, 5), score.bind(hex(3, 32), hex(3, 20), id, 1234.5),
+        ])
+        const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN SELECT count(*) FROM (SELECT 1 FROM runs o WHERE o.board = 'x' AND o.best = 1 AND o.score > 1 LIMIT 100)`).all<{ detail: string }>()
+        return results.map(row => row.detail).join()
+    })
+    assert.match(cost, /runs_shown \(board=\? AND score>\?\)/)
+    const { bests, text } = await profileOf(id)
+    assert.deepEqual(bests.map(b => [b.scenario, b.level, b.rank]), [['Orbit Hard (2)', 'Hard', 1], ['Orbit Hard 30s', 'Hard', 1], ['Orbit Hard', 'Hard', null]])
+    for (const part of ['1,234.500', '>100+<', '3 personal bests, 2 first places.']) assert.ok(text.includes(part), part)
+    await stored(env => env.DB.prepare('UPDATE runs SET score = 1050 WHERE id = ?').bind('1'.padStart(32, 'f')).run())
+    assert.equal((await profileOf(id)).bests.find(b => b.scenario === 'Orbit Hard').rank, 100)
 })
 
 test('linking is no way around a ban', async () => {

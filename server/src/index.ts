@@ -8,6 +8,7 @@ import { groupFile, groupPage, hideGroup, isGroup, ownGroup, share, unshare } fr
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
 import { beginLink, finishLink, unlink } from './links'
+import { profile, profilePage } from './profile'
 import { MOST_BYTES, readReplay } from './replay'
 import { aboutRun, dropRuns, emptyTrash, KEPT, pickBest, replay, runDetails } from './runs'
 
@@ -27,14 +28,14 @@ async function boards(env: Env) {
 async function board(id: string, url: URL, env: Env) {
     const [about, entries] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, unit, duration AS duration_ms FROM boards WHERE id = ?').bind(id),
-        env.DB.prepare(`SELECT r.id AS run, p.id AS player_id, CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, r.score, r.created AS at FROM runs r JOIN players p ON p.id = r.player
+        env.DB.prepare(`SELECT r.id AS run, p.id AS player_id, CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, p.profile, r.score, r.created AS at FROM runs r JOIN players p ON p.id = r.player
             WHERE r.board = ? AND r.best = 1 ORDER BY r.score DESC, r.created LIMIT 100`).bind(id),
     ])
     if (!about?.results[0]) throw new Refused(404, 'There is no leaderboard for this scenario')
-    const runs = entries!.results as { run: string, score: number }[]
+    const runs = entries!.results as { run: string, score: number, profile: number }[]
     // Equal scores share a rank.
     let rank = 0
-    return json({ ...about.results[0], entries: runs.map((r, i) => ({ rank: rank = i && runs[i - 1]!.score === r.score ? rank : i + 1, ...r, url: replayLink(url, r.run) })) }, { 'cache-control': 'public, max-age=15' })
+    return json({ ...about.results[0], entries: runs.map((r, i) => ({ rank: rank = i && runs[i - 1]!.score === r.score ? rank : i + 1, ...r, profile: !!r.profile, url: replayLink(url, r.run) })) }, { 'cache-control': 'public, max-age=15' })
 }
 
 async function scene(id: string, env: Env) {
@@ -233,6 +234,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     if (folder) return built(folder, file || 'index.html', request, env)
     if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), env)
+    if (request.method === 'GET' && url.pathname.startsWith('/players/')) return profilePage(url, env)
     const answered = await login(request, url, env)
     if (answered) return answered
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []
@@ -278,6 +280,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'GET groups/id': return groupFile(id, env)
         case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env, true), env); break
         case 'POST groups/id/hide': if (isGroup(id)) return hide(id, request, env, true); break
+        case 'GET players/id': return profile(id, url, env)
         case 'POST players/id/ban': if (isPlayer) return ban(Number(id), request, env); break
     }
     throw new Refused(404, 'Not found')
