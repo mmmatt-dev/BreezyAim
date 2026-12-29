@@ -1,5 +1,6 @@
 const by = id => document.getElementById(id)
 const types = by('types'), levels = by('levels'), name = by('name'), status = by('status'), empty = by('empty'), table = by('table'), entries = by('entries'), help = by('help')
+const search = by('search'), find = by('find'), none = by('none')
 
 /** As in the game's scenario list. A name without a level is the Normal one. */
 const LEVELS = ['Novice', 'Easy', 'Normal', 'Hard']
@@ -9,6 +10,9 @@ const ABOUT = {
     Swiftglide: 'Stay with a fast ball.',
     Slowglide: 'Follow a small, slow ball.',
 }
+
+/** With more scenarios than this, the picker is compact, scrolls by itself and has a search. */
+const FEW = 6
 
 const make = (tag, set, ...inside) => { const it = Object.assign(document.createElement(tag), set); it.append(...inside); return it }
 const say = text => { status.textContent = text; status.hidden = !text }
@@ -52,6 +56,9 @@ function choose(board) {
         // Another scenario opens at the same difficulty.
         link.href = `#${link.dataset.type === board.type ? board.id : atLevel(sorted.get(link.dataset.type), board.level).id}`
     }
+    // Only the picker scrolls, not the page.
+    const picked = [...types.children].find(link => link.dataset.type === board.type), top = picked.offsetTop, bottom = top + picked.offsetHeight
+    if (top < types.scrollTop || bottom > types.scrollTop + types.clientHeight) types.scrollTop = top - (types.clientHeight - picked.offsetHeight) / 2
     if (shownType !== board.type) levels.replaceChildren(...group.map(b => make('a', { href: `#${b.id}` }, b.label)))
     shownType = board.type
     levels.hidden = group.length < 2
@@ -94,6 +101,12 @@ async function show(board) {
     table.ariaBusy = 'false'
 }
 
+function filter() {
+    const wanted = find.value.trim().toLowerCase()
+    for (const link of types.children) link.hidden = !link.dataset.type.toLowerCase().includes(wanted)
+    none.hidden = [...types.children].some(link => !link.hidden)
+}
+
 /** The board in the address, or the first type's Normal one. */
 function open() {
     const all = [...sorted.values()], id = location.hash.slice(1)
@@ -108,6 +121,11 @@ try {
             link.dataset.type = type
             return link
         }))
+        search.hidden = sorted.size <= FEW
+        types.classList.toggle('many', sorted.size > FEW)
+        find.addEventListener('input', filter)
+        // Enter opens the first match.
+        search.addEventListener('submit', event => { event.preventDefault(); if (find.value.trim()) [...types.children].find(link => !link.hidden)?.click() })
         addEventListener('hashchange', open)
         open()
     } else say('There are no leaderboards yet.')
