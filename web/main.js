@@ -4,8 +4,9 @@ import * as sound from './sound.js'
 import { open } from './window.js'
 
 const note = document.getElementById('note')
-/** The group to add, when its page sent the visitor here. */
-const group = new URLSearchParams(location.search).get('group')
+const asked = new URLSearchParams(location.search)
+/** What to open first, when its page sent the visitor here: a group to add, or a run whose scenario to play. As `linked` in src/web.blood. */
+const linked = asked.get('group') ?? (asked.get('run') ?? '') + (asked.get('run') && asked.get('seed') === 'same' ? '/same-seed' : '')
 
 /** Say why there is no game. */
 function stop(title, text) {
@@ -53,14 +54,14 @@ async function start() {
         aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
         aim_web_erase: (at, n) => files.erase(text(at, n)),
         aim_web_paths: () => files.paths(),
-        aim_web_linked: () => files.hold(new TextEncoder().encode(group ?? '')),
+        aim_web_linked: () => files.hold(new TextEncoder().encode(linked)),
         aim_web_fetch: (at, n) => ask(text(at, n)),
     }
     for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
         env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])
     }
-    // Reloading later is for playing, not for adding the group again.
-    if (group) history.replaceState(null, '', location.pathname)
+    // Reloading later is for playing, not for opening the link again.
+    if (linked) history.replaceState(null, '', location.pathname)
     const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
     // The Mac's callbacks are always exported, and they mention two calls that only a Mac has.
     for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for browsers`) }

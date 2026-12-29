@@ -6,7 +6,7 @@ import { me } from './account'
 import { json, readJson, Refused } from './http'
 import { hash, isHash, loginHash, MINUTES, rename, whoSent } from './login'
 import { isProvider, PROVIDERS, type ProviderName } from './providers'
-import { emptyTrash, KEPT, pickBest } from './runs'
+import { dropRuns, emptyTrash, KEPT, pickBest } from './runs'
 
 const label = (provider: string) => isProvider(provider) ? PROVIDERS[provider].label : provider
 
@@ -78,8 +78,8 @@ async function takeIn(env: Env, player: number, other: number) {
         env.DB.prepare(`INSERT INTO deleted_scores (player, board, score, deleted) SELECT ?1, board, score, deleted FROM deleted_scores WHERE player = ?2
             ON CONFLICT (player, board) DO UPDATE SET score = max(score, excluded.score), deleted = max(deleted, excluded.deleted)`).bind(player, other),
         ...['deleted_scores', 'tokens', 'logins'].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE player = ?`).bind(other)),
-        env.DB.prepare(`INSERT OR REPLACE INTO trash (key, after) SELECT replay_key, 0 FROM runs WHERE ${beyond} AND replay_key IS NOT NULL`).bind(player),
-        env.DB.prepare(`DELETE FROM runs WHERE ${beyond}`).bind(player),
+        env.DB.prepare('UPDATE replaced_runs SET player = ?1 WHERE player = ?2').bind(player, other),
+        ...dropRuns(env, beyond, player),
         env.DB.prepare('DELETE FROM players WHERE id = ?').bind(other),
         ...pickBest(env, player),
     ])

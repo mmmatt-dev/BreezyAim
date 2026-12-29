@@ -16,6 +16,8 @@ Select **Account** at the top of the scenario browser to log in, join or leave t
 
 The second and third best runs aren't listed, but anyone with a link to one can watch it. Settings, details of the computer and when the run was played are removed from a replay before it is sent.
 
+A better run can push out the third best. The server then deletes that replay, but remembers its ID and leaderboard so that an old link can lead to your best run there. Others only see that while you take part. It goes when you delete that score or the account, and an export has it.
+
 **Hide name** shows `Player` and a number. The number stays the same, so someone who saw it beside your name can still recognise you.
 
 ## Joining

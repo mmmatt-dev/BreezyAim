@@ -234,8 +234,17 @@ fn Online.load(o: Online, run: str) -> Saved needs { std.sys.Fs, std.sys.Process
     verify_online(run, raw, head, o.scene(head.scene)?)?
 }
 
+/// The page where anyone can watch a run.
+fn Online.replay_page(o: Online, run: str) -> str { "${o.server}/replay/$run" }
+
+/// A run on the leaderboards from its ID, its page or a link to either.
+fn Online.named(o: Online, run: str) -> ReplayLink fails { Problem } {
+    if is_run_id(run) { return ReplayLink { run: run.clone() } }
+    linked_replay(run, o.server) ?? { fail Problem { message: "Use a run ID from aim leaderboard, or a link that starts with ${o.server}/replay/" } }
+}
+
 fn Online.fetch(o: Online, run: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
-    if run.len() != 32 || !all_hex(run) { fail Problem { message: "Use a run ID from aim leaderboard" } }
+    if !is_run_id(run) { fail Problem { message: "Use a run ID from aim leaderboard" } }
     o.send("GET", "/api/runs/$run", .None)?
 }
 
@@ -326,12 +335,23 @@ fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         }
         "play-online" => {
             let look = look_args(home, args)?
-            let rules = o.scene(o.find_board(need_arg(args, "scenario")?)?)?.rules(whole_arg(args, "seed") ?? random_seed()?, look)?
+            let wanted = need_arg(args, "scenario")?
+            let seed = whole_arg(args, "seed")
+            let scene = if wanted.contains("://") {
+                let head = read_head(o.fetch(o.named(wanted)?.run)?)?
+                if flag(args, "same_seed") { seed = .Some(head.seed) }
+                o.scene(head.scene)?
+            } else {
+                if flag(args, "same_seed") { fail Problem { message: "same_seed needs a link to a replay instead of a scenario" } }
+                o.scene(o.find_board(wanted)?)?
+            }
+            let rules = scene.rules(seed ?? random_seed()?, look)?
             play_once(home, mut look, mut rules)?
         }
         "watch-online" => {
-            let s = o.load(need_arg(args, "run")?)?
-            if watch(home, s)? { std.json.encode(s.verified()) } else { "{\"cancelled\":true}" }
+            let to = o.named(need_arg(args, "run")?)?
+            let s = o.load(to.run)?
+            if watch(home, s, to.ms)? { std.json.encode(s.verified()) } else { "{\"cancelled\":true}" }
         }
         "check-board" => std.json.encode(o.check_board(o.find_board(need_arg(args, "scenario")?)?)?)
         "publish" => {

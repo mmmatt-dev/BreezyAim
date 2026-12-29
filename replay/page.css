@@ -14,8 +14,23 @@ main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #viewer { flex: 1; }
 /* One screen, so that the controls are always in reach. Open graphs scroll if they don't fit. */
 .watching { height: 100vh; height: 100dvh; }
-/* A phone on its side has no room for more than the replay. */
 @media (max-height: 480px) { .watching header { display: none; } }
+/* What to do with a run, out of the replay's way. */
+#run { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 6px 16px; background: #392a42; border-top: 3px solid #17141f; font-size: 15px; }
+#run p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#run a:not(.button) { color: #7fd6ff; }
+#final { color: #3df27a; font-size: 18px; }
+#when, #hint { color: #c9bbd3; }
+#again { margin-left: auto !important; }
+#run label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#run input { width: 18px; height: 18px; margin: 0; accent-color: #3df27a; }
+#run .button { margin: 0; padding: 3px 12px; }
+#hint { width: 100%; }
+#hint:empty { display: none !important; }
+/* A phone that is small or on its side has no room for more than the replay. */
+@media (max-height: 480px), (max-width: 480px) and (max-height: 640px) { #run { display: none; } }
+/* The game needs a mouse. */
+@media (hover: none) and (pointer: coarse) { #again { display: none !important; } }
 #welcome { width: min(100% - 32px, 640px); margin: auto; padding: 32px; background: #392a42; border: 3px dashed #6a5074; border-radius: 18px; text-align: center; }
 h1 { margin: 0 0 12px; font: 34px/1.2 Titan, system-ui, sans-serif; color: #ff5c9a; }
 code, .small { color: #c9bbd3; }

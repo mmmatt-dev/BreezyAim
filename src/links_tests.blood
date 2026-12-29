@@ -2,10 +2,49 @@ namespace aim
 
 test "a link only ever names a run" {
     let run = "0123456789abcdef0123456789abcdef"
-    assert linked_run("breezyaim://replay/$run") == .Some(run.clone())
+    assert linked_replay("breezyaim://replay/$run", "") == .Some(ReplayLink { run: run.clone() })
+    assert linked_replay("breezyaim://replay/$run?t=12.5", "") == .Some(ReplayLink { run: run.clone(), ms: 12500 })
     for bad in ["", run.clone(), "breezyaim://replay/", "breezyaim://replay/$run/", "breezyaim://replay/${run}0", "breezyaim://replay/../${run[3..]}"
-        "breezyaim://replay/${std.text.upper(run)}", "breezyaim://watch/$run", "https://replay/$run"] {
-        assert linked_run(bad).is_none()
+        "breezyaim://replay/${std.text.upper(run)}", "breezyaim://watch/$run", "https://replay/$run"
+        "breezyaim://replay/?run=$run", "$SERVER/replay/$run"] {
+        assert linked_replay(bad, "").is_none()
+    }
+}
+
+test "a replay's page names its run and moment, only on our own server" {
+    let run = "0123456789abcdef0123456789abcdef"
+    let site = "https://breezy.test"
+    for page in ["$site/replay/$run?t=1:05.25", "$site/replay/?run=$run&t=1m5.25s", "$site/replay/$run?x=1&t=65.25#top"] {
+        assert linked_replay(page, site) == .Some(ReplayLink { run: run.clone(), ms: 65250 })
+    }
+    for host in [SERVER, OLD_SERVER] { assert linked_replay("$host/replay/$run", SERVER) == .Some(ReplayLink { run: run.clone() }) && linked_replay("$host/replay/$run", site).is_none() }
+    for bad in ["$site/replay/", "$site/replay/$run/", "$site/replay/?src=https://x.test/a.breezy", "https://breezy.test.other/replay/$run", "$site/play/$run", "$site/replay/../$run"] {
+        assert linked_replay(bad, site).is_none()
+    }
+    for m in [("0", 0u64), ("83.5", 83500), ("83.5s", 83500), ("1m", 60000), ("1m23s", 83000), ("1:23.5", 83500), ("1%3A23.5", 83500), ("99999999999999999999", 1000000000)] { assert read_moment(m.0) == .Some(m.1) }
+    for bad in ["", "s", "-1", "1e9", "nan", "inf", "1:2:3", "x", "."] { assert read_moment(bad).is_none() }
+}
+
+test "a link to play names a run, and maybe its seed" {
+    let run = "0123456789abcdef0123456789abcdef"
+    assert linked_play("breezyaim://play/$run") == .Some(PlayLink { run: run.clone(), same_seed: false })
+    assert linked_play("breezyaim://play/$run/same-seed") == .Some(PlayLink { run: run.clone(), same_seed: true })
+    for bad in ["", run.clone(), "breezyaim://play/", "breezyaim://play/$run/", "breezyaim://play/$run/same-seed/", "breezyaim://play/same-seed", "breezyaim://replay/$run"] { assert linked_play(bad).is_none() }
+}
+
+test "a run's rules lead back to the scenario and tuning that gave them" {
+    provide { std.sys.Host } {
+        let home = fresh("tuned")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let all: [Setup; 3] = [Setup {}, Setup { speed: 87.65, size: 133.3, acceleration: 250.0, distance: 80.5, elevation: .Some(5.0), shape: "pill" }, Setup { speed: 110.0, duration: .Some(12.5), racing_line: .Some(true) }]
+        for setup in all {
+            let r = make_rules(lookup(home, "Snapglide Hard")?, setup, 5, Look.defaults())?
+            let .Some(found) = find_tuned(home, r)? else { fail Problem { message: "Not found" } }
+            assert found.0.name == "Snapglide Hard" && make_rules(found.0, found.1, 5, Look.defaults())?.scene().id() == r.scene().id()
+            // What a file says about its tuning is only believed if it gives the same scenario.
+            r.distance = 99.0
+            assert find_tuned(home, r)?.is_none()
+        }
     }
 }
 

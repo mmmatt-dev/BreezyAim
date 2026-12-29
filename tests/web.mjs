@@ -42,7 +42,7 @@ try {
         await until('the leaderboard loads', `!!document.querySelector('#entries a')`)
         await sleep(300)
         await shoot('leaderboard')
-        assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/?run=${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
+        assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
         await send('Page.navigate', { url: address })
         await until('the menu opens again', `document.title === 'BreezyAim'`)
         await sleep(500)
@@ -242,6 +242,26 @@ try {
         await key('Enter', 'Enter', 13, '\r')
         await sleep(500)
         assert.equal(JSON.parse(await saved('/aim/groups.json')).at(-1).name, 'From a link')
+    }
+
+    // A replay's page can send the visitor here to play its scenario with the same seed. Nothing is saved until they play.
+    if (!process.env.SITE) {
+        const before = await saved('/aim/settings.json')
+        await run(`document.title = 'leaving'`)
+        await send('Page.navigate', { url: `${address}?run=${LINKED}&seed=same` })
+        await until('the ready screen of the linked run opens', `document.title.startsWith('Snapglide') && location.search === ''`)
+        await sleep(500)
+        await shoot('linked-run')
+        await key('Escape', 'Escape', 27)
+        await until('the menu is behind it', `document.title === 'BreezyAim'`)
+        assert.equal(await saved('/aim/settings.json'), before)
+        await run(`document.title = 'leaving'`)
+        await send('Page.navigate', { url: `${address}?run=${'f'.repeat(32)}` })
+        await until('the game opens for a missing run', `document.title === 'BreezyAim' && location.search === ''`)
+        await sleep(500)
+        await shoot('linked-run-missing')
+        await key('Enter', 'Enter', 13, '\r')
+        await sleep(300)
     }
 
     // A picture dropped on Walls becomes the wall.

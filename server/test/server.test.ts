@@ -281,36 +281,106 @@ test('only groups get in, and only so many', async () => {
     assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
 })
 
-test('a link to a run says what it is, and old links lead to it', async () => {
-    await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
+const pageOf = async (where: string) => { const answer = await fetch(`${base}/replay/${where}`); return { status: answer.status, headers: answer.headers, html: await answer.text() } }
+const meta = (html: string, name: string) => html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))![1]!.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+const details = (id: string) => call('GET', `/api/runs/${id}/about`)
+
+test('a run has a page that says what it is, and old links lead to it', async () => {
+    await publish()
     const token = await join('77')
-    const { run: id } = (await call('POST', '/api/runs', token, run(99.5, 770))).body
-    const get = async (query: string) => { const answer = await fetch(`${base}/replay/${query}`); assert.equal(answer.status, 200); return answer.text() }
-    const said = (html: string, name: string) => html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))![1]!.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
-    const plain = await get(''), linked = await get(`?run=${id}&t=3`)
-    assert.equal(said(linked, 'og:title'), `${AWKWARD}: 99.50% on Snapglide`)
-    assert.equal(said(linked, 'og:description'), '#1 on the leaderboard. Watch the replay in your browser.')
-    assert.ok(!linked.replaceAll(/content="[^"]*"/g, '').includes('<script>x'), 'a name is only text')
+    const { run: id, url } = (await call('POST', '/api/runs', token, run(99.5, 770))).body
+    assert.equal(url, `${base}/replay/${id}`)
+    assert.equal((await call('GET', `/api/boards/${boardId}`)).body.entries.find((e: any) => e.run === id).url, url)
+    const linked = await pageOf(id)
+    assert.equal(linked.status, 200)
+    assert.deepEqual([linked.headers.get('cache-control'), linked.headers.get('x-robots-tag')], ['no-store', 'noindex'])
+    assert.equal(meta(linked.html, 'og:title'), `${AWKWARD}: 99.50% on Snapglide`)
+    assert.equal(meta(linked.html, 'og:description'), '#1 on the leaderboard. Watch the replay in your browser.')
+    assert.equal(meta(linked.html, 'og:url'), url)
+    assert.ok(!linked.html.replaceAll(/content="[^"]*"/g, '').includes('<script>x'), 'a name is only text')
     // The small kind of preview.
-    assert.equal(said(linked, 'twitter:card'), 'summary')
+    assert.equal(meta(linked.html, 'twitter:card'), 'summary')
+    for (const [t, text] of [['12.5', 'Watch from 0:12'], ['1m', 'Watch the replay'], ['0:59', 'Watch from 0:59'], ['x', 'Watch the replay'], ['%3Cb%3E', 'Watch the replay']])
+        assert.ok(meta((await pageOf(`${id}?t=${t}`)).html, 'og:description').includes(`${text} `), t)
+    const { player, score, rank, best, scenario, board, duration_ms, ...rest } = (await details(id)).body
+    assert.deepEqual([player, score, rank, best, scenario, board, duration_ms], [AWKWARD, 99.5, 1, null, 'Snapglide', boardId, 60000])
+    assert.deepEqual(Object.keys(rest).sort(), ['at', 'run', 'unit'], 'nothing else about the player')
     // It says no more about a player than the leaderboard does.
     await call('PATCH', '/api/me', token, { anonymous: true })
-    assert.equal(said(await get(`?run=${id}`), 'og:title'), `Player ${await idOf(token)}: 99.50% on Snapglide`)
-    await call('PATCH', '/api/me', token, { leaderboards: false })
-    assert.equal(await get(`?run=${id}`), plain, 'someone who left')
-    await call('PATCH', '/api/me', token, { leaderboards: true, anonymous: false })
-    assert.equal(await get(`?run=${id}`), linked)
-    // Everything else gets the page as it is, and never anything from the other site.
-    const admin = await logIn('1')
-    await call('POST', `/api/runs/${id}/hide`, admin, { hidden: true })
-    for (const query of [`?run=${id}`, `?run=${'0'.repeat(32)}`, '?run=x', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.equal(await get(query), plain, query)
+    assert.equal(meta((await pageOf(id)).html, 'og:title'), `Player ${await idOf(token)}: 99.50% on Snapglide`)
+    await call('PATCH', '/api/me', token, { anonymous: false })
 
-    for (const where of ['/play/?replay=', '/play/index.html?replay=']) {
-        const old = await fetch(`${base}${where}${id}`, { redirect: 'manual' })
-        assert.deepEqual([old.status, old.headers.get('location')], [301, `${base}/replay/?run=${id}`])
+    // The page without a run, or with a file from another site, is as it is.
+    const plain = fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8')
+    for (const where of ['', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.deepEqual([(await pageOf(where)).status, (await pageOf(where)).html], [200, plain])
+    // A link that was cut short still gets a page.
+    for (const where of [id.slice(0, 20), '0'.repeat(32), 'x%0d%0a']) {
+        const { status, html } = await pageOf(where)
+        assert.deepEqual([status, meta(html, 'og:title')], [404, 'Replay not available'], where)
     }
-    assert.equal((await fetch(`${base}/play/?replay=a%26b%0d%0a`, { redirect: 'manual' })).headers.get('location'), `${base}/replay/?run=a%26b%0D%0A`)
-    assert.equal((await fetch(`${base}/play/?group=0123456789abcdef`, { redirect: 'manual' })).status, 200)
+    for (const [where, to] of [[`/play/?replay=${id}`, id], [`/play/index.html?replay=${id}`, id], [`/replay/?run=${id}&t=12.5`, `${id}?t=12.5`], [`/replay/${id}/?t=3`, `${id}?t=3`], ['/play/?replay=a%26b%0d%0a', 'a%26b%0D%0A']]) {
+        const old = await fetch(base + where, { redirect: 'manual' })
+        assert.deepEqual([old.status, old.headers.get('location')], [301, `${base}/replay/${to}`])
+    }
+    for (const where of ['/play/?group=0123456789abcdef', `/play/?run=${id}&seed=same`]) assert.equal((await fetch(base + where, { redirect: 'manual' })).status, 200)
+})
+
+test('taking a run out of sight ends its links at once, and undoing that brings them back', async () => {
+    await publish()
+    const admin = await logIn('1'), token = await join('90'), player = await idOf(token)
+    const { run: id } = (await call('POST', '/api/runs', token, run(90, 9000))).body
+    const seen = async () => [await watch(id), (await details(id)).status, (await pageOf(id)).status]
+    const ways: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+        ['hidden', () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: true }), () => call('POST', `/api/runs/${id}/hide`, admin, { hidden: false })],
+        ['banned', () => call('POST', `/api/players/${player}/ban`, admin, { banned: true }), () => call('POST', `/api/players/${player}/ban`, admin, { banned: false })],
+        ['left', () => call('PATCH', '/api/me', token, { leaderboards: false }), () => call('PATCH', '/api/me', token, { leaderboards: true })],
+    ]
+    for (const [way, take, back] of ways) {
+        assert.deepEqual(await seen(), [200, 200, 200], `before ${way}`)
+        await take()
+        assert.deepEqual(await seen(), [404, 404, 404], way)
+        // Not why, and nothing about whose it was.
+        assert.deepEqual((await details(id)).body, { error: 'This replay isn’t available. Its player or a moderator may have taken it down' }, way)
+        assert.ok(!(await pageOf(id)).html.includes('Player 90'), way)
+        await back()
+    }
+    assert.deepEqual(await seen(), [200, 200, 200])
+})
+
+test('a link to a run that was beaten leads to the better one', async () => {
+    await publish()
+    const token = await join('91'), other = await logIn('76561190000000091', 'steam')
+    const runs: string[] = []
+    for (const score of [51, 52, 53, 54]) runs.push((await call('POST', '/api/runs', token, run(score, 9100 + score))).body.run)
+    const [first, second, , last] = runs as [string, string, string, string]
+    // The best few stay. They say that there is a better one instead of a rank.
+    assert.equal(await watch(second), 200)
+    const kept = (await details(second)).body
+    assert.deepEqual([kept.rank, kept.score, kept.best.run, kept.best.score], [null, 52, last, 54])
+    assert.match(meta((await pageOf(second)).html, 'og:description'), /^Since beaten by the same player\. /)
+    // The rest are deleted, and only where their links lead is kept.
+    const gone = async (who = first) => { const { status, body } = await details(who); return [status, body.replaced?.best.run, body.replaced?.player] }
+    assert.deepEqual([await watch(first), (await pageOf(first)).status], [404, 404])
+    assert.deepEqual(await gone(), [404, last, 'Player 91'])
+    assert.deepEqual((await call('GET', '/api/account', token)).body.replaced_runs, [{ run: first, board: boardId }])
+    // It follows the player's choices, and never leads to a run that nobody may see.
+    const admin = await logIn('1')
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.deepEqual(await gone(), [404, last, `Player ${await idOf(token)}`])
+    await call('POST', `/api/runs/${last}/hide`, admin, { hidden: true })
+    assert.deepEqual((await gone())[1], runs[2])
+    await call('POST', `/api/runs/${last}/hide`, admin, { hidden: false })
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    assert.deepEqual(await gone(), [404, undefined, undefined])
+    await call('PATCH', '/api/me', token, { leaderboards: true })
+    // It moves along when two accounts become one.
+    await call('PATCH', '/api/me', other, { leaderboards: true })
+    await (await startLink(other, 'discord', '91')).redeem(await idOf(token))
+    assert.deepEqual((await gone())[1], last)
+    // Deleting the scores leaves nothing that says there was one.
+    await call('DELETE', `/api/scores/${boardId}`, other)
+    assert.deepEqual(await gone(), [404, undefined, undefined])
+    assert.deepEqual((await call('GET', '/api/account', other)).body.replaced_runs, [])
 })
 
 test('only finished replays get in', async () => {
@@ -381,10 +451,10 @@ test('the replay viewer is served too, without the headers of the game', async (
         assert.equal(file.headers.get('cross-origin-opener-policy'), null)
         assert.equal(file.headers.get('cross-origin-embedder-policy'), null)
     }
-    const bare = await fetch(`${base}/replay?run=12&t=3`, { redirect: 'manual' })
-    assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/replay/?run=12&t=3`])
+    const bare = await fetch(`${base}/replay?src=x&t=3`, { redirect: 'manual' })
+    assert.deepEqual([bare.status, bare.headers.get('location')], [301, `${base}/replay/?src=x&t=3`])
     // Each folder only has its own.
-    for (const name of ['aim.wasm', 'viewer.js', '..%2fplay%2faim.wasm']) assert.equal((await fetch(`${base}/replay/${name}`)).status, 404, name)
+    for (const name of ['aim.wasm', 'viewer.js', '..%2fplay%2faim.wasm', 'a/b']) assert.equal((await fetch(`${base}/replay/${name}`)).status, 404, name)
 })
 
 test('the pages share a nav, and unknown paths are not served', async () => {
@@ -532,7 +602,7 @@ test('an export has everything about its player, and only that', async () => {
     assert.deepEqual([(await replay(other)).status, (await replay('')).status], [404, 401])
     // A table that knows players has to be in the export and in what deleting an account clears.
     const tables = await stored(async env => (await env.DB.prepare("SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'player' ORDER BY m.name").all<{ name: string }>()).results.map(t => t.name))
-    assert.deepEqual(tables, ['deleted_scores', 'identities', 'logins', 'runs', 'shared_groups', 'tokens'])
+    assert.deepEqual(tables, ['deleted_scores', 'identities', 'logins', 'replaced_runs', 'runs', 'shared_groups', 'tokens'])
 })
 
 test('deleting an account leaves nothing behind and touches nobody else', async () => {
@@ -559,7 +629,7 @@ test('deleting an account leaves nothing behind and touches nobody else', async 
     for (const run of [gone, last]) assert.equal(await watch(run), 404)
     assert.equal(await watch(theirs), 200)
     await stored(async env => {
-        for (const table of ['deleted_scores', 'identities', 'logins', 'runs', 'tokens'])
+        for (const table of ['deleted_scores', 'identities', 'logins', 'replaced_runs', 'runs', 'tokens'])
             assert.equal(await env.DB.prepare(`SELECT count(*) AS n FROM ${table} WHERE player = ?`).bind(id).first('n'), 0, table)
         assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM players WHERE id = ?').bind(id).first('n'), 0)
         assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM banned_logins').first('n'), 0)

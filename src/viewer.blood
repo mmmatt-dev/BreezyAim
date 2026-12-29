@@ -242,10 +242,6 @@ fn Desk.review(mut d: Desk) needs { Stage } {
     d.view.sync(mut d.window, screen.Sync { on: true })
 }
 
-fn play_back(mut g: Game, s: Saved) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
-    play_back_from(mut g, s, 0)?
-}
-
 fn play_back_from(mut g: Game, s: Saved, start_ms: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     view_run(mut g, s.rules.engine(), s.events, "Replay / ${s.rules.base.name}", start_ms, false)?
 }

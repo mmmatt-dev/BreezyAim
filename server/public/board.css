@@ -29,7 +29,9 @@ main nav[hidden] { display: none; }
 #table td.score { color: #3df27a; }
 #table .date { padding-left: 32px; color: #c9bbd3; }
 #table td:last-child, #table th:last-child { text-align: right; }
-#table .button { margin: 0 0 0 8px; padding: 3px 12px; font-size: 15px; }
+#table .button, #table button { margin: 0 0 0 8px; padding: 3px 12px; font-size: 15px; }
+/* Stays as wide when it says that it is done. */
+#table button { min-width: 94px; }
 #table .plain { background: #574660; color: #fff; }
 .rank { display: inline-block; min-width: 32px; padding: 1px 6px; border-radius: 8px; text-align: center; }
 .rank[data-rank="1"] { background: #ffd84d; color: #17141f; }
