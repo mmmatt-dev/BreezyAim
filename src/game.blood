@@ -707,14 +707,14 @@ fn Game.picture(mut g: Game, run: Run) {
 }
 
 fn Game.draw_run(mut g: Game, run: Run) {
-    g.draw_review(run, [])
+    g.draw_review(run, Trail {})
 }
 
-fn Game.draw_review(mut g: Game, run: Run, trail: [Aim]) {
+fn Game.draw_review(mut g: Game, run: Run, trail: Trail) {
     g.draw_scene(run, trail, 0.0)
 }
 
-fn Game.draw_scene(mut g: Game, run: Run, trail: [Aim], meter_top: f64) {
+fn Game.draw_scene(mut g: Game, run: Run, trail: Trail, meter_top: f64) {
     g.draw_arena(run, true, trail)
     if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
     if run.magazine > 0.0 { g.canvas.magazine(run) }
@@ -728,7 +728,7 @@ const WARN_NS: u64 = 3000 * MS
 /// Whether to say that the aimbot voids the score. Previews and replays use it on purpose.
 fn Game.warns(g: Game) -> bool { (g.mode == MODE_PLAY || g.mode == MODE_SESSION) && (g.helping || g.now < g.warn_until) }
 
-fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
+fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: Trail) {
     let view = camera(run.aim.yaw, run.aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
     view.x = run.player.x / run.room_unit
     view.z = run.player.z / run.room_unit
@@ -736,8 +736,9 @@ fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: [Aim]) {
     g.canvas.room(view, g.look, g.usable)
     let on = run.on_target()
     if bars { g.draw_racing_line(view, run) }
+    if trail.speedy { g.draw_trail(run.aim, trail) }
     if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if bars { .Some(1.0) } else { .None }) } else { g.draw_foes(run, bars) }
-    if !trail.is_empty() { g.draw_trail(run.aim, trail) }
+    if !trail.speedy { g.draw_trail(run.aim, trail) }
     g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, on, g.canvas.d)
 }
 

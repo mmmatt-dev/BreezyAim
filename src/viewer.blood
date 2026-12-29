@@ -235,48 +235,6 @@ fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
     true
 }
 
-/// Rebuild the last second from its nearest checkpoint, so seeks and playback
-/// have the same path. Apply every report but draw at most one point per 2 ms.
-fn ReplayIndex.trace(index: ReplayIndex, mut trail: Vec<Aim>, v: Viewer, shown: Run, events: [Input]) {
-    trail.clear()
-    if !v.show_mouse { return }
-    let start = v.ns.saturating_sub(1000 * MS)
-    let base = index.states[start / (CHECKPOINT_MS * MS)]
-    let aim = base.aim
-    let sensitivity = base.sensitivity
-    let sample = start
-    for i in base.next..shown.next {
-        let e = events[i]
-        if e.apply >= sample {
-            if trail.is_empty() || trail[trail.len() - 1] != aim { trail.push(aim) }
-            sample = e.apply + 2 * MS
-        }
-        if e.button == AIM_SENS { sensitivity = e.setting() } else { apply_input(mut aim, e, sensitivity) }
-    }
-    if !trail.is_empty() && trail[trail.len() - 1] != aim { trail.push(aim) }
-}
-
-fn Game.draw_trail(mut g: Game, aim: Aim, trail: [Aim]) {
-    let view = camera(aim.yaw, aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
-    let cx = g.canvas.w / 2.0
-    let cy = g.canvas.h / 2.0
-    let x = cx
-    let y = cy
-    let front = true
-    let colour: u32 = 0xffcf4c
-    for i in 0..trail.len() {
-        let point = trail[trail.len() - 1 - i]
-        let (dx, dy, z) = view.direction(aim, point.yaw, point.pitch)
-        if z <= 0.01 { front = false; continue }
-        let nx = cx + cx * view.fx * dx / z
-        let ny = cy + cx * view.fx * dy / z
-        if front { g.canvas.smooth_line(x, y, nx, ny, 2.0 * g.canvas.d, colour) }
-        x = nx
-        y = ny
-        front = true
-    }
-}
-
 /// Wait for the screen in the plain way, for pictures that move on their own while the pointer is out. Frames that tear hold up
 /// the desktop's pointer, which then lags and jumps. `arrange` goes back to the player's settings.
 fn Desk.review(mut d: Desk) needs { Stage } {
@@ -298,7 +256,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
     g.title(title)
     let index = ReplayIndex.new(c, events)
     let shown = Run.new(c)
-    let trail: Vec<Aim> = []
+    let trail = Trail {}
     let v = Viewer { playing: autoplay, ns: std.num.min(start_ms, c.duration) * MS, end: c.duration * MS }
     v.graph = g.graph
     v.show_mouse = g.show_mouse
@@ -322,7 +280,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             g.start_canvas()
             let fov = index.seek(mut shown, c, events, v.ns)
             g.look.fov = v.fov(fov)
-            index.trace(mut trail, v, shown, events)
+            index.trace(mut trail, v, shown, c, events)
             g.draw_review(shown, trail)
             g.look.fov = fov
             // Most replays never open it, so it is only worked out then.

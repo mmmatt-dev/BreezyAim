@@ -1,0 +1,100 @@
+/// Where the crosshair has been, drawn in replays and guides.
+namespace aim
+
+/// Shared with the racing line, so that a colour always means the same speed.
+const SLOW: u32 = 0x3df27a
+const QUICK: u32 = 0xffcf4c
+const FAST: u32 = 0xff4a5e
+
+fn speed_colour(part: f64) -> u32 {
+    let x = std.f64.clamp(part, 0.0, 1.0) * 200.0
+    if x < 100.0 { mix(SLOW, QUICK, x.to_u32()) } else { mix(QUICK, FAST, (x - 100.0).to_u32()) }
+}
+
+/// `wide` is in pixels of a plain screen.
+@derive(Copy, Eq) struct Mark { aim: Aim, rgb: u32 = QUICK, wide: f64 = 2.0 }
+
+/// Oldest first. A `speedy` one has a dark edge and goes behind the target.
+struct Trail { marks: Vec<Mark> = [], speedy: bool = false }
+
+const PATH_MS: u64 = 650
+/// Aims are taken at whole multiples of this, so that a moment keeps its colour from picture to picture.
+const PATH_STEP: u64 = 2
+/// How far to either side the speed looks, twice over.
+const PATH_BLUR: u64 = 20
+
+/// Degrees a second that count as keeping up. Flicks between targets are much faster than following one.
+fn Config.keeping_up(c: Config) -> f64 {
+    let top = c.fastest() * c.rate.to_f64() / MS.to_f64() / std.f64.max(TINY, (c.near + c.far) * 0.5) / RAD
+    std.f64.max(top, if c.arms.count > 1 || top < 1.0 { 90.0 } else { 5.0 })
+}
+
+fn turn_between(a: Aim, b: Aim) -> f64 { length(wrap(b.yaw - a.yaw) * std.f64.cos(b.pitch), b.pitch - a.pitch) / RAD }
+
+/// Rebuild the path from its nearest checkpoint, so seeks and playback have the same one. Green keeps up with the target and
+/// red is more than twice as fast. Reads a little past `now`, as the run is already over.
+fn ReplayIndex.trace(index: ReplayIndex, mut trail: Trail, v: Viewer, shown: Run, c: Config, events: [Input]) {
+    trail.marks.clear()
+    trail.speedy = true
+    if !v.show_mouse { return }
+    let start = v.ns.saturating_sub(PATH_MS * MS)
+    let first = (start / MS).saturating_sub(2 * PATH_BLUR) / PATH_STEP
+    let last = (v.ns / MS + 2 * PATH_BLUR) / PATH_STEP
+    let base = index.states[first * PATH_STEP / CHECKPOINT_MS]
+    let aim = base.aim
+    let sensitivity = base.sensitivity
+    let next = base.next
+    let aims = Vec.with_capacity<Aim>(last - first + 1)
+    for k in first..=last {
+        while next < events.len() && events[next].apply <= k * PATH_STEP * MS {
+            let e = events[next]
+            if e.button == AIM_SENS { sensitivity = e.setting() } else { apply_input(mut aim, e, sensitivity) }
+            next += 1
+        }
+        aims.push(aim)
+    }
+    let reach = PATH_BLUR / PATH_STEP
+    let speeds = Vec.with_capacity<f64>(aims.len())
+    for i in 0..aims.len() {
+        let a = i.saturating_sub(reach)
+        let b = std.num.min(aims.len() - 1, i + reach)
+        speeds.push(turn_between(aims[a], aims[b]) * 1000.0 / std.num.max(1u64, (b - a) * PATH_STEP).to_f64())
+    }
+    let even = c.keeping_up()
+    for i in 0..aims.len() {
+        let ns = (first + i) * PATH_STEP * MS
+        if ns < start || ns >= v.ns { continue }
+        let sum: f64 = 0.0
+        for k in 0..5u64 { sum += speeds[std.num.min(speeds.len() - 1, (i + k * reach / 2).saturating_sub(reach))] / 5.0 }
+        let part = std.f64.clamp((sum / even - 0.5) / 1.8, 0.0, 1.0)
+        // The tail comes to a point.
+        let taper = std.f64.min(1.0, 2.2 * (1.0 - (v.ns - ns).to_f64() / (PATH_MS * MS).to_f64()))
+        trail.marks.push(Mark { aim: aims[i], rgb: speed_colour(part), wide: std.f64.max(0.75, (2.2 + 1.5 * part) * taper) })
+    }
+    if !trail.marks.is_empty() {
+        let end = trail.marks[trail.marks.len() - 1]
+        end.aim = shown.aim
+        trail.marks.push(end)
+    }
+}
+
+fn Game.draw_trail(mut g: Game, aim: Aim, trail: Trail) {
+    if trail.speedy { g.draw_marks(aim, trail.marks, 2.5, .Some(0x0b1018)) }
+    g.draw_marks(aim, trail.marks, 0.0, .None)
+}
+
+/// The newest is on top. An edge is a wider line in one colour, drawn before the rest.
+fn Game.draw_marks(mut g: Game, aim: Aim, marks: [Mark], more: f64, edge: Option<u32>) {
+    let view = camera(aim.yaw, aim.pitch, g.look.fov, g.canvas.w, g.canvas.h)
+    let cx = g.canvas.w / 2.0
+    let cy = g.canvas.h / 2.0
+    let from: Option<(f64, f64)> = .None
+    for m in marks {
+        let (dx, dy, z) = view.direction(aim, m.aim.yaw, m.aim.pitch)
+        if z <= 0.01 { from = .None; continue }
+        let x = cx + cx * view.fx * dx / z
+        let y = cy + cx * view.fx * dy / z
+        if from is .Some(p) { g.canvas.smooth_line(p.0, p.1, x, y, (m.wide + more) * g.canvas.d, edge ?? m.rgb) }
+        from = .Some((x, y))
+    }
+}

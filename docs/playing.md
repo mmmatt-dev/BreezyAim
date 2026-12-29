@@ -64,7 +64,7 @@ The left column lists Breezy scenarios first, then your own scenarios. Each vers
 
 **Elevation** shifts the target path up or down at its middle distance. Drag the slider in 5° steps or type any value from −30° to +30°, including decimals. Positive values aim up. Each slider marks its default. Choose **Sphere**, **Pill**, **Wide pill** or **Box**.
 
-**Racing line** shows where the target is about to go, as arrows along its path. They're green where the target moves at full speed and turn gold, then red, as it slows down. Click it to turn it on for a tracking scenario whose target doesn't react to you. Runs with it have their own scores. In **Settings > Theme / Target**, **Racing line length** sets how far ahead it shows, 600 ms to start with, and **Racing line size** changes the arrows. Neither affects your scores. A shorter line gives you more practice at reading the target yourself.
+**Racing line** shows where the target is about to go, as arrows along its path. They're red where the target moves at full speed and turn gold, then green, as it slows down. Click it to turn it on for a tracking scenario whose target doesn't react to you. Runs with it have their own scores. In **Settings > Theme / Target**, **Racing line length** sets how far ahead it shows, 600 ms to start with, and **Racing line size** changes the arrows. Neither affects your scores. A shorter line gives you more practice at reading the target yourself.
 
 ![The Racing line switch below Elevation in the tuning panel](images/racing-line.png)
 

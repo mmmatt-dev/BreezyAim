@@ -75,11 +75,8 @@ fn RacingLine.follow(mut l: RacingLine, b: Bot, c: Config, home: f64, ahead: u64
     l.scout = .Some(move scout)
 }
 
-/// Green at full speed, through gold to red as the target slows down.
-fn line_colour(v: f64) -> u32 {
-    if v > 0.75 { mix(0xffcf4c, 0x3df27a, (std.f64.min(1.0, (v - 0.75) * 4.0) * 100.0).to_u32()) }
-    else { mix(0xff5548, 0xffcf4c, (std.f64.max(0.0, (v - 0.12) / 0.63) * 100.0).to_u32()) }
-}
+/// Red at full speed, through gold to green as the target slows down.
+fn line_colour(v: f64) -> u32 { speed_colour(if v > 0.75 { 0.5 + (v - 0.75) * 2.0 } else { (v - 0.12) / 1.26 }) }
 
 /// An arrow that points along `ux`, `uy`, about as big as a ball of radius `r`.
 fn Canvas.arrow(mut c: Canvas, x: f64, y: f64, ux: f64, uy: f64, r: f64, rgb: u32) {
