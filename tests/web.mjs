@@ -5,101 +5,19 @@
 //
 // CHROMIUM picks the browser. HEADED=1 shows its window. SITE plays at another address, such as http://localhost:8787/play/.
 // The leaderboard page that links to replays comes from server/public. QUICK=1 stops once the game is open with a scenario, for computers too slow to play on.
-import { execFileSync, spawn } from 'node:child_process'
-import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { extname, join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import { BOARD, GROUP, LINKED, SCENARIO, chromium, root, site, sleep } from './browser.mjs'
 
-const root = resolve(import.meta.dirname, '..'), shots = process.argv[2]
-const GROUP = '0123456789abcdef', SCENARIO = 'fedcba9876543210', LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309'
-const temp = mkdtempSync(join(tmpdir(), 'aim-web-'))
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png' }
-const server = createServer((ask, reply) => {
-    const { pathname } = new URL(ask.url, 'http://localhost')
-    // The website around the game, with one leaderboard and one run on it.
-    const about = { id: BOARD, name: 'Snapglide', unit: 'percent', duration_ms: 60000 }
-    const api = {
-        '/api/boards': () => JSON.stringify([about]),
-        [`/api/boards/${BOARD}`]: () => JSON.stringify({ ...about, entries: [{ rank: 1, run: LINKED, player_id: 1, player: 'Ann', score: 50, at: 0 }] }),
-        [`/api/boards/${BOARD}/scene`]: () => readFileSync(join(root, 'tests/runs/scenarios', `${BOARD}.json`)),
-        [`/api/groups/${GROUP}`]: () => JSON.stringify({ breezy: 'group', version: 1, id: 'linked-1', name: 'From a link', members: [{ builtin: 'slowglide', name: 'Slowglide' }] }),
-        [`/api/scenarios/${SCENARIO}`]: () => JSON.stringify({ id: 'linked-2', name: 'Linked scenario', pattern: [{ way: 'sideways', limit: 600, moves: [{ name: 'slide', speed: 400, seconds: 1, accel: 1200, turn: 1 }] }] }),
-        [`/api/runs/${LINKED}`]: () => readFileSync(join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')),
-    }
-    if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
-    const game = pathname.startsWith('/play/'), site = game ? join(root, 'build/web') : join(root, 'server/public')
-    const name = game ? pathname.slice('/play'.length) : pathname
-    const file = join(site, name === '/' ? 'index.html' : extname(name) ? name : `${name}.html`)
-    if (!file.startsWith(site) || !existsSync(file)) return reply.writeHead(404).end()
-    reply.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'text/plain', ...game && { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } })
-    reply.end(readFileSync(file))
-})
-await new Promise(go => server.listen(0, '127.0.0.1', go))
-const address = process.env.SITE ?? `http://localhost:${server.address().port}/play/`
-
-const browser = spawn(process.env.CHROMIUM ?? 'chromium', [...(process.env.HEADED ? [] : ['--headless=new', '--enable-unsafe-swiftshader']), `--user-data-dir=${temp}/profile`,
-    '--remote-debugging-port=0', '--no-first-run', '--mute-audio', '--window-size=1280,800', ...(process.env.FLAGS?.split(' ') ?? []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
-const debug = await new Promise((yes, no) => {
-    let said = ''
-    browser.stderr.on('data', d => { said += d; const m = said.match(/ws:\/\/\S+/); if (m) yes(m[0]) })
-    browser.on('exit', () => no(new Error(said)))
-})
-const sleep = ms => new Promise(go => setTimeout(go, ms))
-
-const errors = []
-let id = 0
-const waiting = new Map()
-const targets = await (await fetch(`http://${new URL(debug).host}/json`)).json()
-const socket = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl)
-await new Promise(go => { socket.onopen = go })
-socket.onmessage = ({ data }) => {
-    const m = JSON.parse(data)
-    if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id) }
-    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text)
-    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value ?? a.description).join(' '))
-}
-const send = (method, params = {}) => new Promise((yes, no) => {
-    waiting.set(++id, m => m.error ? no(new Error(`${method}: ${m.error.message}`)) : yes(m.result))
-    socket.send(JSON.stringify({ id, method, params }))
-})
-const run = async expression => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
-    return result.value
-}
-const key = async (name, code, vk, text) => {
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code, windowsVirtualKeyCode: vk, text })
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code, windowsVirtualKeyCode: vk })
-    await sleep(150)
-}
-const mouse = (type, x, y, more = {}) => send('Input.dispatchMouseEvent', { type, x, y, ...more })
-const shoot = async name => {
-    if (!shots) return
-    mkdirSync(shots, { recursive: true })
-    writeFileSync(join(shots, `${name}.png`), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'))
-}
-const until = async (what, expression, ms = 20000) => {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
-        if (await run(expression)) return
-        const card = await run(`document.querySelector('#note:not([hidden])')?.innerText`)
-        if (card) throw new Error(card)
-    }
-    await shoot('stuck')
-    throw new Error(`Gave up waiting until ${what}. ${errors.join('\n')}`)
-}
-
-async function clean() {
-    browser.kill()
-    server.close()
-    await sleep(300)
-    rmSync(temp, { recursive: true, force: true })
-}
+const shots = process.argv[2]
+const website = await site()
+const address = process.env.SITE ?? `${website.address}/play/`
+const { temp, errors, send, run, key, mouse, shoot, until, close } = await chromium({ shots, stuck: `document.querySelector('#note:not([hidden])')?.innerText` })
+const clean = () => { website.close(); return close() }
 
 try {
-    await send('Runtime.enable')
-    await send('Page.enable')
     await send('Page.navigate', { url: address })
     await until('the menu opens', `document.title === 'BreezyAim'`)
     await sleep(200)
@@ -124,22 +42,7 @@ try {
         await until('the leaderboard loads', `!!document.querySelector('#entries a')`)
         await sleep(300)
         await shoot('leaderboard')
-        assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [`${address}?replay=${LINKED}`, `breezyaim://replay/${LINKED}`])
-        await run(`document.querySelector('#entries a').click()`)
-        await until('the linked replay opens', `document.title.startsWith('Replay / ')`)
-        await sleep(500)
-        await shoot('linked')
-        await key('Escape', 'Escape', 27)
-        await until('its leaderboard is back', `location.pathname === '/leaderboards' && location.hash === '#${BOARD}'`)
-        // One that was hidden since gets a page, which also leads back.
-        await send('Page.navigate', { url: `${address}?replay=${'f'.repeat(32)}` })
-        await until('the problem shows', `document.title === 'BreezyAim' && performance.getEntriesByName('${new URL(`/api/runs/${'f'.repeat(32)}`, address)}').length > 0`)
-        await sleep(500)
-        await shoot('linked-missing')
-        await key('Escape', 'Escape', 27)
-        await until('the leaderboards are back', `location.pathname === '/leaderboards'`)
-        // Chromium itself reports the 404.
-        errors.length = 0
+        assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/?run=${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
         await send('Page.navigate', { url: address })
         await until('the menu opens again', `document.title === 'BreezyAim'`)
         await sleep(500)

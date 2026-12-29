@@ -19,7 +19,7 @@ shareable extern service Browser {
     fn erase(path: [u8]) = "aim_web_erase"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
-    /// The run that the page's address asks to watch, or a link as `breezyaim://` has it, such as `group/ID`, for `take`. How many bytes, or 0 to play as usual.
+    /// A link that the page's address asks to open, as `breezyaim://` has it, such as `group/ID`, for `take`. How many bytes, or 0 for none.
     fn linked() -> u32 = "aim_web_linked"
     /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
     fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
@@ -119,30 +119,6 @@ fn fetched(path: str) -> Vec<u8> needs { Browser } fails { Problem } {
     out
 }
 
-/// A run from the leaderboards, checked as the desktop game does in `Online.load`.
-fn linked_replay(run: str) -> Saved needs { Browser } fails { Problem } {
-    if run.len() != 32 || !all_hex(run) { fail Problem { message: "This link doesn't lead to a replay" } }
-    let raw = fetched("/api/runs/$run")?
-    let head = read_head(raw)?
-    let scene = std.json.decode_bytes<Scene>(fetched("/api/boards/${head.scene}/scene")?) ?? { fail Problem { message: "The leaderboard's scenario is damaged" } }
-    if scene.id() != head.scene { fail Problem { message: "The leaderboard's scenario is damaged" } }
-    verify_online(run, raw, head, scene)?
-}
-
-/// Watch the run that the website linked to. The page then goes back to the leaderboard.
-fn watch_linked(run: str) needs { Browser, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    let g = Game.open(read_settings(WEB_HOME)?)?
-    let problem = try {
-        g.message_page("Replay", "Opening replay", "", [], .None)?
-        g.watch_online(linked_replay(run)?)?
-        ""
-    } catch {
-        Problem { message } => message.clone()
-    }
-    if !problem.is_empty() && !g.closed { g.show_broken_link(problem)? }
-    Game.close(move g)?
-}
-
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
     let groups: Vec<GroupFile> = []
@@ -150,9 +126,7 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     let problem = ""
     if !link.is_empty() {
         Browser.take(mut link)
-        let what = std.text.from_utf8_lossy(link)
-        if !what.contains("/") { watch_linked(what)?; return }
-        let link = "breezyaim://$what"
+        let link = "breezyaim://${std.text.from_utf8_lossy(link)}"
         try {
             if scenario_link(link, "")? is .Some(l) {
                 scenarios.push(l.open(if is_group_id(l.what) { .Some(read_own(fetched("/api/scenarios/${l.what}")?, breezy_bench())?) } else { .None })?)
@@ -177,20 +151,4 @@ fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.Sys
     if !problem.is_empty() { g.show_broken_link(problem)? }
     let _ = play_session(mut g, WEB_HOME, Launch { setup: Setup {}, look: look, groups: groups, scenarios: scenarios })?
     Game.close(move g)?
-}
-
-/// Runs until the player leaves the scenario list. 0 if something went wrong, which it logs.
-@export("aim_web_run") pub fn web_run() -> i32 {
-    provide { std.Unsafe } {
-        provide { Browser, std.sys.Net.Live, std.sys.MemFs, std.tasks.PoolTasks, PageClock, PageRandom, PageEnv, PageStdio, PageProcess, screen.System, speaker.System, meter.System, updater.System } {
-            try {
-                unpack_home()?
-                provide { PageFs } { web_session()? }
-                1
-            } catch {
-                Problem { message } => { std.sys.Stdio.eprintln(message); 0 }
-                std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 0 }
-            }
-        }
-    }
 }

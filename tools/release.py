@@ -5,7 +5,7 @@
     python3 tools/release.py sign FILE...              # write build/release, ready to upload or to try with `serve`
     python3 tools/release.py serve                     # hand out build/release on this computer, to try an update
     python3 tools/release.py upload                    # send build/release to players. Needs `npx wrangler login`, or the key in `put`
-    python3 tools/release.py web                       # send build/web, the browser version, to the website
+    python3 tools/release.py web                       # send build/web and build/replay, the browser version and the replay viewer, to the website
     python3 tools/release.py next                      # the version to release now, for .github/workflows/nightly.yml
 
 The key stays in ~/.config/breezyaim/update-key.pem, or where AIM_UPDATE_KEY says. Whoever has it can put a program on every player's
@@ -21,7 +21,7 @@ SOURCE = ROOT / 'src/update.blood'
 BUCKET = 'breezyaim-releases'
 SITE = 'https://breezyaim.com'
 # What the program is made from. Tests are left out.
-GAME = ['src', 'assets', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'package.blood', 'package.lock', 'tools/windows', 'tools/windows.py', 'tools/package.py', 'server/public/install.sh', 'web', 'tools/web.py', ':!src/**_tests.blood']
+GAME = ['src', 'assets', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'package.blood', 'package.lock', 'tools/windows', 'tools/windows.py', 'tools/package.py', 'server/public/install.sh', 'web', 'replay', 'tools/web.py', ':!src/**_tests.blood']
 # The note about each build, the system in there, what the server calls the file, and its type. The first is the game by itself, which
 # the Windows version updates itself with. The rest are what players install, and tools/package.py gives them these names.
 BUILDS = [
@@ -128,10 +128,12 @@ def upload():
 
 
 def upload_web():
-    folder = ROOT / 'build/web'
-    if not (folder / 'aim.wasm').exists(): sys.exit('Build it first with tools/web.py --no-serve')
-    # The page last, so that it never asks for a file that isn't there yet. The server knows the types.
-    for path in sorted(folder.iterdir(), key=lambda p: p.name == 'index.html'): put(f'play/{path.name}', 'application/octet-stream', path)
+    folders = [(ROOT / 'build/web', 'play', 'aim.wasm'), (ROOT / 'build/replay', 'replay', 'replay.wasm')]
+    for folder, _, code in folders:
+        if not (folder / code).exists(): sys.exit('Build them first with tools/web.py --no-serve')
+    # Each page last, so that it never asks for a file that isn't there yet. The server knows the types.
+    for folder, where, _ in folders:
+        for path in sorted(folder.iterdir(), key=lambda p: p.name == 'index.html'): put(f'{where}/{path.name}', 'application/octet-stream', path)
 
 
 def output(*words):

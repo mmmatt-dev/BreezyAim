@@ -155,22 +155,24 @@ export interface Player {
     /** Whether they take part, or null if they haven't said. */
     leaderboards: boolean | null
     chosen: number | null, anonymous: boolean
+    /** Whether they have a public page with all their scores. */
+    profile: boolean
 }
 
 /** Who sent this request. The game sends its token with every one that needs a player. Only what concerns their own data is open to banned players. */
 export async function whoSent(request: Request, env: Env, orBanned = false): Promise<Player> {
     const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
     const [found, identities] = token ? await env.DB.batch([
-        env.DB.prepare('SELECT p.id, p.name, p.banned, p.leaderboards, p.chosen, p.anonymous, p.name_from FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?1').bind(await hash(token)),
+        env.DB.prepare('SELECT p.id, p.name, p.banned, p.leaderboards, p.chosen, p.anonymous, p.profile, p.name_from FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?1').bind(await hash(token)),
         env.DB.prepare('SELECT i.provider, i.account, i.name FROM tokens t JOIN identities i ON i.player = t.player WHERE t.hash = ?1 ORDER BY i.provider').bind(await hash(token)),
     ]) : []
-    const row = found?.results[0] as { id: number, name: string, banned: number, leaderboards: number | null, chosen: number | null, anonymous: number, name_from: string } | undefined
+    const row = found?.results[0] as { id: number, name: string, banned: number, leaderboards: number | null, chosen: number | null, anonymous: number, profile: number, name_from: string } | undefined
     if (!row) throw new Refused(401, 'Log in first: aim login')
     if (row.banned && !orBanned) throw new Refused(403, 'This account is banned')
     // Logins from before names were kept with them are all from Discord.
     const logins = (identities!.results as { provider: string, account: string, name: string | null }[]).map(login => ({ ...login, name: login.name ?? row.name }))
     return {
-        id: row.id, name: row.name, banned: !!row.banned, anonymous: !!row.anonymous, chosen: row.chosen, leaderboards: row.leaderboards === null ? null : !!row.leaderboards,
+        id: row.id, name: row.name, banned: !!row.banned, anonymous: !!row.anonymous, profile: !!row.profile, chosen: row.chosen, leaderboards: row.leaderboards === null ? null : !!row.leaderboards,
         admin: logins.some(l => l.provider === 'discord' && env.ADMINS.split(/\s+/).includes(l.account)), nameFrom: row.name_from, logins,
     }
 }
