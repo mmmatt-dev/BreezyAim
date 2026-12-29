@@ -155,7 +155,7 @@ A file can still waste time. The longest and busiest that we could make, ten min
 
 ### Previews in chats
 
-For `/replay/?run=RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
+For `/replay/?run=RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags. It names players as the leaderboard does and says nothing about a run that is hidden or whose player left. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
 
 The tests check it against the digest that the desktop game gives. After changing how it looks or draws, also try Firefox and Safari, which the test doesn't cover.
 
@@ -206,7 +206,7 @@ After editing a shader in `assets/shaders`, run `glslc -O --target-env=vulkan1.3
 - `src/viewer.blood` plays replays back and seeks in them. `src/replay_controls.blood` draws its controls and saves their shortcuts.
 - `src/runs.blood` keeps the library of runs and `src/analysis.blood` queries it. `src/replay.blood` has the layout of a replay file and `src/recording.blood` packs its inputs, with help from the coder in `src/squeeze/` ([how it works](replay-storage.md)). `src/technique.blood` measures flicks, turns, speed matching and shakiness. `src/scenarios.blood` loads scenarios from player data, and `src/settings.blood` saved settings.
 - `src/commands.blood` lists every command once for the CLI and MCP. `src/main.blood` serves both.
-- `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads saved and future personal bests while the player is logged in. `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, and `src/links.blood` opens what the system hands to the game.
+- `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads personal bests for players who joined. `src/account.blood` has their account and that choice, `src/logins.blood` adds and merges logins, `src/account_page.blood` has the page for it and `src/approval.blood` asks the player before an agent deletes it ([how it works](accounts.md)). `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, and `src/links.blood` opens what the system hands to the game.
 - `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, and `files.html` is the page for getting them out.
 - `src/embed.blood` plays a replay on a web page, and `replay/` is that page and the element that others can use ([how it works](#the-replay-viewer)).
 - `src/bench.blood` measures performance. `src/page.blood` is its page. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.

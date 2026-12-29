@@ -1,14 +1,12 @@
-/// Put finished runs on their leaderboards while the player is logged in. The run is always saved first, and the upload never
-/// touches the game or window, so a slow or missing server costs nothing but the submission.
+/// Put finished runs on their leaderboards, for players who joined them (`account.blood`). The run is always saved first, and the
+/// upload never touches the game or window, so a slow or missing server costs nothing but the submission.
 namespace aim
 
-/// What the player agrees to by logging in.
-const PUBLIC_NOTICE: str = "Signing in automatically uploads your saved and future personal bests for published leaderboards.\nYour Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public."
-
-/// A held run can become eligible after login. Skipped setups have no leaderboard.
+/// Held runs stay private. Skipped ones have no leaderboard, or the player left since.
 @derive(Copy, Eq) enum PostState { Held, Sending, Skipped, Done, Failed }
 struct Post { state: PostState, text: str = "" }
-struct PostJob { run: str, login: str, bests: Map<str, Past> = Map.new() }
+/// One run, or with `sync` the saved bests, for the choice they were picked under.
+struct PostJob { run: str, login: str, sync: bool = false, chosen: u64 = 0, bests: Map<str, Past> = Map.new() }
 struct PostReply { run: str, board: str = "", accepted: bool = false, post: Post }
 
 /// What the server has said, so that private setups and runs below the player's best are never uploaded.
@@ -16,47 +14,54 @@ struct Known { boards: Vec<str> = [], best: Map<str, f64> = Map.new() }
 
 fn Row.can_submit(row: Row) -> bool { row.kind == "player" && row.complete }
 
-/// Keep the first run to reach each score. Runs are indexed oldest first.
-fn Runs.personal_bests(runs: Runs) -> Map<str, Past> {
+/// Keep the first run to reach each score, of those that `c` covers. Runs are indexed oldest first.
+fn Runs.personal_bests(runs: Runs, c: Choice) -> Map<str, Past> {
     let bests: Map<str, Past> = Map.new()
     for row in runs.rows {
-        if !row.can_submit() { continue }
+        if !row.can_submit() || !c.covers(row.run) { continue }
         if bests.get_view(row.variant) is .Some(old) && old.score >= row.score() { continue }
         bests.insert(row.variant.clone(), Past { id: row.run.clone(), score: row.score() })
     }
     bests
 }
 
-fn Runs.new_best(runs: Runs, row: Row) -> bool {
-    if !row.can_submit() { return false }
+/// Whether it beats every other run that `c` covers. An older, better one that stays private doesn't stand in its way.
+fn Runs.new_best(runs: Runs, row: Row, c: Choice) -> bool {
+    if !row.can_submit() || !c.covers(row.run) { return false }
     for old in runs.rows {
-        if old.variant == row.variant && old.run != row.run && old.can_submit() && old.score() >= row.score() { return false }
+        if old.variant == row.variant && old.run != row.run && old.can_submit() && c.covers(old.run) && old.score() >= row.score() { return false }
     }
     true
 }
 
-/// Queue the local bests together so the worker can compare them in one request.
+/// Queue the local bests together so the worker can compare them in one request. While logged in but not taking part, the worker
+/// only asks whether that is still so.
 fn BoardQueue.sync_bests(q: BoardQueue, o: Online, runs: Runs) needs { std.sys.Fs } {
-    let login = (try o.login_id()).ok() ?? ""
-    if login.is_empty() || (std.sys.Fs.read_text("${o.token_path()}.sync") ?? "") != login { return }
-    let bests = runs.personal_bests()
-    if !bests.is_empty() { let _ = q.jobs.try_send(PostJob { run: "", login: login, bests: bests }) }
+    let c = o.choice()
+    if c.login.is_empty() { return }
+    let bests: Map<str, Past> = if c.takes_part() { runs.personal_bests(c) } else { Map.new() }
+    let _ = q.jobs.try_send(PostJob { run: "", login: c.login.clone(), sync: true, chosen: c.chosen, bests: bests })
 }
 
 fn BoardQueue.upload_bests(q: BoardQueue, o: Online, runs: Runs, job: PostJob, mut known: Known)
-        needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+        needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if (o.login_id() ?? "") != job.login { return }
+    let a = (try o.account()).ok() ?? { return }
+    // The bests were picked for a choice that no longer stands.
+    if a.leaderboards != .Some(true) || (a.chosen ?? 0) != job.chosen || job.bests.is_empty() { return }
     let list = (try o.ask("GET", "/api/bests", .None)).ok() ?? { return }
+    // A score may have been deleted or restored since.
+    known.best = Map.new()
     for i in 0..list.len() {
         let .Some(item) = list.at_view(i) else { break }
         let board = text_arg(item, "id") ?? ""
         let .Some(local) = job.bests.get_view(board) else { continue }
         if !known.boards.contains(board) { known.boards.push(board.clone()) }
         if number_arg(item, "score") is .Some(score) {
-            known.best.insert("${job.login}/$board", score)
+            if !flag(item, "deleted") { known.best.insert("${job.login}/$board", score) }
             if score >= local.score { continue }
         }
-        let reply = o.post(runs, PostJob { run: local.id.clone(), login: job.login.clone() }, mut known)
+        let reply = o.post(runs, PostJob { run: local.id.clone(), login: job.login.clone(), sync: true }, mut known)
         let stop = reply.post.state == .Held || (reply.post.state == .Failed && (q.jobs.is_closed() || reply.post.text.contains("Too many uploads")))
         let _ = q.posts.try_send(move reply)
         if stop { break }
@@ -69,10 +74,11 @@ fn Online.login_id(o: Online) -> str needs { std.sys.Fs } fails { std.sys.IoErro
     sha(std.text.from_utf8_lossy(std.sys.Fs.read(o.token_path())?))
 }
 
-/// Submit a saved run, if it has a leaderboard and the player who finished it is still the one logged in.
-fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostReply needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+/// Submit a saved run, if it has a leaderboard and the player who finished it is still the one logged in and takes part.
+/// A job with `sync` has just asked the server about that.
+fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostReply needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     try {
-        if job.login.is_empty() || o.login_id()? != job.login { return PostReply { run: job.run.clone(), post: Post { state: .Held } } }
+        if job.login.is_empty() || o.login_id()? != job.login || !o.choice().takes_part() { return PostReply { run: job.run.clone(), post: Post { state: .Held } } }
         let saved = runs.load(job.run)?
         let board = saved.meta.rules.scene().id()
         if !known.boards.contains(board) { known.boards = o.published()? }
@@ -83,11 +89,15 @@ fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostRep
         if known.best.lookup(key) is .Some(best) && saved.meta.row().score() <= best {
             return PostReply { run: job.run.clone(), board: board, post: Post { state: .Done, text: standing(best) } }
         }
+        // The player may have left on another computer. Better to ask than to send a replay that they no longer want sent.
+        if !job.sync && o.account()?.leaderboards != .Some(true) {
+            return PostReply { run: job.run.clone(), board: board, post: Post { state: .Skipped, text: "Not sent. You left the leaderboards" } }
+        }
         let said = o.submit(saved, job.login)?
         let text = submission(said)?
         let reply = std.json.Value.parse(said) ?? { fail damaged() }
         let accepted = flag(reply, "accepted")
-        known.best.insert(key, if accepted { saved.meta.row().score() } else { number_arg(reply, "best") ?? 0.0 })
+        if !flag(reply, "deleted") { known.best.insert(key, if accepted { saved.meta.row().score() } else { number_arg(reply, "best") ?? 0.0 }) }
         PostReply { run: job.run.clone(), board: board, accepted: accepted, post: Post { state: .Done, text: text } }
     } catch {
         Problem { message } => PostReply { run: job.run.clone(), post: Post { state: .Failed, text: message.clone() } }
@@ -96,13 +106,13 @@ fn Online.post(o: Online, runs: Runs, job: PostJob, mut known: Known) -> PostRep
 }
 
 /// Submit runs in the order they were finished. Once the game is closing, one failure ends it.
-fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Problem>) needs { std.sys.Process, std.sys.Random, std.sys.Fs } {
+fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Problem>) needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let .Ok(o) = server else { return }
     let runs = Runs { folder: "$home/runs" }
     let known = Known {}
     loop {
         let job = q.jobs.recv() ?? { return }
-        if !job.bests.is_empty() { q.upload_bests(o, runs, job, mut known); continue }
+        if job.sync { q.upload_bests(o, runs, job, mut known); continue }
         let reply = o.post(runs, job, mut known)
         let failed = reply.post.state == .Failed
         let _ = q.posts.try_send(move reply)
@@ -112,14 +122,15 @@ fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Probl
 
 /// A run was just finished and saved.
 fn Rankings.finished(mut r: Rankings, q: BoardQueue, home: str, runs: Runs, row: Row) needs { std.sys.Env, std.sys.Fs } {
-    if std.os.target() is .Wasm || !runs.new_best(row) { return }
+    if std.os.target() is .Wasm { return }
     let run = row.run.clone()
     // Without a readable login or a usable server address, the run counts as finished while logged out.
     let o = (try Online.open(home)).ok()
-    let login = if o is .Some(server) { (try server.login_id()).ok() ?? "" } else { "" }
-    r.logged_in = !login.is_empty()
-    r.posts.insert(run.clone(), Post { state: if r.logged_in { .Sending } else { .Held } })
-    if r.logged_in { let _ = q.jobs.try_send(PostJob { run: run.clone(), login: login }) }
+    let c = if o is .Some(server) { server.choice() } else { Choice {} }
+    r.look(c)
+    let sending = c.takes_part() && runs.new_best(row, c)
+    r.posts.insert(run.clone(), Post { state: if sending { .Sending } else { .Held } })
+    if sending { let _ = q.jobs.try_send(PostJob { run: run.clone(), login: c.login.clone() }) }
 }
 
 /// Take in what became of submissions. A new personal best also makes the open leaderboard load again.
@@ -154,12 +165,11 @@ fn Post.line(p: Post) -> str {
     }
 }
 
-/// For a single attempt, whose window has already closed. `None` when logged out.
-fn submit_finished(home: str, runs: Runs, row: Row) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
-    if !runs.new_best(row) { return .None }
+/// For a single attempt, whose window has already closed. `None` unless the player takes part.
+fn submit_finished(home: str, runs: Runs, row: Row) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let o = (try Online.open(home)).ok() ?? { return .None }
-    let login = (try o.login_id()).ok() ?? ""
-    if login.is_empty() { return .None }
+    let c = o.choice()
+    if !c.takes_part() || !runs.new_best(row, c) { return .None }
     let known = Known {}
-    .Some(o.post(runs, PostJob { run: row.run.clone(), login: login }, mut known).post.text.clone())
+    .Some(o.post(runs, PostJob { run: row.run.clone(), login: c.login.clone() }, mut known).post.text.clone())
 }

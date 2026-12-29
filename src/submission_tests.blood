@@ -40,7 +40,7 @@ fn Pretend.serve(p: Pretend, socket: std.os.Fd) needs { std.sys.Net } {
                 let status = "200 OK"
                 let body = if first == "GET /api/boards" { "[{\"id\":\"${p.board}\",\"name\":\"Pretend\"}]" }
                     else { p.answers.with { mut list => if list.is_empty() { "{\"error\":\"Broken. Really\"}" } else { list.remove(0) ?? "" } } }
-                if body.contains("\"error\"") { status = "500 Oops" }
+                if body.contains("\"error\"") { status = if body.contains("401") { "401 No" } else { "500 Oops" } }
                 std.sys.Net.send(caller, std.bytes.of_str("HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))?
                 false
             }
@@ -61,6 +61,14 @@ fn log_in_as(o: Online, token: str) needs { std.sys.Fs } fails { std.sys.IoError
     write_private(o.token_path(), std.bytes.of_str("Authorization: Bearer $token\n"))?
 }
 
+/// Logged in, and taking part with every run that `since` covers.
+fn join_as(o: Online, token: str, since: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    log_in_as(o, token)?
+    o.keep_choice(Choice { login: o.login_id()?, on: .Some(true), chosen: 5, since: since.clone() })?
+}
+
+const TAKES_PART: str = r#"{"player_id":7,"player":"Matt","leaderboards":true,"chosen":5,"shown_as":"Matt","providers":["discord"],"anonymous":false,"banned":false}"#
+
 /// Save a made-up run of a second in a new library, as if it had just been played.
 fn played_in(home: str, kind: str) -> Row needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Problem, std.sys.IoError } {
     let rules = orbit(7, Setup { duration: .Some(1.0) })?
@@ -78,7 +86,7 @@ test "finished runs are uploaded once each, only for a published setup, a better
         let socket = listen_here()?
         defer std.sys.Net.close_quiet(move socket)
         let port = std.sys.Net.local_port(socket)?
-        let p = Pretend { board: row.variant.clone(), asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new(["{\"accepted\":true,\"rank\":7}"]) }
+        let p = Pretend { board: row.variant.clone(), asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new([TAKES_PART.clone(), "{\"accepted\":true,\"rank\":7}", TAKES_PART.clone()]) }
         defer { Pretend.close(move p) }
         let o = Online { home: home.clone(), server: "http://127.0.0.1:$port" }
         // A failed assertion would leave the server waiting, so look at the replies once it has stopped.
@@ -90,12 +98,12 @@ test "finished runs are uploaded once each, only for a published setup, a better
             let known = Known {}
             // Logged out, then logged in as someone other than whoever finished the run.
             replies.push(o.post(runs, PostJob { run: row.run.clone(), login: "" }, mut known))
-            log_in_as(o, "a")?
+            join_as(o, "a", "")?
             let job = PostJob { run: row.run.clone(), login: o.login_id()? }
-            log_in_as(o, "b")?
+            join_as(o, "b", "")?
             replies.push(o.post(runs, job, mut known))
             quiet_requests = p.asked.with { mut list => list.len() }
-            log_in_as(o, "a")?
+            join_as(o, "a", "")?
             // The same score can't beat itself, so the second time it isn't uploaded.
             for _ in 0..2u64 { replies.push(o.post(runs, job, mut known)) }
             let forgotten = Known {}
@@ -111,7 +119,7 @@ test "finished runs are uploaded once each, only for a published setup, a better
         assert runs.load(row.run)?.meta.row().score() == row.score()
         let asked = p.asked.with { mut list => list.clone() }
         let uploads = asked.filter { a => a.starts_with("POST /api/runs") && a.ends_with("logged in") }
-        assert asked.len() == 4 && uploads.len() == 2
+        assert asked.len() == 6 && asked[1] == "GET /api/me logged in" && uploads.len() == 2
     }
 }
 
@@ -126,7 +134,7 @@ test "a setup without a leaderboard never leaves this computer" {
         let p = Pretend { board: "72f0a65b878bfc41d309", asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new([]) }
         defer { Pretend.close(move p) }
         let o = Online { home: home.clone(), server: "http://127.0.0.1:$port" }
-        log_in_as(o, "a")?
+        join_as(o, "a", "")?
         let replies: Vec<PostReply> = []
         scope {
             let server = fork { p.serve(socket) }
@@ -139,7 +147,7 @@ test "a setup without a leaderboard never leaves this computer" {
     }
 }
 
-test "a session submits its finished run while logged in, and nothing while logged out or when watching" {
+test "a session submits its finished run once the player has joined, and nothing for an account alone or when watching" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
         let home = fresh("auto")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
@@ -150,15 +158,23 @@ test "a session submits its finished run while logged in, and nothing while logg
             defer { BoardQueue.release(move q) }
             let o = Online.open(home)?
             let launch = Launch { name: .Some("Test range"), setup: Setup { speed: 1000.0, shape: "sphere" }, look: plain_look() }
-            for logged_in in [false, true] {
-                if logged_in { log_in_as(o, "a")? }
+            for state in 0..3u64 {
+                let joined = state == 2
+                if state == 1 { log_in_as(o, "a")? }
+                // The runs before this are just as good, but stay private.
+                if joined { join_as(o, "a", run_stamp())? }
                 let g = Game.open(plain_look())?
                 // Play, watch the replay from the scorecard, then leave.
                 let r = results_place(g.canvas)
                 g.typed = [key(SPACE), tap(r.x + 470.0 * r.s, r.y + 320.0 * r.s), key(ESCAPE), key(ESCAPE), key(ESCAPE), .Close]
                 let .Some(row) = session_loop(mut g, home, launch, q)? else { fail Problem { message: "Expected a saved attempt" } }
                 assert row.complete
-                if logged_in && Runs.open(home)?.new_best(row) {
+                if state > 0 {
+                    let .Ok(first) = q.jobs.try_recv() else { fail Problem { message: "Expected the check at the start" } }
+                    assert first.sync && first.bests.is_empty()
+                }
+                assert g.shelf.board.logged_in == (state > 0) && g.shelf.board.joined == joined
+                if joined {
                     assert g.shelf.board.sending(row.run)
                     let .Ok(job) = q.jobs.try_recv() else { fail Problem { message: "Expected a submission" } }
                     assert job.run == row.run && job.login == o.login_id()?
@@ -166,7 +182,7 @@ test "a session submits its finished run while logged in, and nothing while logg
                 assert q.jobs.try_recv().is_err()
                 assert Runs.open(home)?.load(row.run)?.replay(0, 0)?.seed == row.seed
             }
-            assert Runs.open(home)?.rows.len() == 2
+            assert Runs.open(home)?.rows.len() == 3
         }
     } }
 }
@@ -178,7 +194,7 @@ test "closing the game sends what is waiting, but one failure is enough" {
         let row = played_in(home, "player")?
         // Nothing listens on this port.
         let o = Online { home: home.clone(), server: "http://127.0.0.1:9" }
-        log_in_as(o, "a")?
+        join_as(o, "a", "")?
         let q = BoardQueue.new()
         defer { BoardQueue.release(move q) }
         for _ in 0..3u64 { let _ = q.jobs.try_send(PostJob { run: row.run.clone(), login: o.login_id()? }) }
@@ -221,17 +237,17 @@ test "personal bests keep the first tie for each exact setup and ignore unfinish
         row.points = .Some(10.0)
         row.run = "first"
         runs.rows.push(row.clone())
-        assert runs.new_best(row)
+        assert runs.new_best(row, Choice {})
         row.run = "tie"
-        assert !runs.new_best(row)
+        assert !runs.new_best(row, Choice {})
         runs.rows.push(row.clone())
         row.run = "lower"
         row.points = .Some(9.0)
-        assert !runs.new_best(row)
+        assert !runs.new_best(row, Choice {})
         runs.rows.push(row.clone())
         row.points = .Some(11.0)
         row.run = "better"
-        assert runs.new_best(row)
+        assert runs.new_best(row, Choice {})
         row.complete = false
         runs.rows.push(row.clone())
         row.complete = true
@@ -240,14 +256,14 @@ test "personal bests keep the first tie for each exact setup and ignore unfinish
         row.kind = "player"
         row.variant = "another"
         runs.rows.push(row.clone())
-        let bests = runs.personal_bests()
+        let bests = runs.personal_bests(Choice {})
         assert bests.len() == 2
         assert bests.get_view(runs.rows[0].variant) is .Some(a) && a.id == "first"
         assert bests.get_view("another") is .Some(b) && b.id == "better"
     }
 }
 
-test "signing in syncs saved PBs, retries failures and skips equal online scores and unpublished setups" {
+test "saved bests go up only when asked for, are tried again after a failure, and skip equal online scores and unpublished setups" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let home = fresh("sync-bests")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
@@ -263,25 +279,32 @@ test "signing in syncs saved PBs, retries failures and skips equal online scores
         let o = Online { home: home.clone(), server: "http://127.0.0.1:$port" }
         let q = BoardQueue.new()
         defer { BoardQueue.release(move q) }
-        log_in_as(o, "old")?
-        q.sync_bests(o, runs)
-        assert q.jobs.try_recv().is_err()
         let missing = "[{\"id\":\"${row.variant}\",\"score\":null}]"
         let equal = "[{\"id\":\"${row.variant}\",\"score\":${std.json.encode(row.score())}}]"
+        // The last is a score that the player deleted.
+        let deleted = equal.replace("}]", ",\"deleted\":true}]")
+        let me = TAKES_PART.clone()
         let p = Pretend { board: row.variant.clone(), asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new([
-            "{\"token\":\"${sha("new")}\",\"player\":\"Player\"}", missing.clone(), "{\"error\":\"Offline\"}", missing.clone(), "{\"accepted\":true,\"rank\":1}", equal]) }
+            "{\"token\":\"${sha("new")}\",\"player\":\"Player\"}", me.clone(), me.clone(), missing.clone(), "{\"error\":\"Offline\"}", me.clone(), missing.clone(), "{\"accepted\":true,\"rank\":1}", me.clone(), equal, me.clone(), deleted]) }
         defer { Pretend.close(move p) }
         scope {
             let server = fork { p.serve(socket) }
             defer { stop_serving(port); std.tasks.Task.join_ok(move server) }
+            // What a version that uploaded after every login left behind means nothing now.
             assert o.collect(sha("secret"), sha("ticket"))? is .Some(_)
-            for _ in 0..3u64 { q.sync_bests(o, runs) }
+            write_private("${o.token_path()}.sync", std.bytes.of_str(o.login_id()?))?
+            q.sync_bests(o, runs)
+            assert (if q.jobs.try_recv() is .Ok(job) { job.sync && job.bests.is_empty() } else { false })
+            o.join(true)?
+            for _ in 0..4u64 { q.sync_bests(o, runs) }
             q.jobs.close()
             q.submit_runs(home, .Ok(o))
         }
         assert q.posts.try_recv() is .Ok(a) && a.post.state == .Failed
         assert q.posts.try_recv() is .Ok(b) && b.accepted && b.run == row.run
         assert q.posts.try_recv().is_err()
-        assert p.asked.with { mut list => list.len() == 6 && list[1] == "GET /api/bests logged in" && list[2].starts_with("POST /api/runs") }
+        let asked = p.asked.with { mut list => list.clone() }
+        assert asked.len() == 12 && asked[1] == "PATCH /api/me logged in" && asked[3] == "GET /api/bests logged in"
+        assert asked.filter({ a => a.starts_with("POST /api/runs") }).len() == 2
     }
 }

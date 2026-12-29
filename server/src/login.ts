@@ -2,25 +2,25 @@
  * Logging in from a game that has no safe place for a password or a client secret:
  *
  * 1. The game makes up a secret and opens /login with its hash, `code`.
- * 2. After Discord, the browser delivers a ticket to the desktop listener. CLI users confirm a matching code.
+ * 2. After Discord or Steam, the browser delivers a ticket to the desktop listener. CLI users confirm a matching code.
  * 3. The game redeems the secret and ticket together. The CLI polls with the secret alone.
  *
- * Discord's own token never leaves this file, and is dropped once we know who the player is.
+ * Adding a login to an account (`links.ts`) goes the same way, but the game names the player first and redeems it with that player's token.
  */
 import { json, readBody, readJson, Refused } from './http'
 import { escape, page } from './page'
+import { isProvider, PROVIDERS, type Identity, type ProviderName } from './providers'
 import { hex, sha256 } from './replay'
 
-const MINUTES = 10 * 60_000
+export const MINUTES = 10 * 60_000
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)))
-const hash = async (text: string) => hex(await sha256(text))
-const isHash = (text: unknown): text is string => typeof text === 'string' && /^[0-9a-f]{64}$/.test(text)
+export const hash = async (text: string) => hex(await sha256(text))
+export const isHash = (text: unknown): text is string => typeof text === 'string' && /^[0-9a-f]{64}$/.test(text)
 /** What the player compares. The game shows the same eight characters. */
 const short = (code: string) => `${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()
 
 const again = (why: string, status = 400) => page('Login didn’t work', `<p>${escape(why)}</p><p>Run <code>aim login</code> again.</p>`, status)
 
-const callback = (url: URL) => `${url.origin}/login/discord`
 /** Browsers only take a __Host- cookie over HTTPS. */
 const cookieName = (url: URL) => url.protocol === 'https:' ? '__Host-login' : 'login'
 
@@ -32,74 +32,87 @@ function start(url: URL, env: Env) {
     if (desktop && !validPort(port)) return again('Invalid game port.')
     const code = url.searchParams.get('code')
     if (!isHash(code)) return again('This link is incomplete.')
-    if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET) return again('Discord login is not set up on this server.', 503)
-    const state = random()
-    const to = new URL('/oauth2/authorize', env.DISCORD_URL)
-    to.search = new URLSearchParams({ client_id: env.DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: callback(url), scope: 'identify', state }).toString()
+    // Versions from before Steam don't say.
+    const name = url.searchParams.get('with') ?? 'discord'
+    if (!isProvider(name)) return again('This link is incomplete.')
+    const provider = PROVIDERS[name]
+    if (!provider.ready(env)) return again(`${provider.label} login is not set up on this server.`, 503)
+    const state = random(), link = url.searchParams.get('link') === '1'
     const secure = url.protocol === 'https:' ? '; Secure' : ''
     return new Response(null, { status: 302, headers: {
-        location: to.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'set-cookie': `${cookieName(url)}=${state}.${code}${desktop ? `.${port}` : ''}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`,
+        location: provider.away(url, state, env).href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'set-cookie': `${cookieName(url)}=${state}.${code}.${desktop ? port : ''}.${link ? 'link' : ''}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secure}`,
     } })
 }
 
-async function whoIs(code: string, url: URL, env: Env): Promise<{ id: string, name: string } | null> {
-    const granted = await fetch(new URL('/api/v10/oauth2/token', env.DISCORD_URL), {
-        method: 'POST', headers: { authorization: `Basic ${btoa(`${env.DISCORD_CLIENT_ID}:${env.DISCORD_CLIENT_SECRET}`)}` },
-        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callback(url) }),
-    })
-    if (!granted.ok) return null
-    const { access_token } = await granted.json<{ access_token?: string }>()
-    const asked = await fetch(new URL('/api/v10/users/@me', env.DISCORD_URL), { headers: { authorization: `Bearer ${access_token}` } })
-    if (!asked.ok) return null
-    const user = await asked.json<{ id?: unknown, username?: unknown, global_name?: unknown }>()
-    if (typeof user.id !== 'string' || typeof user.username !== 'string') return null
-    return { id: user.id, name: (typeof user.global_name === 'string' && user.global_name || user.username).slice(0, 32) }
-}
+/** All that is kept of a login once its account is gone, and only if it was banned. */
+export const loginHash = (provider: string, account: string) => hash(`${provider}:${account}`)
 
-/** The player behind an account, made on their first login. Another provider only needs its own name here. */
-async function playerFor(db: D1Database, provider: string, account: string, name: string): Promise<number> {
+/** Keep the name that this provider has now, and show it if it's the one the player chose. */
+export const rename = (db: D1Database, player: number, provider: string, name: string) => [
+    db.prepare('UPDATE identities SET name = ?3 WHERE player = ?1 AND provider = ?2 AND name IS NOT ?3').bind(player, provider, name),
+    db.prepare('UPDATE players SET name = ?3 WHERE id = ?1 AND name_from = ?2 AND name <> ?3').bind(player, provider, name),
+]
+
+/** The player behind an account, made on their first login. */
+async function playerFor(db: D1Database, provider: ProviderName, { account, name }: Identity): Promise<number> {
     const find = () => db.prepare('SELECT player FROM identities WHERE provider = ? AND account = ?').bind(provider, account).first<number>('player')
     const known = await find()
     if (known !== null) {
-        await db.prepare('UPDATE players SET name = ? WHERE id = ? AND name <> ?').bind(name, known, name).run()
+        await db.batch(rename(db, known, provider, name))
         return known
     }
+    // Random, because SQLite would give the ID of a deleted account to the next player. It also doesn't say who joined when.
+    const id = 1_000_000_000 + crypto.getRandomValues(new Uint32Array(1))[0]!
+    const banned = await loginHash(provider, account)
     // In one transaction, so two first logins at once can't make two players.
     await db.batch([
-        db.prepare('INSERT INTO players (name, created) SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND account = ?)').bind(name, Date.now(), provider, account),
-        db.prepare('INSERT INTO identities (provider, account, player) SELECT ?, ?, last_insert_rowid() WHERE changes() = 1').bind(provider, account),
+        db.prepare(`INSERT INTO players (id, name, name_from, created, banned) SELECT ?, ?, ?, ?, EXISTS (SELECT 1 FROM banned_logins WHERE hash = ?)
+            WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND account = ?)`).bind(id, name, provider, Date.now(), banned, provider, account),
+        db.prepare('INSERT INTO identities (provider, account, player, name) SELECT ?, ?, ?, ? WHERE changes() = 1').bind(provider, account, id, name),
+        // The player carries the ban again, so an admin can lift it.
+        db.prepare('DELETE FROM banned_logins WHERE hash = ?').bind(banned),
     ])
     return (await find())!
 }
 
-async function back(request: Request, url: URL, env: Env) {
+async function back(name: ProviderName, request: Request, url: URL, env: Env) {
+    const provider = PROVIDERS[name]
     const cookie = request.headers.get('cookie')?.split('; ').find(c => c.startsWith(`${cookieName(url)}=`))
-    const [state, code, port] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
+    const [state, code, port, link] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
     if (!isHash(state) || !isHash(code) || url.searchParams.get('state') !== state) return again('This login has expired or was started in another browser.')
-    if (port !== undefined && !validPort(port)) return again('Invalid game port.')
-    const grant = url.searchParams.get('code')
-    if (!grant) return again('Discord didn’t log you in.')
-    const user = await whoIs(grant, url, env)
-    if (!user) return again('Discord didn’t say who you are.', 502)
-    const player = await playerFor(env.DB, 'discord', user.id, user.name)
+    if (port && !validPort(port)) return again('Invalid game port.')
+    const user = await provider.whoIs(url, state, env)
+    if (!user) return again(`${provider.label} didn’t log you in.`, 502)
     const ticket = random()
     const now = Date.now()
     // Keep desktop tickets out of the CLI confirmation flow.
     const digest = (port ? 'desktop:' : '') + await hash(ticket)
-    await env.DB.batch([
-        env.DB.prepare('DELETE FROM logins WHERE expires < ? OR player = ?').bind(now, player),
-        env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, digest, player, now + MINUTES),
-    ])
+    let owner = ''
+    if (link) {
+        // Nothing is added to the account until the game that asked for this redeems it.
+        const found = await env.DB.prepare(`UPDATE logins SET ticket = ?2, account = ?3, name = ?4 WHERE code = ?1 AND link = 1 AND provider = ?5 AND account IS NULL AND expires > ?6
+            RETURNING (SELECT name FROM players WHERE id = logins.player) AS owner`).bind(code, digest, user.account, user.name, name, now).first<{ owner: string }>()
+        if (!found) return again('This login has expired.')
+        owner = found.owner
+    } else {
+        const player = await playerFor(env.DB, name, user)
+        await env.DB.batch([
+            env.DB.prepare('DELETE FROM logins WHERE expires < ? OR player = ? AND link = 0').bind(now, player),
+            env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, digest, player, now + MINUTES),
+        ])
+    }
     const clear = `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}`
     if (port) return new Response(null, { status: 302, headers: {
         location: `http://127.0.0.1:${port}/login/${code}/${ticket}`,
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,
     } })
-    return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
-<p>Your game automatically uploads existing and future personal bests for leaderboard scenarios. <strong>Your Discord name, score and full replay, with its inputs, seed, sensitivity and FOV, will be public.</strong></p>
+    const what = link ? `<p>Your ${provider.label} login, <strong>${escape(user.name)}</strong>, will be added to the BreezyAim account <strong>${escape(owner)}</strong>. Your game should show this code:</p>`
+        : `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p>`
+    return page('Is this your game?', `${what}<p class="code">${short(code)}</p>
+<p><strong>Logging in makes nothing public.</strong> We keep your ${provider.label} ID and display name so that you can log in again. Joining the leaderboards is a separate choice in the game. <a href="/privacy">What we store and what others can see</a></p>
 <p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
-<form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
+<form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, ${link ? 'add it' : 'log in my game'}</button></form>`,
         200, { 'set-cookie': clear })
 }
 
@@ -107,7 +120,7 @@ async function confirm(request: Request, env: Env) {
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(request, 1024)))
     const done = await env.DB.prepare('UPDATE logins SET confirmed = 1 WHERE code = ? AND ticket = ? AND expires > ?')
         .bind(form.get('code') ?? '', await hash(form.get('ticket') ?? ''), Date.now()).run()
-    return done.meta.changes ? page('You’re logged in', '<p>Go back to BreezyAim. You can close this page.</p>') : again('This login has expired.')
+    return done.meta.changes ? page('That’s done', '<p>Go back to BreezyAim. You can close this page.</p>') : again('This login has expired.')
 }
 
 async function collect(request: Request, env: Env) {
@@ -116,7 +129,7 @@ async function collect(request: Request, env: Env) {
     if (ticket !== undefined && !isHash(ticket)) throw new Refused(400, 'Invalid login ticket')
     const digest = ticket ? 'desktop:' + await hash(ticket) : ''
     // Taking the row away means that only one asker can ever get a token for it.
-    const player = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND (confirmed = 1 OR ticket = ?) AND expires > ? RETURNING player').bind(await hash(secret), digest, Date.now()).first<number>('player')
+    const player = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND link = 0 AND (confirmed = 1 OR ticket = ?) AND expires > ? RETURNING player').bind(await hash(secret), digest, Date.now()).first<number>('player')
     if (player === null) return json({ waiting: true })
     const token = random()
     await env.DB.prepare('INSERT INTO tokens (hash, player, created) VALUES (?, ?, ?)').bind(await hash(token), player, Date.now()).run()
@@ -128,23 +141,38 @@ export async function login(request: Request, url: URL, env: Env): Promise<Respo
     switch (`${request.method} ${url.pathname}`) {
         case 'GET /login/desktop':
         case 'GET /login': return start(url, env)
-        case 'GET /login/discord': return back(request, url, env)
+        case 'GET /login/discord': return back('discord', request, url, env)
+        case 'GET /login/steam': return back('steam', request, url, env)
         case 'POST /login/confirm': return confirm(request, env)
         case 'POST /login/token': return collect(request, env)
         default: return null
     }
 }
 
-export interface Player { id: number, name: string, admin: boolean }
+export interface Player {
+    id: number, name: string, admin: boolean, banned: boolean, nameFrom: string
+    logins: { provider: string, account: string, name: string }[]
+    /** Whether they take part, or null if they haven't said. */
+    leaderboards: boolean | null
+    chosen: number | null, anonymous: boolean
+}
 
-/** Who sent this request. The game sends its token with every one that needs a player. */
-export async function whoSent(request: Request, env: Env): Promise<Player> {
+/** Who sent this request. The game sends its token with every one that needs a player. Only what concerns their own data is open to banned players. */
+export async function whoSent(request: Request, env: Env, orBanned = false): Promise<Player> {
     const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
-    const row = token && await env.DB.prepare(`SELECT p.id, p.name, p.banned, (SELECT account FROM identities WHERE player = p.id AND provider = 'discord') AS discord
-        FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?`).bind(await hash(token)).first<{ id: number, name: string, banned: number, discord: string | null }>()
+    const [found, identities] = token ? await env.DB.batch([
+        env.DB.prepare('SELECT p.id, p.name, p.banned, p.leaderboards, p.chosen, p.anonymous, p.name_from FROM tokens t JOIN players p ON p.id = t.player WHERE t.hash = ?1').bind(await hash(token)),
+        env.DB.prepare('SELECT i.provider, i.account, i.name FROM tokens t JOIN identities i ON i.player = t.player WHERE t.hash = ?1 ORDER BY i.provider').bind(await hash(token)),
+    ]) : []
+    const row = found?.results[0] as { id: number, name: string, banned: number, leaderboards: number | null, chosen: number | null, anonymous: number, name_from: string } | undefined
     if (!row) throw new Refused(401, 'Log in first: aim login')
-    if (row.banned) throw new Refused(403, 'This account is banned')
-    return { id: row.id, name: row.name, admin: row.discord !== null && env.ADMINS.split(/\s+/).includes(row.discord) }
+    if (row.banned && !orBanned) throw new Refused(403, 'This account is banned')
+    // Logins from before names were kept with them are all from Discord.
+    const logins = (identities!.results as { provider: string, account: string, name: string | null }[]).map(login => ({ ...login, name: login.name ?? row.name }))
+    return {
+        id: row.id, name: row.name, banned: !!row.banned, anonymous: !!row.anonymous, chosen: row.chosen, leaderboards: row.leaderboards === null ? null : !!row.leaderboards,
+        admin: logins.some(l => l.provider === 'discord' && env.ADMINS.split(/\s+/).includes(l.account)), nameFrom: row.name_from, logins,
+    }
 }
 
 export async function logout(request: Request, env: Env) {

@@ -19,8 +19,24 @@ struct Rankings {
     /// Boards already loaded, and when. Looking through scenarios then asks the server for each only once in a while.
     kept: Map<str, KeptBoard> = Map.new()
     published: Option<Vec<str>> = .None, logged_in: bool = false, notice: str = ""
+    /// Whether they take part, and whether they have just let more of their runs go up.
+    joined: bool = false, sync: bool = false
     /// This session's runs, by ID.
     posts: Map<str, Post> = Map.new()
+}
+
+/// What this computer knows about the login, for the screens.
+fn Rankings.look(mut r: Rankings, c: Choice) {
+    r.logged_in = !c.login.is_empty()
+    r.joined = r.logged_in && c.takes_part()
+}
+
+/// Ask for every leaderboard again when it is next shown.
+fn Rankings.reload(mut r: Rankings) {
+    r.kept = Map.new()
+    r.ticket += 1
+    r.pending = false
+    r.id = ""
 }
 
 fn score_tab(online: bool) -> Button {
@@ -32,9 +48,21 @@ fn Rankings.count(r: Rankings) -> u64 { if r.board is .Some(b) { b.entries.len()
 /// Every row came with the board, so scrolling never contacts the server.
 fn Rankings.first(r: Rankings) -> u64 { first_row(r.scroll, r.count(), BOARD_ROWS) }
 
+/// The next step for this player, always in the same place: log in, join, then look after the account.
+fn Rankings.step(r: Rankings) -> Act { if !r.logged_in { .LogIn { steam: false } } else if !r.joined { .Join { saved: true } } else { .Account } }
+
 fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
-    out.push(area(.Discord, 201.0, 293.0, 111.0, 18.0))
-    out.push(area(.RefreshBoard, 317.0, 293.0, 58.0, 18.0))
+    if r.step() is .Account {
+        out.push(area(.Account, 201.0, 293.0, 111.0, 18.0))
+        out.push(area(.RefreshBoard, 317.0, 293.0, 58.0, 18.0))
+    } else {
+        // The account is there for those who don't join too.
+        let second = if r.logged_in { Act.Account } else { Act.LogIn { steam: true } }
+        let w = if r.logged_in { 82.0 } else { 68.0 }
+        out.push(area(r.step(), 201.0, 293.0, w, 18.0))
+        out.push(area(second, 204.0 + w, 293.0, 126.0 - w, 18.0))
+        out.push(area(.RefreshBoard, 333.0, 293.0, 42.0, 18.0))
+    }
     let .Some(b) = r.board else { return }
     let first = r.first()
     for n in first..std.num.min(b.entries.len(), first + BOARD_ROWS) {
@@ -48,14 +76,21 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     r.buttons(mut buttons)
     for b in buttons {
         let label = match b.act {
-            .Discord => if r.logged_in { "Log out" } else { "Log in with Discord" }
+            .LogIn { steam } => "${provider_name(steam)} login"
+            .Join => if b.act == r.loading { "Joining..." } else { "Join leaderboards" }
+            .Account => "Account"
             .RefreshBoard => if r.pending { "Loading..." } else { "Refresh" }
             .WatchOnline => if b.act == r.loading { "Loading" } else { "Watch" }
             _ => { continue }
         }
-        c.chip(b, label, hot, b.act == r.loading)
+        c.chip(b, label, hot, b.act == r.loading || b.act is .Join)
     }
     if !r.notice.is_empty() { c.fit_note(202.0, 278.0, 172.0, cut(ascii(r.notice), 65), t.second) }
+    else if r.step() is .Join {
+        // One click joins, so this is where the player reads what it does.
+        c.fit_note(202.0, 270.0, 172.0, "Uploads your saved and future personal bests.", t.second)
+        c.fit_note(202.0, 281.0, 172.0, "Anyone can see your name and full replays.", t.second)
+    } else if !r.logged_in { c.fit_note(202.0, 278.0, 172.0, "Logging in shares nothing. Joining is separate.", t.muted) }
     if r.pending && r.board.is_none() {
         for i in 0..6u64 {
             let y = 76.0 + i.to_f64() * 18.0
@@ -123,10 +158,23 @@ enum Request {
     /// Put the player's group with this name online, or take it off again.
     ShareGroup { name: str }
     StopGroup { name: str }
-    SignIn
+    SignIn { steam: bool }
+    Link { steam: bool }
+    Merge { offer: MergeOffer }
+    Unlink { steam: bool }
+    UseName { steam: bool }
     SignOut
+    Account
+    Join { saved: bool }
+    Leave
+    Name { hide: bool }
+    Scores
+    DeleteScores { board: str }
+    Restore { board: str }
+    Export { folder: str }
+    DeleteAccount { account: Account }
 }
-enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Message { text: str } }
+enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer } }
 
 fn submission(text: str) -> str fails { Problem } {
     let reply = std.json.Value.parse(text) ?? { fail damaged() }
@@ -135,6 +183,7 @@ fn submission(text: str) -> str fails { Problem } {
         return "Submitted! Your rank is #$rank."
     }
     let .Some(best) = number_arg(reply, "best") else { fail damaged() }
+    if flag(reply, "deleted") { return "Not sent. It doesn't beat the one you deleted" }
     standing(best)
 }
 
@@ -154,8 +203,24 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Group { id } => .Group { file: o.group(id)? }
         .ShareGroup { name } => .Message { text: o.share_group(name)? }
         .StopGroup { name } => { o.stop_group(name)?; .Message { text: "The link no longer works" } }
-        .SignIn => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(stop)? }
-        .SignOut => { let _ = o.logout()?; .Message { text: "Logged out" } }
+        .SignIn { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam }, stop)? }
+        .Link { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam, link: true }, stop)? }
+        .Merge { offer } => {
+            let .Added { account } = o.finish_link(offer.secret, offer.ticket, .Some(offer.player_id))? else { fail Problem { message: "Login expired. Try again." } }
+            .Message { text: if account.leaderboards == .Some(true) { "Merged. All your scores are in this account now." } else { "Merged. The leaderboards aren't on for this account. Join to show your scores." } }
+        }
+        .Unlink { steam } => { let _ = o.unlink(steam)?; .Message { text: "Your ${provider_name(steam)} login is removed." } }
+        .UseName { steam } => { let a = o.change("{\"name_from\":\"${provider_id(steam)}\"}")?; .Message { text: "Your name is now ${a.player}." } }
+        .SignOut => { let _ = o.logout()?; .Message { text: "Logged out. Your runs on this computer are still here." } }
+        .Account => .Account { account: o.account()? }
+        .Join { saved } => { if o.join(saved)?.banned { fail Problem { message: "This account is banned" } }; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
+        .Leave => { let _ = o.leave()?; .Message { text: "The leaderboards are off. Your scores are out of sight." } }
+        .Name { hide } => { let a = o.change("{\"anonymous\":$hide}")?; .Message { text: "Leaderboards now show you as ${a.shown_as}." } }
+        .Scores => .Scores { all: o.submissions()? }
+        .DeleteScores { board } => { let _ = o.delete_scores(board)?; .Message { text: "Deleted from the server. Your runs on this computer are still here." } }
+        .Restore { board } => { let _ = o.restore_score(board)?; .Message { text: "Your saved best can go up again." } }
+        .Export { folder } => .Message { text: "Saved in ${o.export(folder)?.path}" }
+        .DeleteAccount { account } => { o.delete_account(account)?; .Message { text: "Your account is deleted. Your runs on this computer are still here." } }
     }
 }
 
@@ -176,7 +241,7 @@ fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: 
 /// Keep pumping the window during curl requests. Only the browser login waits for user interaction.
 fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
-    let info = if job is .SignIn { "Finish signing in with Discord in your browser. Press Esc to cancel." } else { "Contacting the server..." }
+    let info = if job is .SignIn { steam } | .Link { steam } { "Finish logging in with ${provider_name(steam)} in your browser. Press Esc to cancel." } else { "Contacting the server..." }
     if g.shelf.board.loading == .None { g.online_page(title, info, [], .None)? }
     let done = std.sync.Atomic.new(false)
     let stop = std.sync.Atomic.new(false)
@@ -217,7 +282,7 @@ fn Game.pump_request(mut g: Game, done: std.sync.Atomic<bool>, stop: std.sync.At
 fn Game.online_action(mut g: Game, entries: Vec<Entry>, at: u64, act: Act)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem } {
     let id = entries[at].variant.clone()
-    g.shelf.board.open = true
+    if act != .Account { g.shelf.board.open = true }
     g.shelf.board.prepare(act)
     defer { g.shelf.board.loading = .None }
     if g.shelf.board.loading != .None {
@@ -230,7 +295,7 @@ fn Game.online_action(mut g: Game, entries: Vec<Entry>, at: u64, act: Act)
 
 fn Rankings.prepare(mut r: Rankings, act: Act) {
     r.notice = ""
-    if act is .WatchOnline { r.loading = act }
+    if act is .WatchOnline | .Join { r.loading = act }
 }
 
 fn Game.finish_online_action(mut g: Game, id: str, act: Act)
@@ -244,26 +309,32 @@ fn Game.finish_online_action(mut g: Game, id: str, act: Act)
     }
 }
 
+/// Join with the saved bests, as the lines above the button say.
+fn Game.ask_join(mut g: Game, o: Online) needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    defer { g.shelf.board.look(o.choice()) }
+    if g.request(o, .Join { saved: true }, "Join leaderboards")? is .Message { text } { g.shelf.board.notice = text.clone() }
+    g.shelf.board.sync = true
+}
+
 fn Game.run_online_action(mut g: Game, id: str, act: Act)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
-    g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())?
-    let answer = if act is .Discord {
-        if !g.shelf.board.logged_in { g.sign_in(o, "Log in with Discord?")?; return }
-        g.request(o, .SignOut, "Logging out")?
-    } else if act is .WatchOnline { n } {
-        let .Some(b) = g.shelf.board.board else { return }
-        let job = Request.Replay { id: id.clone(), entry: b.entries[n].clone() }
-        g.request(o, job, "Checking replay")?
-    } else {
+    if act is .Account { return g.account_page(o)? }
+    if act is .LogIn | .Join {
+        defer { g.shelf.board.look(o.choice()) }
+        if act is .Join { return g.ask_join(o)? }
+        let .LogIn { steam } = act else { return }
+        let title = "Log in with ${provider_name(steam)}"
+        let _ = g.request(o, .SignIn { steam: steam }, title)?
+        // They may have joined already, on another computer.
+        if !g.closed { let _ = g.request(o, .Account, title)? }
+        g.shelf.board.sync = true
         return
     }
-    if g.closed { return }
-    match answer {
-        .Message { text } => { g.shelf.board.notice = text.clone(); g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())? }
-        .Replay { saved } => { g.watch_online(saved)? }
-        .Group { .. } => {}
-    }
+    let .WatchOnline { n } = act else { return }
+    let .Some(b) = g.shelf.board.board else { return }
+    let answer = g.request(o, .Replay { id: id.clone(), entry: b.entries[n].clone() }, "Checking replay")?
+    if !g.closed && answer is .Replay { saved } { g.watch_online(saved)? }
 }
 
 /// Someone else's run, with the player's own settings.
@@ -271,42 +342,4 @@ fn Game.watch_online(mut g: Game, saved: Saved) needs { Stage, std.sys.Clock, st
     let mine = g.look.clone()
     defer { g.look = move mine }
     let _ = play_back(mut g, saved)?
-}
-
-fn prompt_buttons(action: str) -> Vec<Button> {
-    [Button { act: .Back, x: 163.0, y: 181.0, w: 108.0, label: "Cancel" }, Button { act: .Apply, x: 279.0, y: 181.0, w: 134.0, label: action.clone() }]
-}
-
-fn Game.prompt_online(mut g: Game, title: str, info: str, action: str) -> bool needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
-    let buttons = prompt_buttons(action)
-    let hot = Act.None
-    g.online_page(title, info, buttons, hot)?
-    loop {
-        let e = g.wait()?
-        match e {
-            .Close => { g.closed = true; return false }
-            .Key { sym: ESCAPE, .. } => { return false }
-            .Button { button: 1, down: true, x, y, .. } => {
-                let act = hit(buttons, page_place(g.canvas), x, y)
-                if act != .None { return act == .Apply }
-            }
-            .Point { x, y } => {
-                let over = hit(buttons, page_place(g.canvas), x, y)
-                if hot == over { continue }
-                hot = over
-            }
-            .Redraw => {}
-            _ => { continue }
-        }
-        g.online_page(title, info, buttons, hot)?
-    }
-}
-
-/// Say what logging in makes public before opening the browser.
-fn Game.sign_in(mut g: Game, o: Online, title: str)
-        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    if !g.prompt_online(title, PUBLIC_NOTICE, "Log in with Discord")? { return }
-    let answer = g.request(o, .SignIn, "Log in with Discord")?
-    if answer is .Message { text } { g.shelf.board.notice = text.clone() }
-    g.shelf.board.logged_in = std.sys.Fs.exists(o.token_path())?
 }

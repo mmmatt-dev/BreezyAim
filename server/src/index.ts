@@ -3,15 +3,16 @@
  * when they do. It only stores finished replays of scenarios that an admin has published, and scenario groups that a player made a
  * link to, which is what keeps it from being used as storage for anything else.
  */
-import { groupFile, groupPage, hideGroup, isGroup, share, unshare } from './groups'
+import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores, sendReplay, type StoredReplay } from './account'
+import { groupFile, groupPage, hideGroup, isGroup, ownGroup, share, unshare } from './groups'
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
+import { beginLink, finishLink, unlink } from './links'
 import { MOST_BYTES, readReplay } from './replay'
+import { emptyTrash, KEPT, pickBest } from './runs'
 
 const MOST_SCENE = 512 * 1024
 const UPLOADS_AN_HOUR = 60
-/** The best few of each player on each board, so there is another to show if one is hidden. */
-const KEPT = 3
 const HOUR = 3_600_000
 
 async function boards(env: Env) {
@@ -23,7 +24,7 @@ async function boards(env: Env) {
 async function board(id: string, env: Env) {
     const [about, entries] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, unit, duration AS duration_ms FROM boards WHERE id = ?').bind(id),
-        env.DB.prepare(`SELECT r.id AS run, p.id AS player_id, p.name AS player, r.score, r.created AS at FROM runs r JOIN players p ON p.id = r.player
+        env.DB.prepare(`SELECT r.id AS run, p.id AS player_id, CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, r.score, r.created AS at FROM runs r JOIN players p ON p.id = r.player
             WHERE r.board = ? AND r.best = 1 ORDER BY r.score DESC, r.created LIMIT 100`).bind(id),
     ])
     if (!about?.results[0]) throw new Refused(404, 'There is no leaderboard for this scenario')
@@ -40,22 +41,17 @@ async function scene(id: string, env: Env) {
 }
 
 async function replay(id: string, env: Env) {
-    const row = await env.DB.prepare('SELECT replay_key, replay FROM runs WHERE id = ? AND hidden = 0').bind(id).first<{ replay_key: string | null, replay: number[] }>()
+    // Players who left the leaderboards took their replays with them.
+    const row = await env.DB.prepare('SELECT r.replay_key, r.replay FROM runs r JOIN players p ON p.id = r.player WHERE r.id = ? AND r.hidden = 0 AND p.leaderboards IS NOT 0').bind(id).first<StoredReplay>()
     if (!row) throw new Refused(404, 'There is no such run')
-    // Rows written before the R2 rollout still have their file in D1.
-    const body = row.replay_key ? (await env.REPLAYS.get(row.replay_key))?.body : new Uint8Array(row.replay)
-    if (!body) throw new Error(`Missing replay for ${id}`)
-    return new Response(body, { headers: {
-        'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${id}.aat"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-    } })
+    return sendReplay(env, id, row)
 }
 
-/** Point `best` at the player's highest run that is still allowed. Statements for a batch. */
-const pickBest = (env: Env, player: number, board: string) => [
-    env.DB.prepare('UPDATE runs SET best = 0 WHERE player = ? AND board = ? AND best = 1').bind(player, board),
-    env.DB.prepare(`UPDATE runs SET best = 1 WHERE id = (SELECT id FROM runs WHERE player = ?1 AND board = ?2 AND hidden = 0
-        AND (SELECT banned FROM players WHERE id = ?1) = 0 ORDER BY score DESC, created LIMIT 1)`).bind(player, board),
-]
+/** The game shows the first sentence. Versions from before this choice existed get these too. */
+function needToTakePart(player: Pick<Player, 'leaderboards'>) {
+    if (player.leaderboards === null) throw new Refused(403, 'Not sent. Choose Account in BreezyAim to join the leaderboards, or update the game if it has no Account button')
+    if (!player.leaderboards) throw new Refused(403, 'Leaderboards are off. Choose Account in BreezyAim to join them')
+}
 
 /** Replays and groups count towards the same limit. */
 async function countUpload(player: Player, env: Env) {
@@ -66,13 +62,15 @@ async function countUpload(player: Player, env: Env) {
 
 async function submit(request: Request, url: URL, env: Env) {
     const player = await whoSent(request, env)
+    needToTakePart(player)
     await countUpload(player, env)
     const raw = await readBody(request, MOST_BYTES)
     const read = await readReplay(raw)
     if (typeof read === 'string') throw new Refused(400, read)
-    const [found, mine] = await env.DB.batch([
+    const [found, mine, deleted] = await env.DB.batch([
         env.DB.prepare('SELECT name, unit, duration FROM boards WHERE id = ?').bind(read.board),
         env.DB.prepare('SELECT score FROM runs WHERE player = ? AND board = ? AND best = 1').bind(player.id, read.board),
+        env.DB.prepare('SELECT score FROM deleted_scores WHERE player = ? AND board = ?').bind(player.id, read.board),
     ])
     const on = found!.results[0] as { name: string, unit: string, duration: number } | undefined
     if (!on) throw new Refused(404, 'There is no leaderboard for this scenario with these settings')
@@ -83,31 +81,36 @@ async function submit(request: Request, url: URL, env: Env) {
     const best = (mine!.results[0] as { score: number } | undefined)?.score
     const answer = { board: read.board, scenario: on.name, score, unit: on.unit }
     if (best !== undefined && score <= best) return json({ ...answer, accepted: false, best })
+    const floor = (deleted!.results[0] as { score: number } | undefined)?.score
+    if (floor !== undefined && score <= floor) return json({ ...answer, accepted: false, best: floor, deleted: true })
     // A run ID covers inputs, not the whole file. Give each upload its own
     // key so duplicates and delayed deletes can never change another upload.
-    const key = `${read.id}/${crypto.randomUUID()}.aat`
+    const key = `${read.id}/${crypto.randomUUID()}.aat`, now = Date.now()
+    // If this stops halfway, the file is deleted later.
+    await env.DB.prepare('INSERT INTO trash (key, after) VALUES (?, ?)').bind(key, now + HOUR).run()
     await env.REPLAYS.put(key, raw)
-    const added = await env.DB.prepare(`INSERT INTO runs (id, board, player, score, format, created, replay, replay_key)
-        VALUES (?, ?, ?, ?, ?, ?, X'', ?) ON CONFLICT (id) DO NOTHING`)
-        .bind(read.id, read.board, player.id, score, read.format, Date.now(), key).run()
-    if (!added.meta.changes) {
-        await removeFiles(env, [key])
-        throw new Refused(409, 'This run was already submitted')
-    }
+    const beyond = `player = ?1 AND board = ?2 AND hidden = 0 AND id NOT IN (SELECT id FROM runs WHERE player = ?1 AND board = ?2 AND hidden = 0 ORDER BY score DESC, created LIMIT ${KEPT})`
     const done = await env.DB.batch([
+        // The player may have left, deleted this score or deleted their account while the file was on its way.
+        env.DB.prepare(`INSERT INTO runs (id, board, player, score, format, created, replay, replay_key) SELECT ?1, ?2, p.id, ?4, ?5, ?6, X'', ?7 FROM players p
+            WHERE p.id = ?3 AND p.banned = 0 AND p.leaderboards = 1 AND NOT EXISTS (SELECT 1 FROM deleted_scores WHERE player = ?3 AND board = ?2 AND score >= ?4)
+            AND NOT EXISTS (SELECT 1 FROM refused_runs WHERE id = ?1) ON CONFLICT (id) DO NOTHING`).bind(read.id, read.board, player.id, score, read.format, now, key),
+        env.DB.prepare('DELETE FROM deleted_scores WHERE player = ?1 AND board = ?2 AND EXISTS (SELECT 1 FROM runs WHERE id = ?3 AND replay_key = ?4)').bind(player.id, read.board, read.id, key),
+        env.DB.prepare('DELETE FROM trash WHERE key = ?2 AND EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND replay_key = ?2)').bind(read.id, key),
+        env.DB.prepare('UPDATE trash SET after = 0 WHERE key = ?').bind(key),
         ...pickBest(env, player.id, read.board),
-        env.DB.prepare(`DELETE FROM runs WHERE player = ?1 AND board = ?2 AND hidden = 0 AND id NOT IN
-            (SELECT id FROM runs WHERE player = ?1 AND board = ?2 AND hidden = 0 ORDER BY score DESC, created LIMIT ${KEPT}) RETURNING replay_key`).bind(player.id, read.board),
+        env.DB.prepare(`INSERT OR REPLACE INTO trash (key, after) SELECT replay_key, 0 FROM runs WHERE ${beyond} AND replay_key IS NOT NULL`).bind(player.id, read.board),
+        env.DB.prepare(`DELETE FROM runs WHERE ${beyond}`).bind(player.id, read.board),
         env.DB.prepare('SELECT count(*) + 1 AS rank FROM runs WHERE board = ? AND best = 1 AND score > ?').bind(read.board, score),
     ])
-    const pruned = done[2]!.results as { replay_key: string | null }[]
-    await removeFiles(env, pruned.flatMap(row => row.replay_key ? [row.replay_key] : []))
+    await emptyTrash(env)
+    if (!done[0]!.meta.changes) {
+        needToTakePart(await whoSent(request, env))
+        const floor = await env.DB.prepare('SELECT score FROM deleted_scores WHERE player = ? AND board = ?').bind(player.id, read.board).first<number>('score')
+        if (floor !== null && score <= floor) return json({ ...answer, accepted: false, best: floor, deleted: true })
+        throw new Refused(409, 'This run was already submitted')
+    }
     return json({ ...answer, accepted: true, run: read.id, rank: (done.at(-1)!.results[0] as { rank: number }).rank })
-}
-
-// Cleanup failures must not make a committed score look like a failed upload.
-async function removeFiles(env: Env, keys: string[]) {
-    if (keys.length) await env.REPLAYS.delete(keys).catch(error => console.error('Replay cleanup failed', keys, error))
 }
 
 const needAdmin = (player: Player) => { if (!player.admin) throw new Refused(403, 'Only an admin can do this') }
@@ -143,8 +146,7 @@ async function ban(id: number, request: Request, env: Env) {
     if (typeof banned !== 'boolean') throw new Refused(400, 'banned must be true or false')
     const name = await env.DB.prepare('UPDATE players SET banned = ? WHERE id = ? RETURNING name').bind(+banned, id).first<string>('name')
     if (name === null) throw new Refused(404, 'There is no such player')
-    const { results } = await env.DB.prepare('SELECT DISTINCT board FROM runs WHERE player = ?').bind(id).all<{ board: string }>()
-    if (results.length) await env.DB.batch(results.flatMap(r => pickBest(env, id, r.board)))
+    await env.DB.batch(pickBest(env, id))
     return json({ player_id: id, player: name, banned })
 }
 
@@ -193,9 +195,9 @@ async function built(folder: string, name: string, request: Request, env: Env) {
 
 /** What a link to a run says about it in a chat, such as Discord. */
 async function describe(run: string, env: Env) {
-    const row = await env.DB.prepare(`SELECT p.name AS player, b.name AS scenario, b.unit, r.score, r.best,
+    const row = await env.DB.prepare(`SELECT CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, b.name AS scenario, b.unit, r.score, r.best,
         (SELECT count(*) + 1 FROM runs o WHERE o.board = r.board AND o.best = 1 AND o.score > r.score) AS rank
-        FROM runs r JOIN players p ON p.id = r.player JOIN boards b ON b.id = r.board WHERE r.id = ? AND r.hidden = 0 AND p.banned = 0`)
+        FROM runs r JOIN players p ON p.id = r.player JOIN boards b ON b.id = r.board WHERE r.id = ? AND r.hidden = 0 AND p.banned = 0 AND p.leaderboards IS NOT 0`)
         .bind(run).first<{ player: string, scenario: string, unit: string, score: number, best: number, rank: number }>()
     if (!row) return null
     const score = row.unit === 'percent' ? `${row.score.toFixed(2)}%` : `${row.score.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} points`
@@ -234,14 +236,30 @@ async function route(request: Request, env: Env): Promise<Response> {
     const [, kind, id = '', what = ''] = url.pathname.match(/^\/api\/([a-z]+)(?:\/([0-9a-f]+)(?:\/([a-z]+))?)?$/) ?? []
     const isBoard = /^[0-9a-f]{20}$/.test(id), isRun = /^[0-9a-f]{32}$/.test(id), isPlayer = /^[1-9][0-9]{0,14}$/.test(id)
     switch (`${request.method} ${kind}${id && '/id'}${what && `/${what}`}`) {
+        // The score to beat on each board: the player's best, or the one they deleted. Every version of the game uploads what beats these.
         case 'GET bests': {
             const player = await whoSent(request, env)
-            const { results } = await env.DB.prepare(`SELECT b.id, r.score FROM boards b
-                LEFT JOIN runs r ON r.board = b.id AND r.player = ? AND r.best = 1`).bind(player.id).all()
-            return json(results, { 'cache-control': 'private, no-store' })
+            if (!player.leaderboards) return json([])
+            const { results } = await env.DB.prepare(`SELECT b.id, CASE WHEN d.score IS NULL OR r.score > d.score THEN r.score ELSE d.score END AS score, d.score IS NOT NULL AND (r.score IS NULL OR r.score <= d.score) AS deleted FROM boards b
+                LEFT JOIN runs r ON r.board = b.id AND r.player = ?1 AND r.best = 1
+                LEFT JOIN deleted_scores d ON d.board = b.id AND d.player = ?1`).bind(player.id).all<{ id: string, score: number | null, deleted: number }>()
+            return json(results.map(({ deleted, ...best }) => deleted ? { ...best, deleted: true } : best), { 'cache-control': 'private, no-store' })
         }
-        case 'GET me': { const { id, name, admin } = await whoSent(request, env); return json({ player_id: id, player: name, admin }) }
+        case 'GET me': return me(request, env)
+        case 'PATCH me': return change(request, env)
+        // Games from before accounts could be deleted log out with this, so it can never mean more.
         case 'DELETE me': return logout(request, env)
+        case 'DELETE logins': return logoutEverywhere(request, env)
+        case 'POST link': return beginLink(request, env)
+        case 'POST links': return finishLink(request, env)
+        case 'DELETE links': return unlink(request, env)
+        case 'GET scores': return scores(request, env)
+        case 'DELETE scores': return deleteScores(request, env)
+        case 'DELETE scores/id': if (isBoard) return deleteScores(request, env, id); break
+        case 'POST scores/id/restore': if (isBoard) return restoreScore(request, env, id); break
+        case 'GET account': return exportAccount(request, env)
+        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownGroup(request, env, id); break
+        case 'DELETE account': return deleteAccount(request, env)
         case 'GET boards': return boards(env)
         case 'GET boards/id': if (isBoard) return board(id, env); break
         case 'GET boards/id/scene': if (isBoard) return scene(id, env); break
@@ -255,7 +273,7 @@ async function route(request: Request, env: Env): Promise<Response> {
             return share(request, player, env)
         }
         case 'GET groups/id': return groupFile(id, env)
-        case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env), env); break
+        case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env, true), env); break
         case 'POST groups/id/hide': if (isGroup(id)) return hide(id, request, env, true); break
         case 'POST players/id/ban': if (isPlayer) return ban(Number(id), request, env); break
     }

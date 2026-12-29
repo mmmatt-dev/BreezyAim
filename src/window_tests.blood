@@ -1539,9 +1539,13 @@ test "the GPU draws every screen" {
             for i in 1..=11u64 {
                 board.entries.push(Standing { rank: i, player: "Player $i", score: 950.099 - i.to_f64(), run: "" })
             }
-            g.shelf.board = Rankings { open: true, id: board.id.clone(), board: .Some(board.clone()) }
-            g.draw_browser(list, 0, .WatchOnline { n: 0 }, Editor {}, "")?
-            g.keep(mut booth, folder, "browser-leaderboard")?
+            g.shelf.board = Rankings { open: true, id: board.id.clone(), board: .Some(board.clone()), }
+            for state in [("browser-leaderboard", false, false), ("browser-leaderboard-join", true, false), ("browser-leaderboard-joined", true, true)] {
+                g.shelf.board.logged_in = state.1
+                g.shelf.board.joined = state.2
+                g.draw_browser(list, 0, .WatchOnline { n: 0 }, Editor {}, "")?
+                g.keep(mut booth, folder, state.0)?
+            }
             g.shelf.board = Rankings {}
             g.shelf.overlay = .Groups
             g.draw_browser(list, 0, .None, Editor {}, "")?
@@ -1671,8 +1675,16 @@ test "the GPU draws every screen" {
                 g.keep(mut booth, folder, p.0)?
             }
             g.shelf.board = Rankings {}
-            g.online_page("Log in with Discord?", PUBLIC_NOTICE, prompt_buttons("Log in with Discord"), .None)?
-            g.keep(mut booth, folder, "login")?
+            let a = example_account()
+            let all = Submissions { scores: [example_score("a", 95.13, true), example_score("a", 91.5, false), example_score("b", 88.0, false)]
+                deleted: [DeletedScore { board: "c", scenario: "Slowglide Hard", unit: "percent", score: 71.25, at: 0 }] }
+            let undecided = Account { leaderboards: .None, ..a.clone() }
+            let since = Choice { login: "x", on: .Some(true), since: "20261227T170157814254Z" }
+            for e in [("account-logged-out", login_form("")), ("account", account_form(a, since, "You're on the leaderboards. Your next personal best goes up by itself.")), ("account-new", account_form(undecided, Choice {}, "Logged in as Matt"))
+                ("account-join", join_form(undecided)), ("account-scores", scores_form(all, "")), ("account-logins", logins_form(a, "")), ("account-logins-both", logins_form(Account { providers: ["discord", "steam"], logins: [Linked { provider: "discord", name: "Matt" }, Linked { provider: "steam", name: "Gamer" }], ..a.clone() }, "Login added")), ("account-merge", question("This Steam login already has an account. Merge them?", MergeOffer { secret: "", ticket: "", player_id: 9, player: "Gamer", scores: 3 }.lines(), "Merge accounts", .Confirm, true)), ("account-delete", question("Delete the account of Matt?", ["Your login, scores, replays and shared groups are deleted from the server. This can't be undone."], "Delete account", .Confirm, true))] {
+                g.draw_form(e.1, .None)?
+                g.keep(mut booth, folder, e.0)?
+            }
             g.draw_results(r, chart, .None, .Some(23000))?
             g.keep(mut booth, folder, "results-hover")?
             chart.shared = .Some(SharedNote { run: r.shown_id(), text: "Saved in Downloads/$SHARE_FOLDER" })

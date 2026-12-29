@@ -107,7 +107,7 @@ Completed attempts save immediately. A paused attempt stays in memory until you 
 
 Complete an attempt in the persistent window to see your scorecard over the paused arena. Click a run in the browser to open its scorecard again. Select an earlier row under **Your runs** to see its seed, and scroll with the mouse wheel for older ones. Click the seed or **Copy** to put the number on your clipboard. **Same seed** or **T** takes you to the ready screen with that seed. **R** rolls a new one, even if you launched with `--seed`. **Retry** or **Enter** uses the same setup with a fresh seed unless you supplied a seed at launch. **Scenarios** or **Esc** returns to the browser. Single-attempt mode (`--once` and MCP `play`) returns results directly.
 
-While you are logged in to the [online leaderboards](leaderboards.md), new personal bests are submitted for you. Signing in also uploads eligible saved personal bests. The scorecard shows how that went under **Watch back**.
+Once you have joined the [online leaderboards](leaderboards.md), new personal bests are submitted for you. Logging in alone [shares nothing](accounts.md). The scorecard shows how that went under **Watch back**.
 
 **Share replay** saves the run you're looking at as a file to [send to someone](#sharing-a-replay).
 

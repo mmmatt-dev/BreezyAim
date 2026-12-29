@@ -4,9 +4,10 @@
  * that the file is a group at all. The format is in docs/scenario-groups.md.
  */
 import { json, readBody, Refused } from './http'
-import type { Player } from './login'
+import { whoSent, type Player } from './login'
 import { escape, page } from './page'
 import { hex } from './replay'
+import { emptyTrash } from './runs'
 
 /** About a hundred adjusted scenarios. Reading one has to fit in the 10 ms that a free Worker gets. */
 const MOST_GROUP = 512 * 1024
@@ -38,8 +39,6 @@ function readGroup(raw: Uint8Array): Group {
     return { id, name, scenarios }
 }
 
-const remove = (env: Env, key: string) => env.REPLAYS.delete(key).catch(error => console.error('Group cleanup failed', key, error))
-
 /** Make a link to a group, or put a newer version of the group behind the link that this player has for it. */
 export async function share(request: Request, player: Player, env: Env) {
     const raw = await readBody(request, MOST_GROUP)
@@ -50,24 +49,33 @@ export async function share(request: Request, player: Player, env: Env) {
     if (!mine!.known && mine!.links >= MOST_LINKS) throw new Refused(409, `You can have ${MOST_LINKS} links. Stop sharing a group first`)
     const now = Date.now(), id = hex(crypto.getRandomValues(new Uint8Array(8)))
     const key = `groups/${crypto.randomUUID()}.breezy`
+    // If this stops halfway, the file is deleted later.
+    await env.DB.prepare('INSERT INTO trash (key, after) VALUES (?, ?)').bind(key, now + 3_600_000).run()
     await env.REPLAYS.put(key, raw)
-    // In one transaction, so the file that this replaces is the one that gets deleted.
-    const [old, saved] = await env.DB.batch<{ file_key: string, id: string }>([
-        env.DB.prepare('SELECT file_key FROM shared_groups WHERE player = ? AND source = ?').bind(player.id, group.id),
-        env.DB.prepare(`INSERT INTO shared_groups (id, player, source, name, file_key, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-            ON CONFLICT (player, source) DO UPDATE SET name = excluded.name, file_key = excluded.file_key, updated = excluded.updated RETURNING id`)
+    // In one transaction, so the file that this replaces is the one that gets deleted. The player may have deleted their account by now.
+    const [, saved] = await env.DB.batch<{ id: string }>([
+        env.DB.prepare('INSERT OR REPLACE INTO trash (key, after) SELECT file_key, 0 FROM shared_groups WHERE player = ? AND source = ? AND hidden = 0').bind(player.id, group.id),
+        env.DB.prepare(`INSERT INTO shared_groups (id, player, source, name, file_key, created, updated) SELECT ?1, id, ?3, ?4, ?5, ?6, ?6 FROM players WHERE id = ?2 AND banned = 0
+            ON CONFLICT (player, source) DO UPDATE SET name = excluded.name, file_key = excluded.file_key, updated = excluded.updated WHERE hidden = 0 RETURNING id`)
             .bind(id, player.id, group.id, group.name, key, now),
+        env.DB.prepare('DELETE FROM trash WHERE key = ?1 AND EXISTS (SELECT 1 FROM shared_groups WHERE player = ?2 AND source = ?3 AND file_key = ?1)').bind(key, player.id, group.id),
+        env.DB.prepare('UPDATE trash SET after = 0 WHERE key = ?').bind(key),
     ])
-    if (old!.results[0]) await remove(env, old!.results[0].file_key)
-    return json({ group: saved!.results[0]!.id, name: group.name, scenarios: group.scenarios.length })
+    await emptyTrash(env)
+    const link = saved!.results[0]
+    if (!link) throw new Refused(409, 'This group can’t be shared any more')
+    return json({ group: link.id, name: group.name, scenarios: group.scenarios.length })
 }
 
 export async function unshare(id: string, player: Player, env: Env) {
     const owner = await env.DB.prepare('SELECT player FROM shared_groups WHERE id = ?').bind(id).first<number>('player')
     if (owner !== null && owner !== player.id) throw new Refused(403, 'Another account made this link')
     // A hidden one stays, or sharing it again would bring it back. One that is gone already is fine.
-    const key = await env.DB.prepare('DELETE FROM shared_groups WHERE id = ? AND player = ? AND hidden = 0 RETURNING file_key').bind(id, player.id).first<string>('file_key')
-    if (key !== null) await remove(env, key)
+    await env.DB.batch([
+        env.DB.prepare('INSERT OR REPLACE INTO trash (key, after) SELECT file_key, 0 FROM shared_groups WHERE id = ? AND player = ? AND hidden = 0').bind(id, player.id),
+        env.DB.prepare('DELETE FROM shared_groups WHERE id = ? AND player = ? AND hidden = 0').bind(id, player.id),
+    ])
+    await emptyTrash(env)
     return json({ group: id, shared: false })
 }
 
@@ -78,7 +86,7 @@ export async function hideGroup(id: string, hidden: boolean, env: Env) {
 }
 
 async function find(id: string, env: Env) {
-    const row = isGroup(id) ? await env.DB.prepare(`SELECT g.name, g.file_key, g.updated, p.name AS player FROM shared_groups g JOIN players p ON p.id = g.player
+    const row = isGroup(id) ? await env.DB.prepare(`SELECT g.name, g.file_key, g.updated, CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player FROM shared_groups g JOIN players p ON p.id = g.player
         WHERE g.id = ? AND g.hidden = 0 AND p.banned = 0`).bind(id).first<{ name: string, file_key: string, updated: number, player: string }>() : null
     if (!row) throw new Refused(404, 'This link doesn’t lead to a group. The player may have stopped sharing it')
     const file = await env.REPLAYS.get(row.file_key)
@@ -87,8 +95,18 @@ async function find(id: string, env: Env) {
 }
 
 /** The file, for the game. */
-export async function groupFile(id: string, env: Env) {
-    const { file } = await find(id, env)
+export const groupFile = async (id: string, env: Env) => sendGroup(id, (await find(id, env)).file)
+
+/** A player's own, for their export. Also one that nobody else can open now. */
+export async function ownGroup(request: Request, env: Env, id: string) {
+    const player = await whoSent(request, env, true)
+    const key = await env.DB.prepare('SELECT file_key FROM shared_groups WHERE id = ? AND player = ?').bind(id, player.id).first<string>('file_key')
+    const file = key === null ? null : await env.REPLAYS.get(key)
+    if (!file) throw new Refused(404, 'There is no such group')
+    return sendGroup(id, file)
+}
+
+function sendGroup(id: string, file: R2ObjectBody) {
     return new Response(file.body, { headers: {
         'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${id}.breezy"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
     } })
