@@ -1,5 +1,6 @@
 // The files page: back up, restore, share and watch what this browser has saved. Nothing is sent anywhere.
 import * as files from './files.js'
+import { TooOld, begin, compile as load } from './wait.js'
 
 const RUNS = files.RUNS, COPIES = '/aim/backups/', OUTSIDE = '/outside/'
 const by = id => document.getElementById(id)
@@ -23,11 +24,10 @@ const link = (textContent, act) => Object.assign(document.createElement('a'), { 
 /** What `aim_files_do` can do, as `src/files/exports.blood` numbers them. */
 const DO = { backUp: 0, backUpSmall: 1, share: 2, look: 3, keep: 4, replace: 5 }
 let compiled
-const compile = () => compiled ??= WebAssembly.compileStreaming(fetch('files.wasm')).catch(e => { compiled = undefined; throw new Error('Could not load this part of the page. Check your connection', { cause: e }) })
+const compile = () => compiled ??= load('files').catch(e => { compiled = undefined; throw e instanceof TooOld ? new Error('This needs a newer browser. Update yours, or use a current Chrome, Edge or Firefox') : new Error('Could not load this part of the page. Check your connection', { cause: e }) })
 
 /** Do one of them. `outside` has files by name, and gets the one that comes out. Every call has memory of its own, which goes away with it. */
 async function ask(what, { name = '', display = false, outside, heard } = {}) {
-    if (!WebAssembly.Suspending) throw new Error('This needs a current desktop version of Chrome or Edge')
     const module = await compile()
     let memory, said = '{"error":"No answer"}'
     const lines = [], bytes = (at, n) => new Uint8Array(memory.buffer, at >>> 0, n >>> 0), text = (at, n) => new TextDecoder().decode(bytes(at, n))
@@ -39,13 +39,11 @@ async function ask(what, { name = '', display = false, outside, heard } = {}) {
         aim_web_log: (at, n) => { lines.push(text(at, n)) },
         aim_web_answer: (at, n) => { said = text(at, n) },
     }
-    for (const name of files.WAITING) env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])
-    for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for this page`) }
-    const { exports } = await WebAssembly.instantiate(module, { env })
+    const { exports, call } = await begin(module, env, files.WAITING, 'this page')
     memory = exports.memory
     const words = new TextEncoder().encode(name), at = words.length ? exports.blood_alloc(words.length, 16) >>> 0 : 16
     bytes(at, words.length).set(words)
-    try { await WebAssembly.promising(exports.aim_files_do)(what, at, words.length, display ? 1 : 0) } catch (e) {
+    try { await call('aim_files_do', what, at, words.length, display ? 1 : 0) } catch (e) {
         console.error(e, ...lines)
         throw new Error('Something went wrong. Your files are as they were, or partly restored', { cause: e })
     }

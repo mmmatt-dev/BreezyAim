@@ -116,7 +116,8 @@ try {
     await preview(large)
     assert.match(await restore(), /Could not restore .*(space|room).*Restore the same backup again to finish/i)
     await shoot('restore-full')
-    assert.match(await words('unfinished'), /cut short.*large\.breezybackup/)
+    // The page looks through its files again once it's done.
+    await until('the page says it was cut short', `/cut short.*large\\.breezybackup/.test(document.getElementById('unfinished').innerText)`)
     const fits = await run(have)
     assert.ok(fits > 0 && fits < all, `${fits} runs`)
     await send('Storage.overrideQuotaForOrigin', { origin: website.address })
@@ -270,7 +271,7 @@ try {
     assert.match(await preview(large), new RegExp(`${all - part} new, ${part} you have already`))
     assert.match(await restore(), new RegExp(`^Restored with ${all - part} runs\\.$`))
     assert.equal(await run(have), all)
-    assert.equal(await run(`document.getElementById('unfinished').hidden`), true)
+    await until('the page says it is finished', `document.getElementById('unfinished').hidden`)
     assert.equal(await run(`document.querySelectorAll('#runs tbody tr').length`), 100)
     await click('more')
     await until('the older runs show', `document.querySelectorAll('#runs tbody tr').length === 200`)

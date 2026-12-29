@@ -196,7 +196,7 @@ Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with not
 
 ### In a browser
 
-[Play on the website](https://breezyaim.com/play/) in a desktop version of Chrome or Edge. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
+[Play on the website](https://breezyaim.com/play/) in a current desktop version of Chrome, Edge, Firefox or Safari. Only Chrome and Edge can give the game a direct path to the screen, so they may have less input lag. To run it from the source instead, run `python3 tools/web.py`, or click **Play in browser** in T3 Code, then open <http://localhost:8017>. The browser keeps a separate library. Drop scenario files into the tab to add them. The desktop game shows your mouse movement sooner, so play there when that matters.
 
 - [Leaderboards](leaderboards.md), [accounts](accounts.md) and links to your own scenarios and groups work as in the desktop game, and you can play without any of them. If your browser blocks the login window, allow pop-ups for the site. Logging in here and in the desktop game with the same Discord or Steam account shares your scores, not your saved runs.
 - If the connection drops while the game is open, you can go on playing. Personal bests upload the next time you open the game online.
@@ -204,6 +204,8 @@ Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with not
 - For any run on that page, **Watch** plays it and **Share replay** downloads a [`.breezy` file](#sharing-a-replay) for others. **Show more** lists older runs. Drop a replay that somebody sent you there or on the game to watch it. It isn't kept or uploaded.
 - Played on the old website? In the same browser profile, open [your old files](https://breezyaim.mmmattaus.workers.dev/play/files.html) and choose **Back up everything**. Open [your new files](https://breezyaim.com/play/files.html), choose **Restore a backup** and select that file.
 - Drop a `.json` scenario or a `.breezy` scenario group on the page to add it. Runs work too, as a `.tar` from **Download all runs** or as `.aat` files together with their scenarios from `runs/scenarios`. A run that you have already is never replaced.
+- Safari deletes what a site has saved after seven days of using Safari without a visit to it. The game asks Safari to keep your runs, but Safari may say no, so [back them up](backups.md#in-a-browser).
+- Browsers measure mouse movement in the page's own pixels. If your display scaling or the page's zoom isn't 100%, your sensitivity can be lower than in the desktop game. At 150%, for example, the same movement can turn you two thirds as far. Reset the zoom with Ctrl+0, or Cmd+0 on a Mac, and raise the sensitivity to make up for display scaling.
 - On Linux, browsers don't offer mouse movement without your desktop's acceleration. Turn acceleration off there, or your sensitivity won't match the desktop game.
 - Stuck at 30 FPS on a laptop? Chrome, Edge and other Chromium browsers cap every page at 30 while Energy Saver is on, and a page can't override it. Plug in, or turn it off in the browser's settings under **Performance**.
 - Frames follow the screen, so the FPS limit, tearing and monitor settings do nothing, and there is no Performance Lab.

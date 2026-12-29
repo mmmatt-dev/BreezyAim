@@ -130,7 +130,9 @@ def upload():
 def upload_web():
     folders = [(ROOT / 'build/web', 'play', 'aim.wasm'), (ROOT / 'build/replay', 'replay', 'replay.wasm')]
     for folder, _, code in folders:
-        if not (folder / code).exists(): sys.exit('Build them first with tools/web.py --no-serve')
+        if not (folder / code).exists(): sys.exit('Build them first with tools/web.py --no-serve --fallback')
+    # Older browsers would go on getting the last release's copies.
+    if not all((ROOT / 'build/web' / f'{name}-fallback.wasm').exists() for name in ['aim', 'files']): sys.exit('Build them with --fallback too')
     # Each page last, so that it never asks for a file that isn't there yet. The server knows the types.
     for folder, where, _ in folders:
         for path in sorted(folder.iterdir(), key=lambda p: p.suffix == '.html'): put(f'{where}/{path.name}', 'application/octet-stream', path)

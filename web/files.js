@@ -253,6 +253,15 @@ export async function alone(work) {
     }
 }
 
+/** Ask the browser not to clear all this by itself, once there are runs to lose. Safari does that after a week without a visit. Firefox would put a
+ *  question to the player, and only clears sites when the disk is nearly full, so leave it be. */
+export async function settle() {
+    try {
+        if (/Firefox/.test(navigator.userAgent) || await navigator.storage.persisted()) return
+        if ((await list()).some(path => path.startsWith(RUNS))) await navigator.storage.persist()
+    } catch { /* It's only a request. */ }
+}
+
 // A file dropped on the game, for the files page to open. In a database of its own, so that it is never part of the library.
 
 const passing = async act => {

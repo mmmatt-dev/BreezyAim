@@ -1,5 +1,6 @@
 // What the game asks of the page and of its workers alike: time, randomness, files and the leaderboard server.
 import * as files from './files.js'
+import { begin } from './wait.js'
 
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 const SUSPEND = ['sleep', 'wait', 'frame', 'grab', 'ask', 'login', 'job', ...files.WAITING]
@@ -47,11 +48,9 @@ export const calls = (log, patient = act => act()) => ({
     aim_web_ask: (at, n, from, size) => { const what = text(at, n), body = bytes(from, size).slice(); return patient(gone => ask(what, body, gone)) },
 })
 
-/** Start one of the game's exports. Anything that `env` lacks isn't for here, such as the two calls that only a Mac has. */
+/** Start one of the game's exports. */
 export async function start(module, env, name) {
-    for (const call of SUSPEND) if (env[`aim_web_${call}`]) env[`aim_web_${call}`] = new WebAssembly.Suspending(env[`aim_web_${call}`])
-    for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for here`) }
-    const { exports } = await WebAssembly.instantiate(module, { env })
+    const { exports, call } = await begin(module, env, SUSPEND, 'here')
     owned = exports.memory
-    return WebAssembly.promising(exports[name])()
+    return call(name)
 }
