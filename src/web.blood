@@ -19,6 +19,10 @@ shareable extern service Browser {
     fn erase(path: [u8]) = "aim_web_erase"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
+    /// The run that the page's address asks to watch, for `take`. How many bytes, or 0 to play as usual.
+    fn linked() -> u32 = "aim_web_linked"
+    /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
+    fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
 }
 
 const WEB_HOME: str = "/aim"
@@ -107,7 +111,45 @@ fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     }
 }
 
-fn web_session() needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+fn fetched(path: str) -> Vec<u8> needs { Browser } fails { Problem } {
+    let size = Browser.fetch(std.bytes.of_str(path))
+    let out = Vec.filled<u8>(std.f64.abs(size).to_u64(), 0)
+    Browser.take(mut out)
+    if size < 0.0 { fail Problem { message: std.text.from_utf8_lossy(out) } }
+    out
+}
+
+/// A run from the leaderboards, checked as the desktop game does in `Online.load`.
+fn linked_replay(run: str) -> Saved needs { Browser } fails { Problem } {
+    if run.len() != 32 || !all_hex(run) { fail Problem { message: "This link doesn't lead to a replay" } }
+    let raw = fetched("/api/runs/$run")?
+    let head = read_head(raw)?
+    let scene = std.json.decode_bytes<Scene>(fetched("/api/boards/${head.scene}/scene")?) ?? { fail Problem { message: "The leaderboard's scenario is damaged" } }
+    if scene.id() != head.scene { fail Problem { message: "The leaderboard's scenario is damaged" } }
+    verify_online(run, raw, head, scene)?
+}
+
+/// Watch the run that the website linked to. The page then goes back to the leaderboard.
+fn watch_linked(run: str) needs { Browser, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let g = Game.open(read_settings(WEB_HOME)?)?
+    let problem = try {
+        g.message_page("Replay", "Opening replay", "", [], .None)?
+        g.watch_online(linked_replay(run)?)?
+        ""
+    } catch {
+        Problem { message } => message.clone()
+    }
+    if !problem.is_empty() && !g.closed { g.show_broken_link(problem)? }
+    Game.close(move g)?
+}
+
+fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
+    if !link.is_empty() {
+        Browser.take(mut link)
+        watch_linked(std.text.from_utf8_lossy(link))?
+        return
+    }
     let inbox = "$WEB_HOME/inbox"
     if std.sys.Fs.exists(inbox)? {
         for file in std.sys.Fs.list(inbox)? {

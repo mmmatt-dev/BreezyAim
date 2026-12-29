@@ -4,7 +4,7 @@
 //   python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs [FOLDER FOR PICTURES]
 //
 // CHROMIUM picks the browser. HEADED=1 shows its window. SITE plays at another address, such as http://localhost:8787/play/.
-// QUICK=1 stops once the game is open with a scenario, for computers too slow to play on.
+// The leaderboard page that links to replays comes from server/public. QUICK=1 stops once the game is open with a scenario, for computers too slow to play on.
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,17 +12,30 @@ import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 
-const root = resolve(import.meta.dirname, '..'), site = join(root, 'build/web'), shots = process.argv[2]
+const root = resolve(import.meta.dirname, '..'), shots = process.argv[2]
+const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bfc41d309'
 const temp = mkdtempSync(join(tmpdir(), 'aim-web-'))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png' }
 const server = createServer((ask, reply) => {
-    const file = join(site, ask.url === '/' ? 'index.html' : ask.url)
+    const { pathname } = new URL(ask.url, 'http://localhost')
+    // The website around the game, with one leaderboard and one run on it.
+    const about = { id: BOARD, name: 'Snapglide', unit: 'percent', duration_ms: 60000 }
+    const api = {
+        '/api/boards': () => JSON.stringify([about]),
+        [`/api/boards/${BOARD}`]: () => JSON.stringify({ ...about, entries: [{ rank: 1, run: LINKED, player_id: 1, player: 'Ann', score: 50, at: 0 }] }),
+        [`/api/boards/${BOARD}/scene`]: () => readFileSync(join(root, 'tests/runs/scenarios', `${BOARD}.json`)),
+        [`/api/runs/${LINKED}`]: () => readFileSync(join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')),
+    }
+    if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
+    const game = pathname.startsWith('/play/'), site = game ? join(root, 'build/web') : join(root, 'server/public')
+    const name = game ? pathname.slice('/play'.length) : pathname
+    const file = join(site, name === '/' ? 'index.html' : extname(name) ? name : `${name}.html`)
     if (!file.startsWith(site) || !existsSync(file)) return reply.writeHead(404).end()
-    reply.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'text/plain', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' })
+    reply.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'text/plain', ...game && { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } })
     reply.end(readFileSync(file))
 })
 await new Promise(go => server.listen(0, '127.0.0.1', go))
-const address = process.env.SITE ?? `http://localhost:${server.address().port}/`
+const address = process.env.SITE ?? `http://localhost:${server.address().port}/play/`
 
 const browser = spawn(process.env.CHROMIUM ?? 'chromium', [...(process.env.HEADED ? [] : ['--headless=new', '--enable-unsafe-swiftshader']), `--user-data-dir=${temp}/profile`,
     '--remote-debugging-port=0', '--no-first-run', '--mute-audio', '--window-size=1280,800', ...(process.env.FLAGS?.split(' ') ?? []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -103,6 +116,32 @@ try {
     await sleep(500)
     await shoot('browser')
     assert.deepEqual(errors, [])
+    // Watch a run from a leaderboard. SITE has runs of its own, so only here.
+    if (!process.env.SITE) {
+        await send('Page.navigate', { url: new URL('/leaderboards', address).href })
+        await until('the leaderboard loads', `!!document.querySelector('#entries a')`)
+        await sleep(300)
+        await shoot('leaderboard')
+        assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [`${address}?replay=${LINKED}`, `breezyaim://replay/${LINKED}`])
+        await run(`document.querySelector('#entries a').click()`)
+        await until('the linked replay opens', `document.title.startsWith('Replay / ')`)
+        await sleep(500)
+        await shoot('linked')
+        await key('Escape', 'Escape', 27)
+        await until('its leaderboard is back', `location.pathname === '/leaderboards' && location.hash === '#${BOARD}'`)
+        // One that was hidden since gets a page, which also leads back.
+        await send('Page.navigate', { url: `${address}?replay=${'f'.repeat(32)}` })
+        await until('the problem shows', `document.title === 'BreezyAim' && performance.getEntriesByName('${new URL(`/api/runs/${'f'.repeat(32)}`, address)}').length > 0`)
+        await sleep(500)
+        await shoot('linked-missing')
+        await key('Escape', 'Escape', 27)
+        await until('the leaderboards are back', `location.pathname === '/leaderboards'`)
+        // Chromium itself reports the 404.
+        errors.length = 0
+        await send('Page.navigate', { url: address })
+        await until('the menu opens again', `document.title === 'BreezyAim'`)
+        await sleep(500)
+    }
     if (process.env.QUICK) {
         console.log('ok, it opens')
         await clean()
