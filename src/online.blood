@@ -1,4 +1,4 @@
-/// The server in `server/`: leaderboards, accounts and shared groups. Runs only go there once the player has joined the leaderboards (`account.blood`).
+/// The server in `server/`: leaderboards, accounts, and shared groups and scenarios. Runs only go there once the player has joined the leaderboards (`account.blood`).
 ///
 /// Requests go through the system's `curl`, because Blood's own TLS has not been audited yet.
 namespace aim
@@ -166,8 +166,10 @@ fn Online.submit(o: Online, s: Saved, login: str) -> str needs { std.sys.Fs, std
 /// What the server takes. A file can be larger.
 const MOST_LINKED: u64 = 524288
 
-/// Put one of the player's groups behind a link, or its newest version behind the link that it has. Returns the link.
+/// Put one of the player's groups behind a link, or its newest version behind the link that it has. Returns the link. A group of
+/// built-in scenarios without a link so far needs no server.
 fn Online.share_group(o: Online, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if o.free_link(name)? is .Some(link) { return link }
     if !std.sys.Fs.exists(o.token_path())? { fail Problem { message: "Log in first: aim login" } }
     let packed = pack_group(o.home, name)?
     if packed.raw.len() > MOST_LINKED { refuse("This group is too large for a link. Send it as a file")? }
@@ -176,6 +178,13 @@ fn Online.share_group(o: Online, name: str) -> str needs { std.sys.Fs, std.sys.P
     if !is_group_id(id) { fail Problem { message: "The server gave an unreadable answer" } }
     o.note_link(packed.id, .Some(id.clone()))?
     "${o.server}/g/$id"
+}
+
+/// The link to a group that takes no upload, if that is possible.
+fn Online.free_link(o: Online, name: str) -> Option<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups = collections(o.home)?
+    let at = groups.find_index({ g => std.text.lower(g.name) == std.text.lower(name) }) ?? { fail Problem { message: "Unknown group" } }
+    if groups[at].link.is_some() { .None } else { builtin_group_link(o.server, groups[at]) }
 }
 
 fn Online.stop_group(o: Online, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
@@ -301,7 +310,7 @@ fn Online.check_board(o: Online, id: str) -> Checked needs { std.sys.Fs, std.sys
 /// The commands that use the server. `None` for any other.
 fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         needs { std.tasks.Tasks, Stage, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !"import-group share-group account link unlink join-leaderboards leave-leaderboards my-scores delete-score export-account delete-account update login logout leaderboard player play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
+    if !"import import-group share-group share-scenario my-links account link unlink join-leaderboards leave-leaderboards my-scores delete-score export-account delete-account update login logout leaderboard player play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
     let o = Online.open(home)?
     .Some(match name {
         "update" => o.update(flag(args, "check"))?
@@ -309,8 +318,29 @@ fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         "logout" => if flag(args, "everywhere") { o.logout_everywhere()? } else { o.logout()? }
         "account" | "link" | "unlink" | "join-leaderboards" | "leave-leaderboards" | "my-scores" | "delete-score" | "export-account" | "delete-account" => o.account_command(name, args)?
         "import-group" => {
-            let id = linked_group_id(need_arg(args, "path")?, o.server) ?? { fail Problem { message: "Use a $SHARED file, or a link that starts with ${o.server}/g/" } }
-            std.json.encode(take_group(home, o.group(id)?, taking(args))?)
+            let link = need_arg(args, "path")?
+            let file = if builtin_group(link, o.server)? is .Some(listed) { listed }
+                else { o.group(linked_group_id(link, o.server) ?? { fail Problem { message: "Use a $SHARED file, or a link that starts with ${o.server}/g/" } })? }
+            std.json.encode(take_group(home, file, taking(args))?)
+        }
+        "import" => {
+            let link = scenario_link(need_arg(args, "path")?, o.server)? ?? { fail Problem { message: "Use a .json file, or a link that starts with ${o.server}/s/" } }
+            std.json.encode(take_scenario(home, o.scenario(link)?, taking(args))?)
+        }
+        "share-scenario" => {
+            let base = lookup(home, need_arg(args, "scenario")?)?
+            let setup = setup_args(args, read_tuning(home, base)?)
+            "{\"link\":${std.json.encode(o.share_scenario(base, setup, whole_arg(args, "seed"))?)},\"uploaded\":${!base.ours()},\"setup\":${std.json.encode(setup)}}"
+        }
+        "my-links" => {
+            if text_arg(args, "stop") is .Some(link) {
+                let id = link_id(link, o.server)?
+                o.stop_link(id)?
+                "{\"stopped\":\"$id\"}"
+            } else {
+                o.need_login()?
+                o.ask("GET", "/api/shared", .None)?.encode()
+            }
         }
         "share-group" => {
             let group = need_arg(args, "group")?

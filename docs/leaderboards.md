@@ -24,7 +24,7 @@ Unless you have joined, nothing is submitted. If you logged in before joining be
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/s/…` and `/g/…` are the pages of [shared scenarios and groups](scenario-groups.md#links).
 
 `/players/ID` is the page of a player who made their [profile public](accounts.md#public-profile), and names on the leaderboards link to it. It can be searched, filtered by difficulty and sorted by rank, date or scenario. `/api/players/ID` has the same as JSON. Ranks below 100 show as `100+`, because leaderboards list 100 runs.
 
@@ -48,7 +48,7 @@ Anyone can write a program that talks to a public server, and any key hidden in 
 - It must not be on the server already.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
-- A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
+- A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. A [scenario](scenario-groups.md#sharing-a-scenario) can be at most 64 KB, and the same one again is stored once. Both count towards the 60 an hour, and each player can have 50 links of each kind. Links to built-in scenarios are never uploaded.
 
 It doesn't simulate runs, so a made-up score can get in. The game does simulate each replay before showing it and refuses one that doesn't match its score.
 
@@ -60,8 +60,8 @@ Players whose Discord ID is in `ADMINS` can use these:
 ./aim publish latest              # open a leaderboard for this run's scenario and settings
 ./aim check-board "NAME"          # simulate the top 100 and list wrong scores
 ./aim hide RUN_ID                 # the player's next best takes its place
-./aim hide GROUP_ID               # the end of a group's link, to take it down
-./aim ban PLAYER_ID               # their runs and group links
+./aim hide LINK_ID                # the end of a link to a group or a player's scenario, to take it down
+./aim ban PLAYER_ID               # their runs and links
 ./aim hide RUN_ID --restore       # both can be undone
 ```
 
@@ -71,7 +71,7 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 
 ## Hosting
 
-`server/` is a Cloudflare Worker with scores, replay keys and group links in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has the shared groups under `groups/`. It needs a Cloudflare account with R2 enabled and a Discord application.
+`server/` is a Cloudflare Worker with scores, replay keys and links to scenarios and groups in D1. The Worker checks visibility before streaming a file from the private `breezyaim-replays` R2 bucket, which also has shared groups under `groups/` and scenarios under `scenarios/`. It needs a Cloudflare account with R2 enabled and a Discord application.
 
 Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after logging in from `server/`. For downloads of the game, also create `breezyaim-releases`. Otherwise remove just the `RELEASES` entry in `wrangler.jsonc`.
 

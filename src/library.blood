@@ -124,7 +124,7 @@ struct Record {
 fn Record.show(r: Record, value: f64) -> str { if r.counted { points(value) } else { percent(value) } }
 
 @derive(Copy, Eq)
-enum Overlay { List, Groups, Create, Save, Delete { n: u64 }, Share { n: u64 } }
+enum Overlay { List, Groups, Create, Save, Delete { n: u64 }, Share { n: u64 }, ShareScenario }
 
 struct Shelf {
     paused: str = "", paused_key: str = ""
@@ -135,6 +135,8 @@ struct Shelf {
     query: str = "", searching: bool = false, overlay: Overlay = .List, typed: str = ""
     /// Good news, where an error would be, until the player does something else.
     note: str = ""
+    /// The ID of the link to the player's own scenario in the dialog, once it has one.
+    link: str = ""
     index: Map<str, u64> = Map.new(), records: Vec<Record> = []
     /// Only one section is open at a time, unless a search or group has already narrowed the list. `top` is the first line in view.
     by_level: bool = false, open: str = "", top: u64 = 0

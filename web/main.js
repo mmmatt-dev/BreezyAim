@@ -4,8 +4,10 @@ import * as sound from './sound.js'
 import { open } from './window.js'
 
 const note = document.getElementById('note')
-/** The group to add, when its page sent the visitor here. */
-const group = new URLSearchParams(location.search).get('group')
+/** The group or scenario to add, when its page sent the visitor here, as the game's own links have it. */
+const asked = new URLSearchParams(location.search), kind = ['scenario', 'group'].find(name => asked.has(name)), more = new URLSearchParams(asked)
+more.delete(kind)
+const shared = kind && `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20')
 
 /** Say why there is no game. */
 function stop(title, text) {
@@ -53,14 +55,14 @@ async function start() {
         aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
         aim_web_erase: (at, n) => files.erase(text(at, n)),
         aim_web_paths: () => files.paths(),
-        aim_web_linked: () => files.hold(new TextEncoder().encode(group ?? '')),
+        aim_web_linked: () => files.hold(new TextEncoder().encode(shared ?? '')),
         aim_web_fetch: (at, n) => ask(text(at, n)),
     }
     for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
         env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])
     }
-    // Reloading later is for playing, not for adding the group again.
-    if (group) history.replaceState(null, '', location.pathname)
+    // Reloading later is for playing, not for adding it again.
+    if (shared) history.replaceState(null, '', location.pathname)
     const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
     // The Mac's callbacks are always exported, and they mention two calls that only a Mac has.
     for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= () => { throw new Error(`${name} is not for browsers`) }

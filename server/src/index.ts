@@ -1,16 +1,17 @@
 /**
  * BreezyAim's leaderboards. The server never simulates a run: anyone can watch a replay, and the game works out its score again
- * when they do. It only stores finished replays of scenarios that an admin has published, and scenario groups that a player made a
- * link to, which is what keeps it from being used as storage for anything else.
+ * when they do. It only stores finished replays of scenarios that an admin has published, and scenarios and groups that a player
+ * made a link to, which is what keeps it from being used as storage for anything else.
  */
 import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores, sendReplay, type StoredReplay } from './account'
-import { groupFile, groupPage, hideGroup, isGroup, ownGroup, share, unshare } from './groups'
+import { groupPage, hideGroup, isGroup, ownFile, share, shared, sharedFile, unshare } from './groups'
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
 import { beginLink, finishLink, unlink } from './links'
 import { profile, profilePage } from './profile'
 import { MOST_BYTES, readReplay } from './replay'
 import { emptyTrash, KEPT, pickBest } from './runs'
+import { postScenario, scenarioPage } from './scenarios'
 
 const MOST_SCENE = 512 * 1024
 const UPLOADS_AN_HOUR = 60
@@ -54,7 +55,7 @@ function needToTakePart(player: Pick<Player, 'leaderboards'>) {
     if (!player.leaderboards) throw new Refused(403, 'Leaderboards are off. Choose Account in BreezyAim to join them')
 }
 
-/** Replays and groups count towards the same limit. Past it, a request only reads. */
+/** Replays, groups and scenarios count towards the same limit. Past it, a request only reads. */
 async function countUpload(player: Player, env: Env) {
     const hour = Math.floor(Date.now() / HOUR)
     const uploads = await env.DB.prepare('UPDATE players SET uploads = CASE WHEN hour = ?1 THEN uploads + 1 ELSE 1 END, hour = ?1 WHERE id = ?2 AND (hour <> ?1 OR uploads < ?3) RETURNING uploads').bind(hour, player.id, UPLOADS_AN_HOUR).first<number>('uploads')
@@ -234,7 +235,8 @@ async function route(request: Request, env: Env): Promise<Response> {
         if (folder === 'replay' && /^[0-9a-f]{32}$/.test(run)) return watchPage(run, env)
     }
     if (folder) return built(folder, file || 'index.html', request, env)
-    if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), env)
+    if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), url, env)
+    if (request.method === 'GET' && url.pathname.startsWith('/s/')) return scenarioPage(url.pathname.slice('/s/'.length), url, env)
     if (request.method === 'GET' && url.pathname.startsWith('/players/')) return profilePage(url, env)
     const answered = await login(request, url, env)
     if (answered) return answered
@@ -263,7 +265,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'DELETE scores/id': if (isBoard) return deleteScores(request, env, id); break
         case 'POST scores/id/restore': if (isBoard) return restoreScore(request, env, id); break
         case 'GET account': return exportAccount(request, env)
-        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownGroup(request, env, id); break
+        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownFile(request, env, id); break
         case 'DELETE account': return deleteAccount(request, env)
         case 'GET boards': return boards(env)
         case 'GET boards/id': if (isBoard) return board(id, env); break
@@ -277,7 +279,15 @@ async function route(request: Request, env: Env): Promise<Response> {
             await countUpload(player, env)
             return share(request, player, env)
         }
-        case 'GET groups/id': return groupFile(id, env)
+        case 'POST scenarios': {
+            const player = await whoSent(request, env)
+            await countUpload(player, env)
+            return postScenario(request, player, env)
+        }
+        case 'GET shared': return shared(request, env)
+        case 'GET groups/id': return sharedFile(id, 'group', env)
+        case 'GET scenarios/id': return sharedFile(id, 'scenario', env)
+        // Both kinds share their IDs, so these two work for scenarios too.
         case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env, true), env); break
         case 'POST groups/id/hide': if (isGroup(id)) return hide(id, request, env, true); break
         case 'GET players/id': return profile(id, env)

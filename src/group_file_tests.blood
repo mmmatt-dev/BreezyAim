@@ -313,7 +313,7 @@ test "groups and scenarios are exported with a click, and added by a drop or by 
             g.typed = [tap(150.0, 165.0)]
             type_in(mut g, "two taps")
             keys(mut g, [RETURN])
-            for e in [menu_page(430.0, 298.0), menu_page(220.0, 219.0), menu_page(195.0, 266.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
+            for e in [menu_page(465.0, 298.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
             g.typed.push(.Close)
             assert play_session(mut g, home, launch)?.is_none() && g.typed.is_empty()
             assert std.sys.Fs.exists("$home/shared/warm-up.breezy")? && read_sheet(std.sys.Fs.read("$home/shared/two-taps.json")?)?.text() == lookup(home, "Two taps")?.text()

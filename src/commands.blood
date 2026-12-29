@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
-const TOOLS: [Tool; 53] = [
+const TOOLS: [Tool; 55] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run or a .breezy file that someone shared.", args: "run:string!" },
@@ -27,12 +27,16 @@ const TOOLS: [Tool; 53] = [
         args: "path:string! check:boolean update:boolean" },
     Tool { cli: "share-group", mcp: "share_scenario_group", about: "Put a group online and return a link to it, or update the link it has. Anyone with the link can see the group, its scenarios and the player's name, or a number if they hide it. Needs a login. Ask the player first.",
         args: "group:string! stop:boolean" },
+    Tool { cli: "share-scenario", mcp: "share_scenario", about: "Return a link that opens one scenario with its tuning, and with a seed if you give one, in anyone's game or browser. Omitted values use the current browser tuning. Built-in scenarios need no login and upload nothing. A player's own is put online with its description and their name, or a number if they hide it, for anyone with the link. That needs a login, so ask the player first.",
+        args: "scenario:string! seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
+    Tool { cli: "my-links", mcp: "my_links", about: "List the player's links to groups and scenarios on our server, or stop one. Ask the player before stopping one.", args: "stop:string" },
     Tool { cli: "tune", mcp: "tune_scenario", about: "Read or update browser tuning for one version.",
         args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
     Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults. Omit all arguments to inspect.", args: SETTING_ARGS },
     Tool { cli: "preview-sound", mcp: "preview_sound", about: "Audition one hit or a short tracking sequence.",
         args: "sound:string! tracking:boolean volume:integer" },
-    Tool { cli: "import", mcp: "import_scenario", about: "Import a .json scenario of your own or from a friend.", args: "path:string!" },
+    Tool { cli: "import", mcp: "import_scenario", about: "Import a .json scenario of your own or from a friend, or a link to one from our website. For a link, check only says what it would do, a scenario of the player's that differs stays unless update is on, and the answer has the tuning and seed to play.",
+        args: "path:string! check:boolean update:boolean" },
     Tool { cli: "show", mcp: "show_scenario", about: "Print how a scenario is defined. Save it as .json, change it and import it to make your own.", args: "scenario:string!" },
     Tool { cli: "guide", mcp: "scenario_guide", about: "Read the lesson of a Breezy scenario, with the seed and times of each coaching cue. Add open to watch.", args: "scenario:string! open:boolean" },
     Tool { cli: "preview", mcp: "preview_scenario", about: "Measure how a scenario's target moves and how often each move happens. Add open to watch an aimbot play the scenario.",
@@ -111,7 +115,7 @@ const DETAILS: [(str, str); 69] = [
     ("key_aimbot", "Hold to track perfectly. The run is saved without a score"),
     ("start", "Seconds into the replay"), ("seconds", "Length of the measured segment"),
     ("repeat", "Times to measure the segment"), ("save", "Keep this result as the baseline"),
-    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group can also be a link. For export-account, a new folder"), ("stop", "Make the link stop working"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
+    ("suite", "Part of the benchmark to run"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
     ("limit", "How many to return"), ("reset", "Restore the defaults first"),
     ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
@@ -313,7 +317,13 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
         "guide" if !flag(args, "open") => std.json.encode(lookup(home, need_arg(args, "scenario")?)?.guide()?)
         "preview" if !flag(args, "open") => std.json.encode(measure_moves(preview_rules(home, args)?, look_args(home, args)?).preview)
         "export" => "{\"path\":${std.json.encode(export_scenario(home, need_arg(args, "scenario")?, text_arg(args, "path"))?)}}"
-        "import" => std.json.encode(import_scenario(home, need_arg(args, "path")?)?),
+        "import" => {
+            let path = need_arg(args, "path")?
+            if path.contains("://") && !path.starts_with("file:") { return .None }
+            // A file is the player's own edit, which always replaces the version before.
+            if flag(args, "check") || flag(args, "update") { refuse("check and update are for links")? }
+            std.json.encode(import_scenario(home, path)?)
+        }
         "runs" => {
             let limit = whole_arg(args, "limit") ?? 20
             if limit < 1 || limit > 1000 { fail Problem { message: "Use a limit from 1 to 1000" } }

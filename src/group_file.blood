@@ -18,6 +18,7 @@ const GROUP_NAME: u64 = 32
 
 /// A scenario that comes with the game has only its key and its name. The game that opens the file has its own copy.
 struct Member { key: str, name: str, own: Option<Scenario> = .None }
+/// One from a link that lists built-in scenarios has no ID.
 struct GroupFile { id: str, name: str, members: Vec<Member> }
 
 /// Which file this is, by how it starts. Only for files that end in `SHARED`.
@@ -80,10 +81,8 @@ fn open_group(raw: [u8]) -> GroupFile fails { Problem } {
 priv fn read_member(item: std.json.Value, ours: Vec<Scenario>) -> Member fails { Problem } {
     if item.get_view("scenario") is .Some(sheet) {
         if item.get_view("builtin").is_some() { refuse("expected either builtin or scenario")? }
-        let own = read_sheet(std.bytes.of_str(sheet.encode()))?
-        let .Some(id) = own.id else { fail Problem { message: "${own.name} has no ID" } }
-        if ours.any({ s => s.id == own.id }) { refuse("${own.name} has the ID of a built-in scenario")? }
-        return Member { key: "id $id", name: own.name.clone(), own: .Some(own) }
+        let own = read_own(std.bytes.of_str(sheet.encode()), ours)?
+        return Member { key: own.member_key(), name: own.name.clone(), own: .Some(own) }
     }
     let id = text_arg(item, "builtin") ?? { fail Problem { message: "expected builtin or scenario" } }
     if !tidy_id(id) { refuse("invalid built-in ID")? }
@@ -192,7 +191,7 @@ fn take_group(home: str, file: GroupFile, how: Taking) -> GroupReport needs { st
         groups.push(Collection { name: free_name(file.name, [g.name.clone() for g in groups], GROUP_NAME) })
         groups.len() - 1
     }
-    groups[at].id = .Some(file.id.clone())
+    if !file.id.is_empty() { groups[at].id = .Some(file.id.clone()) }
     r.group = groups[at].name.clone()
     for m in file.members { if !groups[at].members.contains(m.key) { groups[at].members.push(m.key.clone()); r.joined += 1 } }
     // The scenarios are there first, so a group never points at one that failed to save.

@@ -158,6 +158,9 @@ enum Request {
     /// Put the player's group with this name online, or take it off again.
     ShareGroup { name: str }
     StopGroup { name: str }
+    Scenario { link: ScenarioLink }
+    ShareScenario { base: Scenario, setup: Setup, seed: Option<u64> }
+    StopLink { id: str }
     SignIn { steam: bool }
     Link { steam: bool }
     Merge { offer: MergeOffer }
@@ -175,7 +178,7 @@ enum Request {
     Export { folder: str }
     DeleteAccount { account: Account }
 }
-enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer } }
+enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Scenario { shared: SharedScenario }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer } }
 
 fn submission(text: str) -> str fails { Problem } {
     let reply = std.json.Value.parse(text) ?? { fail damaged() }
@@ -204,6 +207,9 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Group { id } => .Group { file: o.group(id)? }
         .ShareGroup { name } => .Message { text: o.share_group(name)? }
         .StopGroup { name } => { o.stop_group(name)?; .Message { text: "The link no longer works" } }
+        .Scenario { link } => .Scenario { shared: o.scenario(link)? }
+        .ShareScenario { base, setup, seed } => .Message { text: o.share_scenario(base, setup, seed)? }
+        .StopLink { id } => { o.stop_link(id)?; .Message { text: "The link no longer works" } }
         .SignIn { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam }, stop)? }
         .Link { steam } => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(BrowserLogin { steam: steam, link: true }, stop)? }
         .Merge { offer } => {
