@@ -102,9 +102,8 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
         let action = g.results_with(r, mut chart, q)?
         chart.party_ms = PARTY_MS
         if action is .Online { act } {
-            let before = g.shelf.board.logged_in
             g.scorecard_online(r, chart, act)?
-            if !before && g.shelf.board.logged_in && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
+            if std.mem.replace(mut g.shelf.board.sync, false) && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
             if g.closed { return .Exit }
             continue
         }
@@ -202,7 +201,7 @@ fn Game.change_link(mut g: Game, name: str, wanted: bool) -> str
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
     if !std.sys.Fs.exists(o.token_path())? {
-        g.sign_in(o, "Log in to share a link?")?
+        g.account_page(o)?
         if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }
     }
     if !wanted {
@@ -270,8 +269,8 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     g.shelf.scores(runs)
     g.shelf.looking = !g.desk.is_empty() && can_update(home)
     if !(std.os.target() is .Wasm) && (try Online.open(home)).ok() is .Some(o) {
-        g.shelf.board.logged_in = (try std.sys.Fs.exists(o.token_path())).ok() ?? false
-        if g.shelf.board.logged_in { q.sync_bests(o, runs) }
+        g.shelf.board.look(o.choice())
+        q.sync_bests(o, runs)
     }
     let selected: u64 = 0
     let ready = false
@@ -328,9 +327,8 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Online { at, act } => {
                     selected = at
-                    let before = g.shelf.board.logged_in
                     g.online_action(list.entries, at, act)?
-                    if !before && g.shelf.board.logged_in && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
+                    if std.mem.replace(mut g.shelf.board.sync, false) && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
                     continue
                 }
                 .Recent { at, n } => { selected = at; recent = .Some(n) }
@@ -400,10 +398,9 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     try {
                         if g.shelf.overlay is .Share { n } {
                             let name = g.shelf.groups[n].name.clone()
-                            let before = g.shelf.board.logged_in
                             g.shelf.note = if act == .SaveFile { g.send_group(name)? } else { g.change_link(name, act == .CopyLink)? }
                             g.shelf.reload(name)?
-                            if !before && g.shelf.board.logged_in { q.sync_bests(Online.open(home)?, runs) }
+                            if std.mem.replace(mut g.shelf.board.sync, false) { q.sync_bests(Online.open(home)?, runs) }
                         } else { g.shelf.note = g.send_scenario(list.entries[at].base, list.entries[at].setup() != list.entries[at].base.defaults())? }
                     } catch {
                         Problem { message } => { error = message.clone() }

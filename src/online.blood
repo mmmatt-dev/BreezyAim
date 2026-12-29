@@ -1,4 +1,4 @@
-/// Leaderboards and shared groups on the server in `server/`. Runs only go there while the player is logged in, with automatic personal best uploads.
+/// The server in `server/`: leaderboards, accounts and shared groups. Runs only go there once the player has joined the leaderboards (`account.blood`).
 ///
 /// Requests go through the system's `curl`, because Blood's own TLS has not been audited yet.
 namespace aim
@@ -66,6 +66,7 @@ fn Online.send_as(o: Online, method: str, path: str, body: Option<[u8]>, login: 
         write_private(pinned, bytes)?
         header = pinned.clone()
     }
+    let used = std.sys.Fs.read(header) ?? []
     if std.sys.Fs.exists(header)? { for word in ["--header", "@$header"] { std.sys.arg(mut cmd, word) } }
     if body is .Some(bytes) {
         write_private(sent, bytes)?
@@ -80,6 +81,11 @@ fn Online.send_as(o: Online, method: str, path: str, body: Option<[u8]>, login: 
     let status = std.text.from_utf8_lossy(out.stdout.view_of()[end..])
     let answer = out.stdout.view_of()[..end].to_vec()
     if status != "200" {
+        // Logged out from elsewhere, or the account is gone. Unless there is a new login already.
+        if status == "401" && !used.is_empty() && (std.sys.Fs.read(o.token_path()) ?? []) == used {
+            o.forget()?
+            fail Problem { message: "This login has ended. Log in again" }
+        }
         let said = std.json.Value.parse_bytes(answer) ?? std.json.Value.Null
         fail Problem { message: text_arg(said, "error") ?? "The leaderboard server answered with an error ($status)" }
     }
@@ -96,9 +102,9 @@ fn Online.ask(o: Online, method: str, path: str, body: Option<str>) -> std.json.
 }
 
 /// Log in through the browser. The server only ever sees a hash of our secret until it has confirmed the player.
-fn Online.login(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let login = o.begin_login()?
-    std.sys.Stdio.eprintln("$PUBLIC_NOTICE\n\nLog in with your browser, and check that it shows ${login.code}.\nIf it didn't open, go to ${login.page}")
+fn Online.login(o: Online, steam: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let login = o.begin_login(steam)?
+    std.sys.Stdio.eprintln("$LOGIN_NOTICE\n\nLog in with your browser, and check that it shows ${login.code}.\nIf it didn't open, go to ${login.page}")
     open_page(login.page)?
     for _ in 0..LOGIN_WAIT_MS / LOGIN_ASK_MS {
         std.sys.Clock.sleep(std.time.millis(LOGIN_ASK_MS.to_i64()))
@@ -109,10 +115,10 @@ fn Online.login(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.R
 
 struct Login { secret: str, code: str, page: str }
 
-fn Online.begin_login(o: Online) -> Login needs { std.sys.Random } fails { Problem } {
+fn Online.begin_login(o: Online, steam: bool) -> Login needs { std.sys.Random } fails { Problem } {
     let secret = hex(random_bytes(32)?)
     let code = sha(secret)
-    Login { secret: secret, code: "${std.text.upper(code[0..4])}-${std.text.upper(code[4..8])}", page: "${o.server}/login?code=$code" }
+    Login { secret: secret, code: "${std.text.upper(code[0..4])}-${std.text.upper(code[4..8])}", page: "${o.server}/login?code=$code${if steam { "&with=steam" } else { "" }}" }
 }
 
 fn Online.collect(o: Online, secret: str, ticket: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
@@ -122,8 +128,6 @@ fn Online.collect(o: Online, secret: str, ticket: str) -> Option<str> needs { st
     // It becomes a header, so take nothing but a token.
     if token.len() != 64 || !all_hex(token) { fail Problem { message: "The leaderboard server gave an unreadable answer" } }
     let header = "Authorization: Bearer $token\n"
-    // Older logins predate the notice about publishing saved PBs.
-    write_private("${o.token_path()}.sync", std.bytes.of_str(sha(header)))?
     write_private(o.token_path(), std.bytes.of_str(header))?
     .Some(text_arg(said, "player") ?? "")
 }
@@ -132,9 +136,17 @@ fn Online.logout(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.
     if std.sys.Fs.exists(o.token_path())? {
         // Forget it here even if the server can't be told.
         let _told: Option<std.json.Value> = try o.ask("DELETE", "/api/me", .None)
-        std.sys.Fs.remove(o.token_path())?
     }
+    o.forget()?
     "{\"logged_in\":false}"
+}
+
+/// End every login of this account, on all computers. Unlike `logout`, this has to reach the server.
+fn Online.logout_everywhere(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let _ = o.ask("DELETE", "/api/logins", .None)?
+    o.forget()?
+    "{\"logged_in\":false,\"everywhere\":true}"
 }
 
 /// The run as others get it: without settings, some of which are paths on this computer, or when and on what it was played.
@@ -279,21 +291,13 @@ fn Online.check_board(o: Online, id: str) -> Checked needs { std.sys.Fs, std.sys
 /// The commands that use the server. `None` for any other.
 fn call_online(home: str, name: str, args: std.json.Value) -> Option<str>
         needs { std.tasks.Tasks, Stage, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !"import-group share-group update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
+    if !"import-group share-group account link unlink join-leaderboards leave-leaderboards my-scores delete-score export-account delete-account update login logout leaderboard play-online watch-online check-board publish hide ban".split(" ").contains(name) { return .None }
     let o = Online.open(home)?
     .Some(match name {
         "update" => o.update(flag(args, "check"))?
-        "login" => {
-            let result = o.login()?
-            let runs = Runs.open(home)?
-            let q = BoardQueue.new()
-            defer { BoardQueue.release(move q) }
-            q.sync_bests(o, runs)
-            q.jobs.close()
-            q.submit_runs(home, .Ok(o))
-            result
-        }
-        "logout" => o.logout()?
+        "login" => o.login(text_arg(args, "with") == .Some("steam"))?
+        "logout" => if flag(args, "everywhere") { o.logout_everywhere()? } else { o.logout()? }
+        "account" | "link" | "unlink" | "join-leaderboards" | "leave-leaderboards" | "my-scores" | "delete-score" | "export-account" | "delete-account" => o.account_command(name, args)?
         "import-group" => {
             let id = linked_group_id(need_arg(args, "path")?, o.server) ?? { fail Problem { message: "Use a $SHARED file, or a link that starts with ${o.server}/g/" } }
             std.json.encode(take_group(home, o.group(id)?, taking(args))?)

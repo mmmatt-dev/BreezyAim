@@ -1,0 +1,301 @@
+/// The player's account on the server, and what this computer may send there.
+///
+/// Logging in only says who the player is. Three things have to agree before a run leaves this computer:
+///
+/// - The account takes part in the leaderboards. That is the server's to say, and it refuses everything else.
+/// - This computer knows about that choice (`Choice.on`), so that nothing is sent only to be refused.
+/// - The run was finished after the player joined, or they chose to send what they had saved too (`Choice.since`). This stays on
+///   each computer, so logging in on another one never publishes the runs that are already there.
+namespace aim
+
+/// Shown before anything opens the browser.
+const LOGIN_NOTICE: str = "Logging in makes nothing public. The server keeps your Discord or Steam ID and display name, and nothing else from there.\nJoining the leaderboards is a separate choice. You can play, save runs and watch replays without an account."
+/// What the player agrees to by joining.
+const PUBLIC_NOTICE: str = "Anyone can see your name, your best score on each leaderboard and its full replay: every input, the seed, your sensitivity and FOV.\nYour settings, computer and when you played are removed first. You can delete your scores or leave at any time."
+
+@derive(std.Json)
+struct Account {
+    player_id: u64, player: str, admin: bool = false, banned: bool = false, providers: Vec<str> = []
+    /// `None` until the player has chosen. Every account from before this choice existed starts there.
+    leaderboards: Option<bool> = .None
+    /// When they chose. Another value means a new choice, maybe on another computer.
+    chosen: Option<u64> = .None
+    anonymous: bool = false, shown_as: str = ""
+    logins: Vec<Linked> = [], name_from: str = ""
+}
+
+/// What this computer knows about the choice, for one login.
+@derive(std.Json, Eq)
+struct Choice {
+    login: str = "", on: Option<bool> = .None, chosen: u64 = 0
+    /// Only runs finished from then on count, in the letters that a run's ID starts with. Empty for all of them.
+    since: str = ""
+    /// The player left, but the server hasn't heard it yet.
+    leaving: bool = false
+}
+
+@derive(std.Json)
+struct Submitted { board: str, scenario: str, unit: str, run: str, score: f64, at: u64, listed: bool = false, hidden: bool = false }
+@derive(std.Json)
+struct DeletedScore { board: str, scenario: str, unit: str, score: f64, at: u64 }
+@derive(std.Json)
+struct Submissions { scores: Vec<Submitted> = [], deleted: Vec<DeletedScore> = [] }
+
+/// Now, as a run that was just saved would have it.
+fn run_stamp() -> str needs { std.sys.Clock } {
+    "${std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y%m%dT%H%M%S%N")[..21]}Z"
+}
+
+fn Choice.takes_part(c: Choice) -> bool { c.on == .Some(true) }
+
+fn Choice.covers(c: Choice, run: str) -> bool { c.since.is_empty() || (valid_run_id(run) && run[..22] >= c.since) }
+
+/// Take over what the server says. A choice made elsewhere only counts from now on here.
+fn Choice.settle(mut c: Choice, a: Account, now: str) {
+    let chosen = a.chosen ?? 0
+    if a.leaderboards == .Some(true) && (!c.takes_part() || c.chosen != chosen) { c.since = now.clone() }
+    c.on = a.leaderboards
+    c.chosen = chosen
+    c.leaving = false
+}
+
+/// Beside the token, for the same server.
+fn Online.choice_path(o: Online) -> str { "${o.token_path()[..o.token_path().len() - 7]}.account" }
+
+/// Nothing is known about a login until the server has been asked, so nothing is sent.
+fn Online.choice(o: Online) -> Choice needs { std.sys.Fs } {
+    let login = (try o.login_id()).ok() ?? ""
+    let text = std.sys.Fs.read_text(o.choice_path()) ?? ""
+    if (try std.json.decode<Choice>(text)) is .Ok(kept) && kept.login == login && !login.is_empty() { return kept.clone() }
+    Choice { login: login }
+}
+
+fn Online.keep_choice(o: Online, c: Choice) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private(o.choice_path(), std.bytes.of_str(std.json.encode(c)))?
+}
+
+/// Remove everything about the login from this computer. Runs, scores and settings are not part of it.
+fn Online.forget(o: Online) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The last is from versions that uploaded as soon as someone logged in.
+    for path in [o.token_path(), o.choice_path(), "${o.token_path()}.sync"] { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } }
+}
+
+fn Online.need_login(o: Online) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if o.login_id()?.is_empty() { fail Problem { message: "Log in first: aim login" } }
+}
+
+fn read_account(raw: [u8]) -> Account fails { Problem } {
+    std.json.decode_bytes<Account>(raw) ?? { fail Problem { message: "The server gave an unreadable answer" } }
+}
+
+/// Ask who is logged in, and keep what they chose.
+fn Online.account(o: Online) -> Account needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let before = o.choice()
+    let a = read_account(o.send("GET", "/api/me", .None)?)?
+    // They left while the server was out of reach. A newer choice from elsewhere wins.
+    if before.leaving && a.leaderboards == .Some(true) && (a.chosen ?? 0) == before.chosen { a = o.change("{\"leaderboards\":false}")? }
+    let after = before.clone()
+    after.settle(a, run_stamp())
+    // Another thread may have kept a choice meanwhile, which is newer than this answer.
+    if after != before && o.choice() == before { o.keep_choice(after)? }
+    a
+}
+
+fn Online.change(o: Online, what: str) -> Account needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    read_account(o.send("PATCH", "/api/me", .Some(std.bytes.of_str(what)))?)?
+}
+
+/// Take part from now on. With `saved`, the bests on this computer go up too.
+fn Online.join(o: Online, saved: bool) -> Account needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let c = o.choice()
+    let a = o.change("{\"leaderboards\":true}")?
+    c.settle(a, run_stamp())
+    if saved { c.since = "" }
+    o.keep_choice(c)?
+    a
+}
+
+/// Stop at once here, whatever the server says.
+fn Online.leave(o: Online) -> Account needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let c = o.choice()
+    c.on = .Some(false)
+    c.leaving = true
+    o.keep_choice(c)?
+    let a = o.change("{\"leaderboards\":false}") catch {
+        Problem { message } => { fail Problem { message: "Nothing more is sent, but your scores are still public. The game tries again when it opens. $message" } }
+        _ => ?
+    }
+    c.settle(a, "")
+    o.keep_choice(c)?
+    a
+}
+
+fn Online.submissions(o: Online) -> Submissions needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let found = std.json.decode_bytes<Submissions>(o.send("GET", "/api/scores", .None)?) ?? { fail Problem { message: "The server gave an unreadable answer" } }
+    for s in found.scores { if !is_scene_id(s.board) { fail damaged() } }
+    for s in found.deleted { if !is_scene_id(s.board) { fail damaged() } }
+    found
+}
+
+/// Delete what the player has on one leaderboard, or on all of them. The runs on this computer stay.
+fn Online.delete_scores(o: Online, board: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    o.ask("DELETE", if board.is_empty() { "/api/scores" } else { "/api/scores/$board" }, .None)?
+}
+
+/// Let a deleted score go up again.
+fn Online.restore_score(o: Online, board: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    o.ask("POST", "/api/scores/$board/restore", .None)?
+}
+
+const EXPORT_FOLDER: str = "BreezyAim account"
+
+@derive(std.Json)
+struct Exported { path: str, replays: u64 }
+
+/// Where an export goes if the player doesn't say.
+fn Online.export_folder(o: Online) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { "${download_folder(o.home, EXPORT_FOLDER, "account")}/${run_stamp()[..15]}" }
+
+/// Save everything the server has about the player in a new folder that only they can read.
+fn Online.export(o: Online, folder: str) -> Exported needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    if std.sys.Fs.exists(folder)? { fail Problem { message: "$folder already exists. Choose a new folder" } }
+    let raw = o.send("GET", "/api/account", .None)?
+    let all = std.json.Value.parse_bytes(raw) ?? { fail Problem { message: "The server gave an unreadable answer" } }
+    let count: u64 = 0
+    // Half an export would look like all of it.
+    errdefer { let _ = (try std.sys.Fs.remove_tree(folder)).ok() }
+    if all.get_view("runs") is .Some(runs) {
+        for i in 0..runs.len() {
+            let .Some(item) = runs.at_view(i) else { break }
+            let run = text_arg(item, "run") ?? ""
+            // It becomes a file's name.
+            if run.len() != 32 || !all_hex(run) { fail damaged() }
+            write_private("$folder/replays/$run.aat", o.send("GET", "/api/account/$run", .None)?)?
+            count += 1
+        }
+    }
+    if all.get_view("shared_groups") is .Some(groups) {
+        for i in 0..groups.len() {
+            let .Some(item) = groups.at_view(i) else { break }
+            let id = text_arg(item, "group") ?? ""
+            if !is_group_id(id) { fail damaged() }
+            write_private("$folder/groups/$id$SHARED", o.send("GET", "/api/account/$id", .None)?)?
+        }
+    }
+    let text = std.text.from_utf8_lossy(raw)
+    write_private("$folder/account.json", std.bytes.of_str(std.json.format_pretty(text) ?? text))?
+    Exported { path: std.path.resolve(folder)?, replays: count }
+}
+
+/// Delete the account on the server, then forget the login here. `a` is whose the player was shown.
+fn Online.delete_account(o: Online, a: Account) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    o.need_login()?
+    let _ = o.ask("DELETE", "/api/account", .Some("{\"player_id\":${a.player_id}}"))?
+    o.forget()?
+}
+
+/// Upload the saved bests that count, now. Returns how many went up.
+fn Online.sync_now(o: Online) -> u64 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let q = BoardQueue.new()
+    defer { BoardQueue.release(move q) }
+    q.sync_bests(o, Runs.open(o.home)?)
+    q.jobs.close()
+    q.submit_runs(o.home, .Ok(o.clone()))
+    let sent: u64 = 0
+    while q.posts.try_recv() is .Ok(reply) { if reply.accepted { sent += 1 } }
+    sent
+}
+
+@derive(std.Json)
+struct AccountStatus {
+    logged_in: bool
+    @std.Json(omit_empty: true) player: Option<str> = .None
+    @std.Json(omit_empty: true) login_with: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) leaderboards: Option<str> = .None
+    @std.Json(omit_empty: true) shown_as: Option<str> = .None
+    /// Which runs on this computer can go up.
+    @std.Json(omit_empty: true) sends: Option<str> = .None
+    @std.Json(omit_empty: true) uploaded: Option<u64> = .None
+    @std.Json(omit_empty: true) banned: Option<bool> = .None
+    about: str
+}
+
+fn Online.status(o: Online, a: Account, uploaded: Option<u64>) -> str needs { std.sys.Fs } {
+    let c = o.choice()
+    std.json.encode(AccountStatus {
+        logged_in: true, player: .Some(a.player.clone()), login_with: .Some(a.providers.clone()), shown_as: .Some(a.shown_as.clone()), uploaded: uploaded
+        leaderboards: .Some(if a.leaderboards is .Some(on) { if on { "on" } else { "off" } } else { "not chosen" })
+        sends: .Some(if !c.takes_part() { "nothing" } else if c.since.is_empty() { "saved and new personal bests" } else { "personal bests among runs finished since ${stamp_text(c.since)} UTC" })
+        banned: if a.banned { .Some(true) } else { .None }
+        about: if a.leaderboards == .Some(true) { PUBLIC_NOTICE.replace("\n", " ") } else { LOGIN_NOTICE.replace("\n", " ") }
+    })
+}
+
+/// `20261227T170157814254Z` as `2026-12-27 17:01`.
+fn stamp_text(stamp: str) -> str {
+    if stamp.len() < 13 { return stamp.clone() }
+    "${stamp[0..4]}-${stamp[4..6]}-${stamp[6..8]} ${stamp[9..11]}:${stamp[11..13]}"
+}
+
+/// The account commands, for the CLI and MCP.
+fn Online.account_command(o: Online, name: str, args: std.json.Value) -> str
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    match name {
+        "account" => {
+            if o.login_id()?.is_empty() { return std.json.encode(AccountStatus { logged_in: false, about: LOGIN_NOTICE.replace("\n", " ") }) }
+            if text_arg(args, "name_from") is .Some(from) { let _ = o.change("{\"name_from\":${std.json.encode(from)}}")? }
+            if args.get_view("anonymous").is_some() { let _ = o.change("{\"anonymous\":${flag(args, "anonymous")}}")? }
+            o.status(o.account()?, .None)
+        }
+        "join-leaderboards" => {
+            let a = o.join(flag(args, "saved"))?
+            o.status(a, .Some(o.sync_now()?))
+        }
+        "leave-leaderboards" => o.status(o.leave()?, .None)
+        "my-scores" => std.json.encode(o.submissions()?)
+        "delete-score" => {
+            let all = flag(args, "all")
+            let wanted = text_arg(args, "scenario")
+            if all == wanted.is_some() { fail Problem { message: "Name a scenario, or use --all" } }
+            if flag(args, "restore") {
+                if all { fail Problem { message: "Restore one scenario at a time" } }
+                let _ = o.restore_score(o.find_mine(wanted ?? "")?)?
+                return "{\"restored\":true,\"uploaded\":${o.sync_now()?}}"
+            }
+            o.delete_scores(if all { "" } else { o.find_mine(wanted ?? "")? })?.encode()
+        }
+        "link" => o.link(args)?
+        "unlink" => o.status(o.unlink(text_arg(args, "with") == .Some("steam"))?, .None)
+        "export-account" => std.json.encode(o.export(text_arg(args, "path") ?? o.export_folder())?)
+        _ => o.delete_named(o.named_account(args)?)?
+    }
+}
+
+/// The account that is logged in, if `confirm` names it.
+fn Online.named_account(o: Online, args: std.json.Value) -> Account needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let a = o.account()?
+    if need_arg(args, "confirm")? != a.player { fail Problem { message: "Nothing was deleted. To delete this account, confirm with its name exactly: ${a.player}" } }
+    a
+}
+
+fn Online.delete_named(o: Online, a: Account) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
+    o.delete_account(a)?
+    "{\"deleted\":true,\"logged_in\":false,\"about\":\"Your runs, scores and settings on this computer are still there.\"}"
+}
+
+/// One of the player's own leaderboards by its scenario's name or ID, even if it has gone from the list since.
+fn Online.find_mine(o: Online, wanted: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    let mine = o.submissions()?
+    let found: Vec<str> = []
+    for s in mine.scores { if s.board == wanted || std.text.lower(s.scenario) == std.text.lower(wanted) { if !found.contains(s.board) { found.push(s.board.clone()) } } }
+    for s in mine.deleted { if s.board == wanted || std.text.lower(s.scenario) == std.text.lower(wanted) { if !found.contains(s.board) { found.push(s.board.clone()) } } }
+    if found.is_empty() { fail Problem { message: "You have no score for $wanted. See aim my-scores" } }
+    if found.len() > 1 { fail Problem { message: "You have scores on several leaderboards with this name. Use an ID: ${std.text.join(found, ", ")}" } }
+    found[0].clone()
+}

@@ -25,7 +25,7 @@ This goes for the file format, the CLI, the MCP tools and the website too. If yo
 
 Open **Groups** in the scenario browser and click **Share** beside a group.
 
-- **Copy link** puts the group on our website and copies its address. The page lists the scenarios and opens the group in the desktop game or the browser version. This needs a [login](leaderboards.md), and shows your Discord name. Anyone with the link can see the group. After you change it, click **Copy link** again to update what is behind the same link. **Stop sharing link** takes it down, but not out of the games of people who added it.
+- **Copy link** puts the group on our website and copies its address. The page lists the scenarios and opens the group in the desktop game or the browser version. This needs a [login](leaderboards.md), and shows your name, or your player number if you [hide it](accounts.md). You don't have to join the leaderboards. Anyone with the link can see the group. After you change it, click **Copy link** again to update what is behind the same link. **Stop sharing link** takes it down, but not out of the games of people who added it.
 - **Save file** makes a `.breezy` file in **BreezyAim scenarios** in your downloads and opens that folder. It needs no login or website. Your friend double-clicks it or drops it on the scenario browser. In the [browser version](playing.md#in-a-browser) it is a download, and that version can't make links yet.
 
 Before it adds a group, the game shows what is new and asks. Your own groups and scenarios never wait for that: they are saved as soon as you make them.

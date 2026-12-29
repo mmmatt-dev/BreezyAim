@@ -1,0 +1,341 @@
+/// Accounts, against the pretend server of `submission_tests.blood`. The real one has tests of its own in `server/test`.
+namespace aim
+
+fn example_account() -> Account { Account { player_id: 7, player: "Matt", providers: ["discord"], leaderboards: .Some(true), chosen: .Some(5), shown_as: "Matt", logins: [Linked { provider: "discord", name: "Matt" }], name_from: "discord" } }
+
+fn example_score(board: str, score: f64, listed: bool) -> Submitted {
+    Submitted { board: board.clone(), scenario: "Snapglide ${std.text.upper(board)}", unit: "percent", run: "", score: score, at: 0, listed: listed }
+}
+
+/// A socket for the pretend server, and its port.
+fn listening() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket = listen_here()?
+    errdefer std.sys.Net.close_quiet(move socket)
+    let port = std.sys.Net.local_port(socket)?
+    (move socket, port)
+}
+
+/// Do something with a server that gives these answers in order. Returns the first lines of what it was asked. Inline, so `act` can
+/// use what may not cross to another thread.
+@inline
+fn with_server(move at: (std.os.Fd, u16), home: str, board: str, answers: Vec<str>, act: Online -> () fails E) -> Vec<str> needs { std.sys.Net, std.tasks.Tasks } fails E {
+    let (socket, port) = move at
+    defer std.sys.Net.close_quiet(move socket)
+    let p = Pretend { board: board.clone(), asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new(answers.clone()) }
+    defer { Pretend.close(move p) }
+    scope {
+        let server = fork { p.serve(socket) }
+        defer { stop_serving(port); std.tasks.Task.join_ok(move server) }
+        act(Online { home: home.clone(), server: "http://127.0.0.1:$port" })?
+    }
+    p.asked.with { mut list => list.clone() }
+}
+
+fn Place.press(p: Place, x: f64, y: f64) -> screen.Event { tap(p.x + x * p.s, p.y + y * p.s) }
+fn Place.press_row(p: Place, n: u64) -> screen.Event { p.press(480.0, FORM_TOP + FORM_STEP * n.to_f64() + 14.0) }
+
+/// Why a command was refused, or nothing if it wasn't.
+fn Online.refusal(o: Online, name: str, args: str) -> str
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    try { let _ = o.account_command(name, std.json.Value.parse(args) ?? .Null)?; "" } catch {
+        Problem { message } => message.clone()
+        _ => ?
+    }
+}
+
+const LEFT_OUT: str = r#"{"player_id":7,"player":"Matt","leaderboards":false,"chosen":6,"shown_as":"Matt"}"#
+/// What a server answers for every account from before the choice, and what one from before the choice answers.
+const UNDECIDED: str = r#"{"player_id":7,"player":"Matt","leaderboards":null,"chosen":null,"shown_as":"Matt","banned":false}"#
+const OLD_ANSWER: str = r#"{"player_id":7,"player":"Matt","admin":false}"#
+
+test "a choice made elsewhere counts here only from now on, and an undecided account sends nothing" {
+    let a = example_account()
+    let c = Choice { login: "x" }
+    for text in [UNDECIDED, OLD_ANSWER] {
+        c.settle(read_account(std.bytes.of_str(text))?, "20270101T000000000000Z")
+        assert !c.takes_part() && c.on.is_none()
+    }
+    c.settle(a, "20270101T000000000000Z")
+    assert c.takes_part() && c.since == "20270101T000000000000Z"
+    // Hearing the same again changes nothing, also for a player who included their saved runs.
+    c.since = ""
+    c.settle(a, "20270102T000000000000Z")
+    assert c.since.is_empty() && c.covers("20260101T000000000000Z-000000")
+    // Off and on again on another computer.
+    a.chosen = .Some(9)
+    c.settle(a, "20270103T000000000000Z")
+    assert !c.covers("20270102T235959999999Z-ffffff") && c.covers("20270103T000000000000Z-000000") && !c.covers("nonsense")
+    a.leaderboards = .Some(false)
+    c.settle(a, "20270104T000000000000Z")
+    assert !c.takes_part()
+}
+
+test "after joining, the best of the new runs counts even if an older private one was better" {
+    provide { std.sys.Host } {
+        let runs = Runs { folder: "tests/runs" }
+        let row = runs.load("20261227T170157814254Z-d446aa")?.meta.row()
+        row.kind = "player"
+        row.complete = true
+        for old in [("20270101T000000000000Z-000001", 90.0f64), ("20270103T000000000000Z-000002", 50.0), ("20270104T000000000000Z-000003", 60.0)] {
+            row.run = old.0.clone()
+            row.points = .Some(old.1)
+            runs.rows.push(row.clone())
+        }
+        let c = Choice { login: "x", on: .Some(true), since: "20270102T000000000000Z" }
+        assert runs.personal_bests(c).get_view(row.variant) is .Some(best) && best.score == 60.0
+        assert runs.new_best(runs.rows[2], c) && !runs.new_best(runs.rows[0], c) && !runs.new_best(runs.rows[2], Choice {})
+    }
+}
+
+test "leaving stops uploads at once, and is finished later if the server can't be reached" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("leaving")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let row = played_in(home, "player")?
+        let runs = Runs.open(home)?
+        let broken = "{\"error\":\"Offline\"}"
+        let asked = with_server(listening()?, home, row.variant, [broken, TAKES_PART.clone(), LEFT_OUT.clone(), TAKES_PART.clone(), LEFT_OUT.clone()]) { o =>
+            join_as(o, "a", "")?
+            assert o.refusal("leave-leaderboards", "{}")?.contains("still public")
+            let known = Known {}
+            assert o.post(runs, PostJob { run: row.run.clone(), login: o.login_id()? }, mut known).post.state == .Held
+            // The next check finds the account still on, and turns it off.
+            assert o.account()?.leaderboards == .Some(false)
+            assert !o.choice().takes_part() && !o.choice().leaving
+            // Left on another computer: this one asks before it sends a replay.
+            join_as(o, "a", "")?
+            assert o.account()?.leaderboards == .Some(true)
+            let reply = o.post(runs, PostJob { run: row.run.clone(), login: o.login_id()? }, mut known)
+            assert reply.post.state == .Skipped && reply.post.line().contains("You left") && !o.choice().takes_part()
+        }
+        assert asked.len() == 6 && asked[2] == "PATCH /api/me logged in"
+        assert !asked.any({ a => a.starts_with("POST") })
+    } }
+}
+
+test "a login that ended elsewhere is forgotten, but never a newer one" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("ended")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let row = played_in(home, "player")?
+        let asked = with_server(listening()?, home, "", ["{\"error\":\"401\"}", "{\"error\":\"Broken\"}"]) { o =>
+            join_as(o, "a", "")?
+            assert o.refusal("account", "{}")?.contains("Log in again")
+            assert o.login_id()?.is_empty() && !std.sys.Fs.exists(o.choice_path())?
+            assert o.choice() == Choice {}
+            // Any other trouble leaves it alone.
+            join_as(o, "b", "")?
+            assert o.refusal("account", "{}")? == "Broken" && o.choice().takes_part()
+        }
+        assert asked.len() == 2 && Runs.open(home)?.load(row.run)?.meta.row().score() == row.score()
+    } }
+}
+
+test "a deleted score can't come back by itself, and says why" {
+    assert submission(r#"{"accepted":false,"best":43.0,"deleted":true}"#)?.contains("deleted")
+    let line = Post { state: .Done, text: submission(r#"{"accepted":false,"best":43.0,"deleted":true}"#)? }.line()
+    assert line.len() <= 48
+    let all = Submissions { scores: [example_score("a", 95.0, true), example_score("a", 90.0, false)], deleted: [DeletedScore { board: "b", scenario: "Orbit", unit: "points", score: 12.5, at: 0 }] }
+    let form = scores_form(all, "")
+    assert form.rows.len() == 2 && form.rows[0].about.starts_with("Public. 2 replays") && form.rows[0].act == Act.DeleteScore { n: 0 }
+    assert form.rows[1].act == Act.Restore { n: 1 } && form.rows[1].about.contains("12.5")
+    // Going back is what stands out where something gets deleted.
+    assert question("", [], "Delete", .Confirm, true).chosen == .Back
+}
+
+test "the account page joins, hides the name, deletes a score and deletes the account, and local runs stay" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("account-page")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let row = played_in(home, "player")?
+        let settings = std.sys.Fs.read("$home/runs/${row.run}.aat")?
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let scores = "{\"scores\":[{\"board\":\"72f0a65b878bfc41d309\",\"scenario\":\"Snapglide\",\"unit\":\"percent\",\"run\":\"${sha("r")[..32]}\",\"score\":50.5,\"at\":1,\"listed\":true,\"hidden\":false}],\"deleted\":[]}"
+            let hidden = TAKES_PART.replace("\"shown_as\":\"Matt\"", "\"shown_as\":\"Player 7\"").replace("\"anonymous\":false", "\"anonymous\":true")
+            let asked = with_server(listening()?, home, "", [UNDECIDED.clone(), TAKES_PART.clone(), TAKES_PART.clone(), hidden.clone(), hidden.clone(), scores.clone(), "{\"deleted\":1}", "{\"scores\":[],\"deleted\":[]}", hidden.clone(), "{\"deleted\":true}"]) { o =>
+                log_in_as(o, "a")?
+                let g = Game.open(plain_look())?
+                let p = page_place(g.canvas)
+                // Backing out of joining changes nothing. Then join, with new runs only.
+                g.typed = [p.press_row(0), key(ESCAPE)]
+                g.typed.push(p.press_row(0))
+                g.typed.push(p.press(200.0, 190.0))
+                // Hide the name, delete the one score, go back, then delete the account but only on the second question.
+                g.typed.push(p.press_row(1))
+                g.typed.push(p.press_row(3))
+                g.typed.push(p.press_row(0))
+                g.typed.push(p.press(230.0, 190.0))
+                g.typed.push(key(ESCAPE))
+                g.typed.push(p.press(490.0, 297.0))
+                g.typed.push(p.press(230.0, 190.0))
+                g.typed.push(key(ESCAPE))
+                g.account_page(o)?
+                assert o.login_id()?.is_empty() && !g.shelf.board.logged_in && g.shelf.board.sync
+            }
+            let changes = asked.filter { a => !a.starts_with("GET") }
+            assert std.text.join(changes, ", ") == "PATCH /api/me logged in, PATCH /api/me logged in, DELETE /api/scores/72f0a65b878bfc41d309 logged in, DELETE /api/account logged in"
+        }
+        assert std.sys.Fs.read("$home/runs/${row.run}.aat")? == settings && Runs.open(home)?.rows.len() == 1
+        // Nothing of the login is left on this computer either.
+        assert std.sys.Fs.list("$home/online")?.is_empty()
+    } }
+}
+
+test "an export has the account and each replay, and never leaves half of one" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("export")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let run = sha("r")[..32].clone()
+        let all = "{\"player\":{\"id\":7},\"runs\":[{\"run\":\"$run\"}]}"
+        let asked = with_server(listening()?, home, "", [all.clone(), "replay bytes", all.clone(), "{\"error\":\"Gone\"}", all.replace(run, "../../../../../../tmp/not-a-run-id"), all]) { o =>
+            assert o.refusal("export-account", "{}")?.contains("Log in")
+            log_in_as(o, "a")?
+            let done = o.export("$home/mine")?
+            assert done.replays == 1 && std.sys.Fs.read_text("$home/mine/replays/$run.aat")? == "replay bytes"
+            assert std.json.Value.parse(std.sys.Fs.read_text("$home/mine/account.json")?)?.get("player")?.get("id")?.as_u64() == .Some(7)
+            for _ in 0..2u64 { assert !o.refusal("export-account", "{\"path\":\"$home/half\"}")?.is_empty() && !std.sys.Fs.exists("$home/half")? }
+            // Never on top of something else.
+            assert o.refusal("export-account", "{\"path\":\"$home/mine\"}")?.contains("already exists")
+        }
+        assert asked.len() == 5
+    } }
+}
+
+test "account commands say what is public and need the right name to delete anything" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("account-commands")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let runs = played_in(home, "player")?
+        let none = "{\"scores\":[],\"deleted\":[]}"
+        let asked = with_server(listening()?, home, runs.variant, [UNDECIDED.clone(), TAKES_PART.clone(), TAKES_PART.clone(), none, TAKES_PART.clone(), TAKES_PART.clone(), "{\"deleted\":true}"]) { o =>
+            assert json(o.account_command("account", json("{}"))?).get("logged_in")?.as_bool() == .Some(false)
+            for name in ["join-leaderboards", "leave-leaderboards", "my-scores", "export-account", "delete-account"] { assert o.refusal(name, "{\"confirm\":\"Matt\"}")?.contains("Log in") }
+            log_in_as(o, "a")?
+            let before = json(o.account_command("account", json("{}"))?)
+            assert text_arg(before, "leaderboards") == .Some("not chosen") && text_arg(before, "sends") == .Some("nothing")
+            let after = json(o.account_command("join-leaderboards", json("{}"))?)
+            assert (text_arg(after, "about") ?? "").contains("Anyone can see") && (text_arg(after, "sends") ?? "").contains("since") && whole_arg(after, "uploaded") == .Some(0)
+            // It needs exactly one of the two.
+            for bad in ["{}", "{\"all\":true,\"scenario\":\"Orbit\"}", "{\"all\":true,\"restore\":true}"] { assert !o.refusal("delete-score", bad)?.is_empty() }
+            assert o.refusal("delete-score", "{\"scenario\":\"Orbit\"}")?.contains("no score")
+            assert o.refusal("delete-account", "{\"confirm\":\"matt\"}")?.contains("Nothing was deleted")
+            assert o.choice().takes_part()
+            assert o.account_command("delete-account", json("{\"confirm\":\"Matt\"}"))?.contains("still there") && o.login_id()?.is_empty()
+        }
+        assert asked.filter({ a => a.starts_with("DELETE") }).len() == 1
+        assert Runs.open(home)?.rows.len() == 1
+    } }
+}
+
+test "one click on the leaderboard joins with the saved bests, and a failed one says so and shares nothing" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("one-click")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let _ = played_in(home, "player")?
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let asked = with_server(listening()?, home, "", ["{\"error\":\"Broken\"}", TAKES_PART.clone()]) { o =>
+                log_in_as(o, "a")?
+                let g = Game.open(plain_look())?
+                g.shelf.home = home.clone()
+                g.shelf.board.look(o.choice())
+                assert g.shelf.board.step() == Act.Join { saved: true }
+                assert (try g.ask_join(o)) is .Err(why) && why.message == "Broken"
+                assert g.shelf.board.step() is .Join && !g.shelf.board.sync && o.choice().on.is_none()
+                g.ask_join(o)?
+                assert g.shelf.board.step() == .Account && g.shelf.board.sync && o.choice().since.is_empty()
+            }
+            assert asked.len() == 2
+        }
+    } }
+}
+
+/// What the player's app sends, with a call that would delete the account.
+const FORMS: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{},"url":{}}}}}"#
+const DELETE_IT: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"delete_account","arguments":{"confirm":"Matt"}}}"#
+
+test "an agent can't delete an account without the player's yes in their own app" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("approval")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let me = TAKES_PART.clone()
+        let answers: Vec<str> = []
+        for _ in 0..7u64 { answers.push(me.clone()) }
+        answers.push("{\"deleted\":true}")
+        let yes = r#"{"jsonrpc":"2.0","id":"approve-ID","result":{"action":"accept","content":{"answer":"Delete account"}}}"#
+        let asked = with_server(listening()?, home, "", answers) { o =>
+            join_as(o, "a", "")?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_SERVER", o.server.clone())]) ?? quiet()) } {
+                // Apps that can't ask, and one that only opens links.
+                for can in ["{}", "{\"elicitation\":{\"url\":{}}}", "{\"elicitation\":null}"] {
+                    let m = Mcp {}
+                    let _ = m.hear(home, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"capabilities\":$can}}")
+                    let said = m.hear(home, DELETE_IT) ?? ""
+                    assert said.contains("can't ask the player") && said.contains("\"isError\":true") && said.contains("\"id\":7")
+                }
+                assert (answer(home, DELETE_IT) ?? "").contains("can't ask the player")
+                let m = Mcp {}
+                assert (m.hear(home, FORMS) ?? "").contains("BreezyAim")
+                assert (m.hear(home, DELETE_IT.replace("Matt", "Mat")) ?? "").contains("confirm with its name")
+                // Every answer but a clear yes.
+                let n: u64 = 0
+                for reply in [r#""result":{"action":"decline"}"#, r#""result":{"action":"cancel"}"#, r#""result":{"action":"accept"}"#, r#""result":{"action":"accept","content":{"answer":"Keep account"}}"#, r#""error":{"code":-32601,"message":"No"}"#] {
+                    let question = json(m.hear(home, DELETE_IT) ?? "")
+                    n += 1
+                    assert text_arg(question, "method") == .Some("elicitation/create") && text_arg(question, "id") == .Some("approve-$n")
+                    if n == 1 {
+                        // One question at a time, other calls go on, and an answer to nothing is ignored.
+                        assert (m.hear(home, DELETE_IT) ?? "").contains("already being asked")
+                        assert (m.hear(home, r#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#) ?? "").contains("\"id\":8")
+                        assert m.hear(home, yes.replace("ID", "9")).is_none()
+                    }
+                    let said = m.hear(home, "{\"jsonrpc\":\"2.0\",\"id\":\"approve-$n\",$reply}") ?? ""
+                    assert said.contains("Nothing was deleted") && said.contains("\"id\":7") && said.contains("\"isError\":true")
+                }
+                assert o.choice().takes_part()
+            }
+        }
+        assert asked.len() == 6 && !asked.any({ a => a.starts_with("DELETE") })
+        let done = with_server(listening()?, home, "", [me.clone(), me, "{\"deleted\":true}"]) { o =>
+            join_as(o, "a", "")?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_SERVER", o.server.clone())]) ?? quiet()) } {
+                let m = Mcp {}
+                let _ = m.hear(home, FORMS)
+                // A call that was given up can't be approved any more.
+                let _ = m.hear(home, DELETE_IT)
+                assert m.hear(home, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#).is_none()
+                assert m.hear(home, yes.replace("ID", "1")).is_none()
+                let _ = m.hear(home, DELETE_IT)
+                let said = m.hear(home, yes.replace("ID", "2")) ?? ""
+                assert said.contains("still there") && said.contains("\"isError\":false") && o.login_id()?.is_empty()
+            }
+        }
+        assert done.len() == 3 && done[2] == "DELETE /api/account logged in"
+    } }
+}
+
+test "a login is added, or offers a merge that hides what the other account hid" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
+        let home = fresh("links")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let offer = r#"{"merge":{"player_id":9,"player":"Gamer","scores":3}}"#
+        let asked = with_server(listening()?, home, "", ["{\"waiting\":true}", "{\"waiting\":true}", offer, LEFT_OUT.clone(), TAKES_PART.clone()]) { o =>
+            join_as(o, "a", "")?
+            o.begin_link(sha("s"), true)?
+            assert o.finish_link("s", "t", .None)? is .Waiting
+            assert o.finish_link("s", "t", .None)? is .Merge { offer } && offer.player_id == 9 && offer.player == "Gamer" && offer.scores == 3
+            assert o.choice().takes_part()
+            assert o.finish_link("s", "t", .Some(9))? is .Added { .. }
+            assert !o.choice().takes_part()
+            assert o.unlink(true)?.player == "Matt"
+        }
+        assert std.text.join(asked, ", ") == "POST /api/link logged in, POST /api/links logged in, POST /api/links logged in, POST /api/links logged in, DELETE /api/links logged in"
+    } }
+    let a = example_account()
+    let one = logins_form(a, "")
+    assert one.rows.len() == 2 && one.rows[0].label.is_empty() && one.rows[1].act == Act.Link { steam: true }
+    a.logins.push(Linked { provider: "steam", name: "Gamer" })
+    let two = logins_form(a, "")
+    assert two.rows.len() == 3 && two.rows[1].act == Act.Unlink { steam: true } && two.rows[2].act == Act.UseName { steam: true }
+    a.banned = true
+    assert logins_form(a, "").rows[1].label.is_empty()
+}

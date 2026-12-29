@@ -82,22 +82,34 @@ test "leaderboard submission distinguishes a rank from an unchanged best" {
     assert (try submission("{}")).is_err()
 }
 
-test "leaderboard controls work without local scores and logging in says what will be public" {
+test "leaderboard controls work without local scores, and the next step is always in the same place" {
     provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
         provide { std.sys.Env.Fixed(quiet()) } {
             let g = Game.open(plain_look())?
             let list: Vec<Entry> = [entry("A", 0)]
             g.typed.push(tap(640.0, 124.0))
             g.typed.push(tap(550.0, 644.0))
-            assert g.browse(mut list, 0, "")? is .Online { act: .Discord, .. }
+            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn { steam: false }, .. }
+            g.typed.push(tap(640.0, 644.0))
+            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn { steam: true }, .. }
             assert g.shelf.board.open && g.shelf.board.pending
-            keys(mut g, [RETURN, ESCAPE])
-            assert !g.prompt_online("Log in?", PUBLIC_NOTICE, "Log in")?
-            // Cancelling the notice opens no browser and leaves the player logged out.
+            g.shelf.board.logged_in = true
+            g.typed.push(tap(550.0, 644.0))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Join { saved: true }, .. }
+            // The account is there without joining too.
+            g.typed.push(tap(660.0, 644.0))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
+            g.shelf.board.joined = true
+            g.typed.push(tap(550.0, 644.0))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
+            g.shelf.board = Rankings {}
+            let p = page_place(g.canvas)
+            g.typed.push(tap(p.x + 330.0 * p.s, p.y + 12.0 * p.s))
+            assert g.browse(mut list, 0, "")? is .Online { act: .Account, .. }
+            // Going back opens no browser and leaves the player logged out.
             keys(mut g, [ESCAPE])
-            g.sign_in(Online { home: "/nowhere", server: "http://127.0.0.1:9" }, "Log in?")?
-            assert !g.shelf.board.logged_in && PUBLIC_NOTICE.contains("public") && PUBLIC_NOTICE.contains("automatically")
-            assert g.typed.is_empty()
+            g.account_page(Online { home: "/nowhere", server: "http://127.0.0.1:9" })?
+            assert !g.shelf.board.logged_in && g.typed.is_empty()
         }
     } }
 }
@@ -230,7 +242,7 @@ test "desktop login ignores stray requests and accepts a matching loopback callb
         scope {
             let worker = fork { p.serve(server) }
             defer { stop_serving(port); std.tasks.Task.join_ok(move worker) }
-            let answer = o.await_login(socket, secret, stop)?
+            let answer = o.await_login(socket, secret, false, stop)?
             assert answer is .Message { text } && text == "Logged in as Matt"
         }
         assert std.sys.Fs.read_text(o.token_path())? == "Authorization: Bearer $token\n"
@@ -238,7 +250,7 @@ test "desktop login ignores stray requests and accepts a matching loopback callb
         assert std.sys.Net.recv(browser, mut response)? > 0
         assert std.text.from_utf8_lossy(response).starts_with("HTTP/1.1 200")
         stop.store(true, .Release)
-        let cancelled = o.await_login(socket, secret, stop)?
+        let cancelled = o.await_login(socket, secret, false, stop)?
         assert cancelled is .Message { text } && text == "Login cancelled"
     }
 }

@@ -9,13 +9,14 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 
 const here = path.join(import.meta.dirname, '..')
 const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146720Z-8596c2.aat'))
 const boardId = sample.toString('hex', 4, 14)
 const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest()
-let discord: Server, worker: ChildProcess, base = '', folder = ''
+let nameless = false, discord: Server, steam: Server, worker: ChildProcess, base = '', steamBase = '', folder = ''
 
 /** The sample as another play of the same scenario, with its own seed. */
 function run(percent: number, seed: number, change: (raw: Buffer) => void = () => {}) {
@@ -34,23 +35,60 @@ async function call(method: string, where: string, token = '', body?: Buffer | o
     return { status: answer.status, body: await answer.json() as any }
 }
 
+const steamSignature = (answer: URLSearchParams) => sha(answer.get('openid.signed')!.split(',').map(key => `${key}:${answer.get(`openid.${key}`)}`).join('\n')).toString('base64')
+/** Where Steam sends the browser after a login. */
+function steamAnswer(away: URL, account: string) {
+    const back = new URL(away.searchParams.get('openid.return_to')!), id = `${steamBase}/openid/id/${account}`
+    assert.equal(back.origin, away.searchParams.get('openid.realm'))
+    const answer: Record<string, string> = {
+        ns: 'http://specs.openid.net/auth/2.0', mode: 'id_res', op_endpoint: `${steamBase}/openid/login`, claimed_id: id, identity: id, return_to: back.href,
+        response_nonce: `${new Date().toISOString().slice(0, 19)}Z${randomBytes(6).toString('hex')}`, assoc_handle: '1234567890', signed: 'signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle',
+    }
+    for (const [key, value] of Object.entries(answer)) back.searchParams.set(`openid.${key}`, value)
+    back.searchParams.set('openid.sig', steamSignature(back.searchParams))
+    return back.href
+}
+
+/** Log in with a provider in a browser. Returns the page it ends on. */
+async function inBrowser(provider: string, account: string, code: string, more = '') {
+    // Games from before Steam don't say which one.
+    const begun = await fetch(`${base}/login?code=${code}${provider === 'discord' ? '' : `&with=${provider}`}${more}`, { redirect: 'manual' })
+    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!, away = new URL(begun.headers.get('location')!)
+    const back = provider === 'steam' ? steamAnswer(away, account) : `${base}/login/discord?code=${account}&state=${away.searchParams.get('state')}`
+    return (await fetch(back, { headers: { cookie } })).text()
+}
+
 /** What a browser and the game do between them. The account's name is its ID. */
-async function logIn(account: string) {
+async function logIn(account: string, provider = 'discord') {
     const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
-    const begun = await fetch(`${base}/login?code=${code}`, { redirect: 'manual' })
-    const cookie = begun.headers.get('set-cookie')!.split(';')[0]!
-    const state = new URL(begun.headers.get('location')!).searchParams.get('state')!
-    const page = await (await fetch(`${base}/login/discord?code=${account}&state=${state}`, { headers: { cookie } })).text()
+    const page = await inBrowser(provider, account, code)
     assert.ok(page.includes(`${code.slice(0, 4)}-${code.slice(4, 8)}`.toUpperCase()), page)
-    assert.match(page, /existing and future personal bests.*will be public/, 'says what logging in makes public')
+    assert.match(page, /Logging in makes nothing public.*separate choice/, 'says what logging in does')
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true })
     const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)![1]!
     const confirmed = await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
     assert.equal(confirmed.status, 200)
     const { body } = await call('POST', '/login/token', '', { secret })
-    assert.equal(body.player, `Player ${account}`)
+    assert.ok(body.player)
     assert.deepEqual((await call('POST', '/login/token', '', { secret })).body, { waiting: true }, 'a login gives one token')
     return body.token as string
+}
+
+/** Log in and join the leaderboards. */
+async function join(account: string) {
+    const token = await logIn(account)
+    assert.equal((await call('PATCH', '/api/me', token, { leaderboards: true })).body.leaderboards, true)
+    return token
+}
+const idOf = async (token: string) => (await call('GET', '/api/me', token)).body.player_id as number
+const shown = async () => (await call('GET', `/api/boards/${boardId}`)).body.entries.map((e: any) => [e.player, e.score])
+const publish = async () => assert.equal((await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)).status, 200)
+const watch = async (id: string) => (await fetch(`${base}/api/runs/${id}`)).status
+
+/** Look at or change what the server has stored. */
+async function stored<T>(look: (env: Env) => Promise<T>) {
+    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
+    try { return await look(proxy.env) } finally { await proxy.dispose() }
 }
 
 before(async () => {
@@ -67,25 +105,37 @@ before(async () => {
         send(200, { id, username: `user${id}`, global_name: `Player ${id}` })
     })
     const fake = `http://127.0.0.1:${await listen(discord)}`
+    steam = createServer(async (request, answer) => {
+        let body = ''
+        for await (const part of request) body += part
+        const url = new URL(request.url!, steamBase)
+        if (url.pathname === '/openid/login') {
+            const said = new URLSearchParams(body)
+            const right = request.method === 'POST' && said.get('openid.mode') === 'check_authentication'
+            // Steam signs the mode it answered with.
+            said.set('openid.mode', 'id_res')
+            return answer.end(`ns:http://specs.openid.net/auth/2.0\nis_valid:${right && steamSignature(said) === said.get('openid.sig')}\n`)
+        }
+        const id = url.searchParams.get('steamids')!
+        if (url.pathname !== '/ISteamUser/GetPlayerSummaries/v2/' || url.searchParams.get('key') !== 'steamkey') return answer.writeHead(403).end()
+        answer.setHeader('content-type', 'application/json')
+        answer.end(JSON.stringify({ response: { players: nameless ? [] : [{ steamid: id, personaname: `Gamer ${Number(id.slice(-6))}` }] } }))
+    })
+    steamBase = `http://127.0.0.1:${await listen(steam)}`
     const spare = createServer(), port = await listen(spare)
     await new Promise(done => spare.close(done))
     base = `http://127.0.0.1:${port}`
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'breezyaim-server-'))
     const secrets = path.join(folder, 'env')
-    fs.writeFileSync(secrets, `DISCORD_CLIENT_SECRET=hush\nDISCORD_CLIENT_ID=app\nADMINS=1\nDISCORD_URL=${fake}\n`)
+    fs.writeFileSync(secrets, `DISCORD_CLIENT_SECRET=hush\nDISCORD_CLIENT_ID=app\nADMINS=1\nDISCORD_URL=${fake}\nSTEAM_URL=${steamBase}\nSTEAM_API_URL=${steamBase}\nSTEAM_API_KEY=steamkey\n`)
     const wrangler = path.join(here, 'node_modules/wrangler/bin/wrangler.js')
     const options = { cwd: here, env: { ...process.env, CI: '1' } }
     const said: string[] = []
     const migrate = spawn(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', folder], options)
     for (const stream of [migrate.stdout, migrate.stderr]) stream.on('data', d => said.push(String(d)))
     assert.equal(await new Promise(done => migrate.on('close', done)), 0, said.join(''))
-    const game = path.join(folder, 'game')
-    fs.writeFileSync(game, 'MZ pretend')
-    for (const name of ['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json', 'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md']) {
-        const put = spawn(process.execPath, [wrangler, 'r2', 'object', 'put', `breezyaim-releases/${name}`, '--local', '--persist-to', folder, '--file', game], options)
-        for (const stream of [put.stdout, put.stderr]) stream.on('data', d => said.push(String(d)))
-        assert.equal(await new Promise(done => put.on('close', done)), 0, said.join(''))
-    }
+    await stored(env => Promise.all(['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json',
+        'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md'].map(name => env.RELEASES.put(name, 'MZ pretend'))))
     worker = spawn(process.execPath, [wrangler, 'dev', '--ip', '127.0.0.1', '--port', String(port), '--persist-to', folder, '--env-file', secrets, '--show-interactive-dev-session=false'], options)
     for (const stream of [worker.stdout!, worker.stderr!]) stream.on('data', d => said.push(String(d)))
     for (let i = 0; ; i++) {
@@ -97,14 +147,18 @@ before(async () => {
 
 after(async () => {
     discord?.close()
+    steam?.close()
     if (worker && worker.exitCode === null) { worker.kill('SIGINT'); await new Promise(done => worker.on('close', done)) }
     if (folder) fs.rmSync(folder, { recursive: true, force: true })
 })
 
 test('from login to a moderated leaderboard', async () => {
-    const [admin, ann, bob] = [await logIn('1'), await logIn('2'), await logIn('3')]
-    assert.deepEqual((await call('GET', '/api/me', admin)).body, { player_id: 1, player: 'Player 1', admin: true })
-    assert.equal((await call('GET', '/api/me', await logIn('2'))).body.player_id, 2, 'logging in again is the same player')
+    const [admin, ann, bob] = [await logIn('1'), await join('2'), await join('3')]
+    const annId = await idOf(ann)
+    const { player_id, ...me } = (await call('GET', '/api/me', admin)).body
+    assert.deepEqual(me, { player: 'Player 1', admin: true, banned: false, providers: ['discord'], logins: [{ provider: 'discord', name: 'Player 1' }], name_from: 'discord', leaderboards: null, chosen: null, anonymous: false, shown_as: 'Player 1' })
+    assert.ok(player_id >= 1e9)
+    assert.equal(await idOf(await logIn('2')), annId, 'logging in again is the same player')
 
     // Nothing is stored until an admin publishes a scenario.
     assert.equal((await call('POST', '/api/runs', ann, run(50, 1))).status, 404)
@@ -120,7 +174,7 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal(other.rank, 1)
     assert.equal((await call('GET', '/api/bests')).status, 401)
     assert.deepEqual((await call('GET', '/api/bests', ann)).body, [{ id: boardId, score: 50 }])
-    assert.deepEqual((await call('GET', '/api/bests', admin)).body, [{ id: boardId, score: null }])
+    assert.deepEqual((await call('GET', '/api/bests', admin)).body, [], 'an account that has not joined has nothing to upload')
     assert.deepEqual((await call('POST', '/api/runs', ann, run(40, 3))).body.accepted, false)
     assert.equal((await call('POST', '/api/runs', ann, run(65, 2))).status, 409, 'someone else’s run with a changed score')
     assert.deepEqual(Buffer.from(await (await fetch(`${base}/api/runs/${other.run}`)).arrayBuffer()), run(60, 2))
@@ -139,10 +193,10 @@ test('from login to a moderated leaderboard', async () => {
     await call('POST', `/api/runs/${second.run}/hide`, admin, { hidden: false })
     assert.deepEqual(await shown(), [[1, 'Player 2', 70], [2, 'Player 3', 60]])
 
-    await call('POST', '/api/players/2/ban', admin, { banned: true })
+    await call('POST', `/api/players/${annId}/ban`, admin, { banned: true })
     assert.deepEqual(await shown(), [[1, 'Player 3', 60]])
     assert.equal((await call('POST', '/api/runs', ann, run(80, 5))).status, 403)
-    await call('POST', '/api/players/2/ban', admin, { banned: false })
+    await call('POST', `/api/players/${annId}/ban`, admin, { banned: false })
     assert.deepEqual(await shown(), [[1, 'Player 2', 70], [2, 'Player 3', 60]])
 
     // Only the best three replays stay.
@@ -150,14 +204,14 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal((await fetch(`${base}/api/runs/${first.body.run}`)).status, 404)
     assert.equal((await fetch(`${base}/api/runs/${second.run}`)).status, 200)
 
-    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
-    try {
-        const { results } = await proxy.env.DB.prepare('SELECT replay_key, length(replay) AS bytes FROM runs').all<{ replay_key: string, bytes: number }>()
+    await stored(async env => {
+        const { results } = await env.DB.prepare('SELECT replay_key, length(replay) AS bytes FROM runs').all<{ replay_key: string, bytes: number }>()
         assert.equal(results.length, 4)
         assert.ok(results.every(row => row.bytes === 0))
-        const files = await proxy.env.REPLAYS.list()
+        const files = await env.REPLAYS.list()
         assert.deepEqual(files.objects.map(file => file.key).sort(), results.map(row => row.replay_key).sort())
-    } finally { await proxy.dispose() }
+        assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM trash').first('n'), 0)
+    })
 
     await call('DELETE', '/api/me', bob)
     assert.equal((await call('GET', '/api/me', bob)).status, 401)
@@ -225,7 +279,7 @@ test('only groups get in, and only so many', async () => {
 })
 
 test('only finished replays get in', async () => {
-    const token = await logIn('4')
+    const token = await join('4')
     await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
     const damaged = run(50, 9)
     damaged[200]! ^= 1
@@ -289,6 +343,7 @@ test('the pages share a nav, and unknown paths are not served', async () => {
     const plain = await nav('/login')
     assert.ok(plain)
     assert.equal(await nav('/'), plain, '/')
+    assert.equal(await nav('/privacy'), plain, '/privacy')
     for (const where of ['/leaderboards', '/download']) {
         const link = `<a href="${where}"`
         assert.equal(await nav(where), plain.replace(link, `${link} aria-current="page"`), where)
@@ -318,4 +373,424 @@ test('desktop login redirects to loopback and requires both halves exactly once'
     assert.equal((await fetch(base + '/login/confirm', { method: 'POST', body: new URLSearchParams({ code, ticket }) })).status, 400)
     assert.match((await redeem({ secret, ticket })).token, /^[a-f0-9]{64}$/)
     assert.deepEqual(await redeem({ secret, ticket }), { waiting: true })
+})
+
+test('an account on its own publishes nothing, and leaving the leaderboards takes everything out of sight', async () => {
+    await publish()
+    const token = await logIn('30')
+    const refused = await call('POST', '/api/runs', token, run(61, 3000))
+    assert.equal(refused.status, 403)
+    assert.match(refused.body.error, /^Not sent\. Choose Account/)
+    assert.deepEqual((await call('GET', '/api/scores', token)).body, { scores: [], deleted: [] })
+
+    for (const bad of [{}, { leaderboards: 1 }, { leaderboards: null }, { anonymous: 'yes' }, { leaderboards: true, admin: true }, { banned: false }])
+        assert.equal((await call('PATCH', '/api/me', token, bad)).status, 400, JSON.stringify(bad))
+    const joined = (await call('PATCH', '/api/me', token, { leaderboards: true })).body
+    assert.ok(joined.chosen > 0)
+    assert.equal((await call('PATCH', '/api/me', token, { leaderboards: true })).body.chosen, joined.chosen, 'only a change is a new choice')
+    const sent = (await call('POST', '/api/runs', token, run(61, 3000))).body
+    assert.equal(sent.accepted, true)
+    assert.ok((await shown()).some(([name]: [string]) => name === 'Player 30'))
+
+    const hidden = (await call('PATCH', '/api/me', token, { anonymous: true })).body
+    assert.equal(hidden.shown_as, `Player ${hidden.player_id}`)
+    assert.equal(hidden.leaderboards, true)
+    const public_ = JSON.stringify((await call('GET', `/api/boards/${boardId}`)).body)
+    assert.ok(public_.includes(hidden.shown_as) && !public_.includes('"Player 30"'))
+
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    assert.ok(!(await shown()).some(([, score]: [string, number]) => score === 61))
+    assert.equal(await watch(sent.run), 404)
+    assert.deepEqual((await call('GET', '/api/bests', token)).body, [])
+    assert.match((await call('POST', '/api/runs', token, run(62, 3001))).body.error, /^Leaderboards are off/)
+    const kept = (await call('GET', '/api/scores', token)).body.scores
+    assert.deepEqual(kept.map((s: any) => [s.score, s.listed]), [[61, false]], 'the player still sees it')
+    // An admin putting a run back doesn't overrule its player.
+    const admin = await logIn('1')
+    for (const value of [true, false]) await call('POST', `/api/runs/${sent.run}/hide`, admin, { hidden: value })
+    await call('POST', `/api/players/${hidden.player_id}/ban`, admin, { banned: false })
+    assert.ok(!(await shown()).some(([, score]: [string, number]) => score === 61))
+
+    await call('PATCH', '/api/me', token, { leaderboards: true })
+    assert.ok((await shown()).some(([, score]: [string, number]) => score === 61))
+    assert.equal(await watch(sent.run), 200)
+})
+
+test('a deleted score stays deleted until it is beaten or restored, whichever game uploads it', async () => {
+    await publish()
+    const token = await join('31'), other = await join('32')
+    for (const [score, seed] of [[41, 3100], [42, 3101], [43, 3102]] as const) assert.equal((await call('POST', '/api/runs', token, run(score, seed))).body.accepted, true)
+    await call('POST', '/api/runs', other, run(44, 3200))
+    const mine = (await call('GET', '/api/scores', token)).body.scores
+    assert.deepEqual(mine.map((s: any) => [s.score, s.listed]), [[43, true], [42, false], [41, false]])
+
+    assert.equal((await call('DELETE', `/api/scores/${boardId}`)).status, 401)
+    assert.equal((await call('DELETE', `/api/scores/${boardId}`, await logIn('33'))).status, 404, 'nobody can delete what is not theirs')
+    assert.deepEqual((await call('DELETE', `/api/scores/${boardId}`, token)).body, { deleted: 1, replays: 3 })
+    for (const { run } of mine) assert.equal(await watch(run), 404)
+    const now = await shown()
+    assert.ok(![41, 42, 43].some(score => now.some(([, s]: [string, number]) => s === score)), 'no older score takes its place')
+    assert.ok(now.some(([name]: [string]) => name === 'Player 32'))
+
+    // The same run, and an older one from another computer.
+    assert.deepEqual((await call('GET', '/api/bests', token)).body.find((b: any) => b.id === boardId).score, 43, 'the score to beat, so that games do not even try')
+    for (const [score, seed] of [[43, 3102], [42.5, 3103]] as const) {
+        const again = (await call('POST', '/api/runs', token, run(score, seed))).body
+        assert.deepEqual([again.accepted, again.deleted, again.best], [false, true, 43])
+    }
+    assert.equal((await call('POST', '/api/runs', token, run(45, 3104))).body.accepted, true, 'a better one counts')
+    assert.deepEqual((await call('GET', '/api/scores', token)).body.deleted, [])
+
+    // Everything at once, then the way back.
+    assert.equal((await call('DELETE', '/api/scores', token)).body.deleted, 1)
+    assert.equal((await call('GET', '/api/scores', token)).body.deleted[0].score, 45)
+    assert.equal((await call('POST', `/api/scores/${boardId}/restore`, other)).status, 404)
+    assert.equal((await call('POST', `/api/scores/${boardId}/restore`, token)).status, 200)
+    assert.equal((await call('POST', '/api/runs', token, run(45, 3104))).body.accepted, true)
+    assert.deepEqual((await call('DELETE', '/api/scores', await logIn('33'))).body, { deleted: 0, replays: 0 })
+    const files = await stored(async env => [(await env.REPLAYS.list()).objects.filter(file => !file.key.startsWith('groups/')).length, await env.DB.prepare('SELECT count(*) AS n FROM runs').first('n')])
+    assert.equal(files[0], files[1], 'no file is left behind')
+})
+
+test('deleting a hidden run is no way around a moderator', async () => {
+    await publish()
+    const token = await join('34'), admin = await logIn('1')
+    const { run: id } = (await call('POST', '/api/runs', token, run(99, 3400))).body
+    await call('POST', `/api/runs/${id}/hide`, admin, { hidden: true })
+    assert.equal((await call('GET', '/api/scores', token)).body.scores[0].hidden, true)
+    await call('DELETE', `/api/scores/${boardId}`, token)
+    assert.equal((await call('POST', '/api/runs', token, run(99, 3400))).status, 409)
+    assert.equal((await call('POST', '/api/runs', token, run(50, 3401))).body.accepted, true)
+})
+
+test('an export has everything about its player, and only that', async () => {
+    await publish()
+    const token = await join('35'), other = await join('36')
+    const raw = run(35, 3500)
+    const { run: id } = (await call('POST', '/api/runs', token, raw)).body
+    await call('POST', '/api/runs', other, run(36, 3600))
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    assert.equal((await call('GET', '/api/account')).status, 401)
+    const { body } = await call('GET', '/api/account', token)
+    assert.deepEqual(body.login_accounts, [{ provider: 'discord', account: '35', name: 'Player 35' }])
+    assert.equal(body.player.name, 'Player 35')
+    assert.equal(body.logged_in_since.length, 1)
+    assert.deepEqual(body.runs.map((r: any) => [r.run, r.score]), [[id, 35]])
+    assert.ok(!JSON.stringify(body).includes(sha(token).toString('hex')), 'no login can be made from it')
+    // The replay too, although nobody else can watch it now.
+    const replay = (who: string) => fetch(`${base}/api/account/${id}`, { headers: who ? { authorization: `Bearer ${who}` } : {} })
+    assert.deepEqual(Buffer.from(await (await replay(token)).arrayBuffer()), raw)
+    assert.deepEqual([(await replay(other)).status, (await replay('')).status], [404, 401])
+    // A table that knows players has to be in the export and in what deleting an account clears.
+    const tables = await stored(async env => (await env.DB.prepare("SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'player' ORDER BY m.name").all<{ name: string }>()).results.map(t => t.name))
+    assert.deepEqual(tables, ['deleted_scores', 'identities', 'logins', 'runs', 'shared_groups', 'tokens'])
+})
+
+test('deleting an account leaves nothing behind and touches nobody else', async () => {
+    await publish()
+    const [token, second] = [await join('37'), await logIn('37')], other = await join('38')
+    const id = await idOf(token)
+    const { run: gone } = (await call('POST', '/api/runs', token, run(37, 3700))).body
+    await call('DELETE', '/api/scores', token)
+    const { run: last } = (await call('POST', '/api/runs', token, run(37.5, 3701))).body
+    const { run: theirs } = (await call('POST', '/api/runs', other, run(38, 3800))).body
+    assert.equal((await call('DELETE', '/api/account', '', { player_id: id })).status, 401)
+    for (const body of [{}, { player_id: await idOf(other) }]) assert.equal((await call('DELETE', '/api/account', token, body)).status, 409)
+    assert.equal(await idOf(token), id, 'still there')
+
+    // What a version from before accounts could be deleted sends to log out.
+    const old = await logIn('37')
+    await call('DELETE', '/api/me', old)
+    assert.equal(await idOf(token), id)
+
+    assert.deepEqual((await call('DELETE', '/api/account', token, { player_id: id })).body, { deleted: true })
+    for (const [method, where] of [['GET', '/api/me'], ['GET', '/api/account'], ['GET', '/api/scores']] as const)
+        for (const who of [token, second]) assert.equal((await call(method, where, who)).status, 401)
+    assert.equal((await call('POST', '/api/runs', second, run(39, 3702))).status, 401, 'an upload that was still waiting')
+    for (const run of [gone, last]) assert.equal(await watch(run), 404)
+    assert.equal(await watch(theirs), 200)
+    await stored(async env => {
+        for (const table of ['deleted_scores', 'identities', 'logins', 'runs', 'tokens'])
+            assert.equal(await env.DB.prepare(`SELECT count(*) AS n FROM ${table} WHERE player = ?`).bind(id).first('n'), 0, table)
+        assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM players WHERE id = ?').bind(id).first('n'), 0)
+        assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM banned_logins').first('n'), 0)
+        assert.ok(!(await env.REPLAYS.list()).objects.some(file => file.key.startsWith(last)))
+    })
+    // Coming back is a new account, which has joined nothing.
+    const fresh = (await call('GET', '/api/me', await logIn('37'))).body
+    assert.notEqual(fresh.player_id, id)
+    assert.equal(fresh.leaderboards, null)
+})
+
+test('banned players can still take their data and leave, but not come back', async () => {
+    await publish()
+    const token = await join('39'), admin = await logIn('1'), id = await idOf(token)
+    await call('POST', '/api/runs', token, run(39.5, 3900))
+    await call('POST', `/api/players/${id}/ban`, admin, { banned: true })
+    assert.equal((await call('GET', '/api/me', token)).body.banned, true)
+    assert.equal((await call('GET', '/api/account', token)).body.runs.length, 1)
+    assert.equal((await call('PATCH', '/api/me', token, { leaderboards: true })).status, 200)
+    assert.ok(!(await shown()).some(([name]: [string]) => name === 'Player 39'))
+    assert.equal((await call('DELETE', '/api/account', token, { player_id: id })).status, 200)
+    const back = await logIn('39'), now = (await call('GET', '/api/me', back)).body
+    assert.equal(now.banned, true)
+    await call('PATCH', '/api/me', back, { leaderboards: true })
+    assert.equal((await call('POST', '/api/runs', back, run(40, 3901))).status, 403)
+    await call('POST', `/api/players/${now.player_id}/ban`, admin, { banned: false })
+    assert.equal((await call('POST', '/api/runs', back, run(40, 3901))).body.accepted, true)
+})
+
+test('logging out everywhere ends every login of one player', async () => {
+    const [here, there, other] = [await logIn('40'), await logIn('40'), await logIn('41')]
+    assert.equal((await call('DELETE', '/api/logins', here)).status, 200)
+    for (const token of [here, there]) assert.equal((await call('GET', '/api/me', token)).status, 401)
+    assert.equal((await call('GET', '/api/me', other)).status, 200)
+})
+
+test('files that could not be deleted are deleted later, but not ones that are still being uploaded', async () => {
+    await stored(async env => {
+        for (const [key, after] of [['left/behind.aat', 0], ['just/coming.aat', Date.now() + 3_600_000]] as const) {
+            await env.REPLAYS.put(key, 'x')
+            await env.DB.prepare('INSERT INTO trash (key, after) VALUES (?, ?)').bind(key, after).run()
+        }
+    })
+    await call('DELETE', '/api/scores', await logIn('42'))
+    await stored(async env => {
+        assert.equal(await env.REPLAYS.head('left/behind.aat'), null)
+        assert.ok(await env.REPLAYS.head('just/coming.aat'))
+        assert.deepEqual((await env.DB.prepare('SELECT key FROM trash').all()).results, [{ key: 'just/coming.aat' }])
+    })
+})
+
+test('accounts from before the choice keep what was public and publish nothing more', async () => {
+    // The migration itself, on a database as it was.
+    const db = new DatabaseSync(':memory:'), migration = (n: string) => db.exec(fs.readFileSync(path.join(here, 'migrations', fs.readdirSync(path.join(here, 'migrations')).find(f => f.startsWith(n))!), 'utf8'))
+    migration('0001'); migration('0002'); migration('0003')
+    db.exec(`INSERT INTO players (id, name, created) VALUES (7, 'Old', 1); INSERT INTO identities VALUES ('discord', '70', 7); INSERT INTO tokens VALUES ('t', 7, 1);
+        INSERT INTO boards VALUES ('b', 'Board', 'percent', '{}', 1, 1); INSERT INTO runs (id, board, player, score, format, created, best, replay) VALUES ('r', 'b', 7, 5, 1, 1, 1, X'00')`)
+    migration('0004')
+    assert.deepEqual({ ...db.prepare('SELECT * FROM players').get() }, { id: 7, name: 'Old', banned: 0, hour: 0, uploads: 0, created: 1, leaderboards: null, chosen: null, anonymous: 0 })
+    assert.equal(db.prepare('SELECT best FROM runs').get()!.best, 1)
+
+    // And what such an account can do then, with the login it already had.
+    await publish()
+    const token = await join('43'), id = await idOf(token)
+    const { run: first } = (await call('POST', '/api/runs', token, run(71, 4300))).body
+    await stored(env => env.DB.prepare('UPDATE players SET leaderboards = NULL, chosen = NULL WHERE id = ?').bind(id).run())
+    assert.ok((await shown()).some(([name]: [string]) => name === 'Player 43'))
+    assert.equal(await watch(first), 200)
+    assert.deepEqual((await call('GET', '/api/bests', token)).body, [], 'old versions of the game find nothing to upload')
+    assert.equal((await call('POST', '/api/runs', token, run(72, 4301))).status, 403)
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.ok((await shown()).some(([name, score]: [string, number]) => name === `Player ${id}` && score === 71), 'hiding the name is not a choice about scores')
+    await call('PATCH', '/api/me', token, { leaderboards: false })
+    assert.ok(!(await shown()).some(([, score]: [string, number]) => score === 71))
+})
+
+test('an upload that is still arriving when its player leaves, deletes the score or deletes the account is not kept', async () => {
+    await publish()
+    /** Send half a replay, do something else, then send the rest. */
+    async function meanwhile(token: string, raw: Buffer, act: () => Promise<unknown>) {
+        let more!: ReadableStreamDefaultController<Uint8Array>
+        const body = new ReadableStream<Uint8Array>({ start(controller) { more = controller; more.enqueue(new Uint8Array(raw.subarray(0, 3000))) } })
+        const answer = fetch(`${base}/api/runs`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body, duplex: 'half' } as RequestInit)
+        // By then the server has looked up who is sending it.
+        await new Promise(done => setTimeout(done, 400))
+        await act()
+        more.enqueue(new Uint8Array(raw.subarray(3000)))
+        more.close()
+        const done = await answer
+        return { status: done.status, body: await done.json() as any }
+    }
+    const token = await join('44'), id = await idOf(token)
+    const left = await meanwhile(token, run(51, 4400), () => call('PATCH', '/api/me', token, { leaderboards: false }))
+    assert.deepEqual([left.status, left.body.error.split('.')[0]], [403, 'Leaderboards are off'])
+    await call('PATCH', '/api/me', token, { leaderboards: true })
+    await call('POST', '/api/runs', token, run(52, 4401))
+    const deleted = await meanwhile(token, run(51.5, 4402), () => call('DELETE', '/api/scores', token))
+    assert.deepEqual([deleted.body.accepted, deleted.body.deleted], [false, true])
+    const gone = await meanwhile(token, run(53, 4403), () => call('DELETE', '/api/account', token, { player_id: id }))
+    assert.equal(gone.status, 401)
+    await stored(async env => {
+        assert.equal(await env.DB.prepare('SELECT count(*) AS n FROM runs WHERE player = ?').bind(id).first('n'), 0)
+        assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM trash WHERE key <> 'just/coming.aat'").first('n'), 0)
+        const kept = new Set((await env.DB.prepare('SELECT replay_key FROM runs').all<{ replay_key: string }>()).results.map(r => r.replay_key))
+        assert.deepEqual((await env.REPLAYS.list()).objects.map(o => o.key).filter(key => !kept.has(key) && !key.startsWith('groups/')), ['just/coming.aat'])
+    })
+})
+
+/** What the game does to add a login. Ends with the answer to redeeming it. */
+async function startLink(token: string, provider: string, account: string) {
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    const asked = await call('POST', '/api/link', token, { code, provider })
+    if (asked.status !== 200) return { secret, asked, page: '', redeem: async () => asked }
+    const page = await inBrowser(provider, account, code, '&link=1')
+    const ticket = page.match(/name="ticket" value="([0-9a-f]+)"/)?.[1] ?? ''
+    if (ticket) await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket }) })
+    return { secret, asked, page, redeem: (merge?: number, who = token) => call('POST', '/api/links', who, { secret, ...merge && { merge } }) }
+}
+
+test('Steam logs players in by itself, and its answers are checked', async () => {
+    const token = await logIn('76561190000000001', 'steam')
+    const { body } = await call('GET', '/api/me', token)
+    assert.deepEqual([body.player, body.providers, body.name_from, body.leaderboards, body.admin], ['Gamer 1', ['steam'], 'steam', null, false])
+    assert.equal(await idOf(await logIn('76561190000000001', 'steam')), body.player_id)
+    // The admin's Discord ID means nothing as a Steam ID, and the two kinds of account never meet by themselves.
+    assert.notEqual(await idOf(await logIn('76561190000000002', 'steam')), body.player_id)
+
+    const forge = async (change: (answer: URLSearchParams) => void) => {
+        const code = sha(randomBytes(32)).toString('hex')
+        const begun = await fetch(`${base}/login?with=steam&code=${code}`, { redirect: 'manual' })
+        const away = new URL(begun.headers.get('location')!)
+        const back = new URL(steamAnswer(away, '76561190000000001'))
+        change(back.searchParams)
+        return (await fetch(back, { headers: { cookie: begun.headers.get('set-cookie')!.split(';')[0]! } })).status
+    }
+    assert.equal(await forge(() => {}), 200)
+    const id = `${steamBase}/openid/id/76561190000000003`
+    const bad: Record<string, (a: URLSearchParams) => void> = {
+        'someone else': a => { a.set('openid.claimed_id', id); a.set('openid.identity', id) },
+        'only the claimed ID': a => a.set('openid.claimed_id', id),
+        'another provider': a => a.set('openid.op_endpoint', 'https://example.org/openid/login'),
+        'an ID elsewhere': a => { a.set('openid.claimed_id', 'https://example.org/openid/id/76561190000000001'); a.set('openid.identity', 'https://example.org/openid/id/76561190000000001') },
+        'made for another site': a => a.set('openid.return_to', 'https://example.org/login/steam'),
+        'an unsigned ID': a => a.set('openid.signed', 'op_endpoint,return_to,response_nonce'),
+        'two IDs': a => a.append('openid.claimed_id', id),
+        'an old answer': a => a.set('openid.response_nonce', '2020-01-01T00:00:00Zabc'),
+        'a cancelled login': a => a.set('openid.mode', 'cancel'),
+        'a wrong signature': a => a.set('openid.sig', 'forged'),
+    }
+    for (const [what, change] of Object.entries(bad)) assert.equal(await forge(change), 502, what)
+    nameless = true
+    assert.equal(await forge(() => {}), 502, 'no name')
+    nameless = false
+    assert.equal((await fetch(`${base}/login?with=myspace&code=${'a'.repeat(64)}`)).status, 400)
+})
+
+test('a login can be added, named after, used and removed, but never the last one', async () => {
+    const token = await logIn('60'), id = await idOf(token), steamId = '76561190000000060'
+    const link = await startLink(token, 'steam', steamId)
+    assert.match(link.page, /Gamer 60<\/strong>, will be added to the BreezyAim account <strong>Player 60</)
+    assert.deepEqual((await call('POST', '/login/token', '', { secret: link.secret })).body, { waiting: true }, 'it is no login of its own')
+    assert.deepEqual((await link.redeem(undefined, await logIn('61'))).body, { waiting: true }, 'only for the player who asked')
+    const added = (await link.redeem()).body
+    assert.deepEqual(added.logins, [{ provider: 'discord', name: 'Player 60' }, { provider: 'steam', name: 'Gamer 60' }])
+    assert.deepEqual((await link.redeem()).body, { waiting: true }, 'once')
+    assert.equal(added.player, 'Player 60')
+    assert.equal(await idOf(await logIn(steamId, 'steam')), id)
+    assert.equal((await call('GET', '/api/me', token)).body.player, 'Player 60', 'logging in with the other one keeps the chosen name')
+    assert.equal((await startLink(token, 'steam', '76561190000000069')).asked.status, 409, 'one of each')
+
+    assert.equal((await call('PATCH', '/api/me', token, { name_from: 'steam' })).body.shown_as, 'Gamer 60')
+    await logIn('60')
+    assert.equal((await call('GET', '/api/me', token)).body.player, 'Gamer 60')
+    assert.equal((await call('PATCH', '/api/me', await logIn('61'), { name_from: 'steam' })).status, 400)
+    assert.deepEqual((await call('GET', '/api/account', token)).body.login_accounts, [{ provider: 'discord', account: '60', name: 'Player 60' }, { provider: 'steam', account: steamId, name: 'Gamer 60' }])
+
+    const alone = (await call('DELETE', '/api/links', token, { provider: 'steam' })).body
+    assert.deepEqual([alone.providers, alone.player], [['discord'], 'Player 60'], 'the name goes with it')
+    assert.equal((await call('DELETE', '/api/links', token, { provider: 'steam' })).status, 404)
+    assert.equal((await call('DELETE', '/api/links', token, { provider: 'discord' })).status, 409)
+    assert.equal((await call('DELETE', '/api/links', '', { provider: 'discord' })).status, 401)
+    assert.notEqual(await idOf(await logIn(steamId, 'steam')), id, 'a removed login starts over')
+})
+
+test('a browser can’t be tricked into adding a login', async () => {
+    const token = await logIn('62')
+    // No game asked for this link.
+    assert.match(await inBrowser('steam', '76561190000000062', sha(randomBytes(32)).toString('hex'), '&link=1'), /expired/)
+    // Asked for, but opened as a plain login: it logs in as Steam's own player and adds nothing.
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    await call('POST', '/api/link', token, { code, provider: 'steam' })
+    await inBrowser('steam', '76561190000000062', code)
+    assert.deepEqual((await call('POST', '/api/links', token, { secret })).body, { waiting: true })
+    // Another provider than the one asked for.
+    const other = randomBytes(32).toString('hex')
+    await call('POST', '/api/link', token, { code: sha(other).toString('hex'), provider: 'steam' })
+    assert.match(await inBrowser('discord', '63', sha(other).toString('hex'), '&link=1'), /expired/)
+    assert.deepEqual((await call('GET', '/api/me', token)).body.providers, ['discord'])
+    assert.equal((await call('POST', '/api/link', '', { code, provider: 'steam' })).status, 401)
+})
+
+test('two accounts become one only when the player says so, and nothing private becomes public', async () => {
+    await publish()
+    const [mine, id] = [await join('64'), '76561190000000064'], theirs = await logIn(id, 'steam')
+    await call('PATCH', '/api/me', theirs, { leaderboards: true, anonymous: true })
+    const sent: string[] = []
+    for (const [who, score, seed] of [[mine, 10.1, 6400], [mine, 10.3, 6401], [theirs, 10.2, 6402], [theirs, 10.4, 6403]] as const)
+        sent.push((await call('POST', '/api/runs', who, run(score, seed))).body.run)
+    const otherId = await idOf(theirs)
+    const link = await startLink(mine, 'steam', id)
+    assert.deepEqual((await link.redeem()).body, { merge: { player_id: otherId, player: 'Gamer 64', scores: 1 } })
+    assert.deepEqual((await link.redeem(otherId + 1)).body.merge.player_id, otherId, 'only the one they were shown')
+    assert.equal(await idOf(theirs), otherId, 'nothing has happened yet')
+    const one = (await link.redeem(otherId)).body
+    assert.deepEqual([one.providers, one.player, one.leaderboards, one.anonymous], [['discord', 'steam'], 'Player 64', true, true])
+    assert.equal((await call('GET', '/api/me', theirs)).status, 401)
+    assert.equal(await idOf(await logIn(id, 'steam')), one.player_id)
+    assert.deepEqual((await call('GET', '/api/scores', mine)).body.scores.map((s: any) => [s.score, s.listed]), [[10.4, true], [10.3, false], [10.2, false]], 'the best three')
+    const files = await stored(async env => (await env.REPLAYS.list()).objects.map(file => file.key.split('/')[0]))
+    assert.deepEqual(sent.map(id => files.includes(id)), [false, true, true, true], 'the fourth best is gone')
+
+    // An account that hides its scores, and one with a deleted score.
+    const [joined, hides] = [await join('65'), await logIn('76561190000000065', 'steam')]
+    await call('PATCH', '/api/me', hides, { leaderboards: true })
+    await call('POST', '/api/runs', hides, run(12, 6500))
+    await call('DELETE', '/api/scores', hides)
+    await call('POST', '/api/runs', hides, run(13, 6501))
+    await call('PATCH', '/api/me', hides, { leaderboards: false })
+    const second = await startLink(joined, 'steam', '76561190000000065'), before = (await call('GET', '/api/me', joined)).body
+    const after = (await second.redeem(await idOf(hides))).body
+    assert.equal(after.leaderboards, false)
+    assert.ok(after.chosen > before.chosen, 'other computers hear of it')
+    assert.ok(!(await shown()).some(([, score]: [string, number]) => score === 13))
+
+    const [clean, deleted] = [await join('66'), await logIn('76561190000000066', 'steam')]
+    await call('PATCH', '/api/me', deleted, { leaderboards: true })
+    await call('POST', '/api/runs', deleted, run(14, 6600))
+    await call('DELETE', '/api/scores', deleted)
+    await (await startLink(clean, 'steam', '76561190000000066')).redeem(await idOf(deleted))
+    assert.equal((await call('POST', '/api/runs', clean, run(14, 6600))).body.deleted, true, 'a deleted score stays deleted')
+})
+
+test('a shared group follows its player: hidden name, export, merge and deleted account', async () => {
+    // Sharing is a choice of its own, so nobody has to join for it.
+    const token = await logIn('80'), id = await idOf(token), theirs = await logIn('76561190000000080', 'steam')
+    const share = async (who: string, more: object) => (await call('POST', '/api/groups', who, Buffer.from(JSON.stringify(group(more))))).body.group as string
+    const page = async (link: string) => { const answer = await fetch(`${base}/g/${link}`); return [answer.status, await answer.text()] as const }
+    const mine = await share(token, { id: 'same', name: 'Mine' }), twin = await share(theirs, { id: 'same', name: 'Twin' }), extra = await share(theirs, { id: 'extra', name: 'Extra' })
+    assert.ok((await page(mine))[1].includes('from Player 80'))
+    await call('PATCH', '/api/me', token, { anonymous: true })
+    assert.ok((await page(mine))[1].includes(`from Player ${id}.`) && !(await page(mine))[1].includes('Player 80'))
+
+    const own = (link: string, who: string) => fetch(`${base}/api/account/${link}`, { headers: { authorization: `Bearer ${who}` } })
+    await call('POST', `/api/groups/${mine}/hide`, await logIn('1'), { hidden: true })
+    assert.deepEqual((await call('GET', '/api/account', token)).body.shared_groups.map((g: any) => [g.group, g.name, g.hidden]), [[mine, 'Mine', 1]])
+    assert.equal((await (await own(mine, token)).json() as any).name, 'Mine', 'also while an admin hides it')
+    assert.equal((await own(mine, theirs)).status, 404)
+
+    await (await startLink(token, 'steam', '76561190000000080')).redeem(await idOf(theirs))
+    assert.deepEqual(await Promise.all([mine, twin, extra].map(async link => (await page(link))[0])), [404, 200, 200], 'links keep working, and hidden ones stay hidden')
+    assert.ok((await page(twin))[1].includes(`from Player ${id}.`))
+    assert.equal((await call('POST', '/api/groups', token, Buffer.from(JSON.stringify(group({ id: 'same' }))))).status, 403)
+
+    const keys = await stored(async env => (await env.DB.prepare('SELECT file_key FROM shared_groups WHERE player = ?').bind(id).all<{ file_key: string }>()).results.map(row => row.file_key))
+    assert.equal(keys.length, 3)
+    assert.deepEqual((await call('DELETE', '/api/account', token, { player_id: id })).body, { deleted: true })
+    await stored(async env => { for (const key of keys) assert.equal(await env.REPLAYS.head(key), null) })
+    assert.equal((await page(twin))[0], 404)
+})
+
+test('linking is no way around a ban', async () => {
+    const admin = await logIn('1'), bannedId = '76561190000000070'
+    const banned = await logIn(bannedId, 'steam'), player = await idOf(banned)
+    await call('POST', `/api/players/${player}/ban`, admin, { banned: true })
+    const clean = await logIn('70')
+    assert.equal((await (await startLink(clean, 'steam', bannedId)).redeem(player)).status, 403)
+    assert.equal((await startLink(banned, 'discord', '71')).asked.status, 403)
+    assert.equal((await call('DELETE', '/api/links', banned, { provider: 'steam' })).status, 403)
+    // Also after deleting the banned account.
+    await call('DELETE', '/api/account', banned, { player_id: player })
+    assert.equal((await (await startLink(clean, 'steam', bannedId)).redeem()).status, 409)
+    assert.equal((await call('GET', '/api/me', await logIn(bannedId, 'steam'))).body.banned, true)
 })
