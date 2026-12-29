@@ -208,7 +208,7 @@ fn Opened.restore_runs(o: Opened, home: str, how: Taking, mut t: PartReport, mut
     let last = ""
     for f in o.files {
         if f.part != PART_RUNS { continue }
-        if f.path.ends_with(".aat") {
+        if run_file(f.path) {
             runs.push(f.clone())
             if std.text.cmp(f.path, last) is .Greater { last = f.path.clone() }
             continue
@@ -249,7 +249,7 @@ fn Opened.restore_runs(o: Opened, home: str, how: Taking, mut t: PartReport, mut
     }
 }
 
-priv fn run_of(path: str) -> str { path["runs/".len()..path.len() - 4].clone() }
+priv fn run_of(path: str) -> str { run_stem(path["runs/".len()..]) }
 
 fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, save: bool) -> Fate needs { std.sys.Fs } {
     let run = run_of(f.path)
@@ -272,7 +272,8 @@ fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, sa
     let fate = Fate.Added
     if mine is .Some(raw) {
         // One from a newer version of the game only looks damaged.
-        if raw.len() > 3 && raw.byte(0) == 'A' && raw.byte(1) == 'A' && raw.byte(2) == 'T' && raw.byte(3) != FORMAT { return .Different }
+        if raw.len() > 3 && raw.byte(0) == 'B' && raw.byte(3) > SHARED_FORMAT { return .Different }
+        if raw.len() >= SHARED_HEAD + 4 && (try library_offset(raw)).is_ok() && raw.byte(SHARED_HEAD + 3) > FORMAT { return .Different }
         if (try read_run(home, scenes, run, raw)).ok() is .Some(own) { return if own.same_run(good) { .Had } else { .Different } }
         fate = .Repaired
     }
@@ -289,22 +290,21 @@ fn Opened.restore_run(o: Opened, home: str, scenes: Map<str, Scene>, f: Held, sa
     } catch { std.sys.IoError { kind, .. } => .Failed { why: kind.message() } }
 }
 
-/// A run in either format, as `Runs.load` reads it, with its scenario from the backup or from here.
-priv fn read_run(home: str, scenes: Map<str, Scene>, run: str, raw: [u8]) -> Saved needs { std.sys.Fs } fails { Problem } {
-    let saved = if is_old(raw) { open_old(run, raw)? } else {
-        let head = read_head(raw)?
-        let scene = scenes.lookup(head.scene) ?? try { read_scene("$home/runs", head.scene)? } catch {
-            Problem { .. } | std.sys.IoError { .. } => { fail Problem { message: "Its scenario is missing" } }
-        }
-        open_replay(run, raw, head, scene)?
+/// A private run, as `Runs.load` reads it, with its scenario from the backup or from here.
+priv fn read_run(home: str, scenes: Map<str, Scene>, run: str, file: [u8]) -> Saved needs { std.sys.Fs } fails { Problem } {
+    let raw = file[library_offset(file)?..]
+    let head = read_head(raw)?
+    let scene = scenes.lookup(head.scene) ?? try { read_scene("$home/runs", head.scene)? } catch {
+        Problem { .. } | std.sys.IoError { .. } => { fail Problem { message: "Its scenario is missing" } }
     }
+    let saved = open_replay(run, raw, head, scene)?
     if option_index(SHAPES, saved.rules.shape).is_none() { fail damaged() }
     bounded(saved.rules.fov, 45.0, 150.0)?
     for e in saved.events { if !e.sane() { fail damaged() } }
     saved
 }
 
-/// Played the same, with the same result. The two files can still differ, as after `compact`.
+/// Played the same, with the same result. The two files can still differ, for example in their settings.
 fn Saved.same_run(a: Saved, b: Saved) -> bool {
     let x = a.meta.rules
     let y = b.meta.rules

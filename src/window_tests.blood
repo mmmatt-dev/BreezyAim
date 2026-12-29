@@ -10,7 +10,7 @@ test "the files built in match the ones in assets" {
         for pair in [("icon.png", ICON), ("title.png", TITLE), ("font.png", FONT), ("shaders/scene.vert.spv", screen.linux.VERTEX_SHADER), ("shaders/room.vert.spv", screen.linux.ROOM_SHADER), ("shaders/scene.frag.spv", screen.linux.FRAGMENT_SHADER)] {
             assert std.sys.Fs.read("assets/${pair.0}")? == unpack(pair.1)
         }
-        assert std.sys.Fs.read("tests/runs/$SAMPLE_RUN.aat")? == unpack(SAMPLE)
+        assert std.sys.Fs.read("tests/runs/$SAMPLE_RUN.breezy")? == breezy_file(SHARED_FORMAT, [], unpack(SAMPLE))
         assert std.sys.Fs.read_text(scene_path("tests/runs", read_head(unpack(SAMPLE))?.scene))?.trim() == SAMPLE_SCENE
         // Replaying checks every step against what was recorded, so every PC benchmarks the same run.
         let sample = Runs { folder: "" }.load_for_bench(SAMPLE_RUN)?

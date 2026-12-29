@@ -18,7 +18,7 @@ fn same_place(a: str, b: str) -> bool needs { std.sys.Fs } { (std.path.resolve(a
 
 /// A library with something of every kind, and things that must never leave it.
 fn lived_in(home: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    for run in OLD_RUNS { copy_in("tests/runs/$run.aat", "$home/runs/$run.aat")? }
+    for run in OLD_RUNS { copy_in("tests/runs/$run.breezy", "$home/runs/$run.breezy")? }
     for file in std.sys.Fs.list("tests/runs/scenarios")? { copy_in("tests/runs/scenarios/${file.name}", "$home/runs/scenarios/${file.name}")? }
     let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
     write_tuning(home, own, Setup { speed: 80.0 })?
@@ -41,7 +41,7 @@ fn lived_in(home: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.
     std.sys.Fs.write_atomic("$home/bench/report.html", "<p>")?
     write_private("$home/online/4b38e1ccbddacfde.header", std.bytes.of_str("Authorization: Bearer SECRET-TOKEN\n"))?
     write_private("$home/online/4b38e1ccbddacfde.account", std.bytes.of_str("{\"login\":\"SECRET-LOGIN\",\"on\":true}"))?
-    for junk in ["update/BreezyAim", "shared/a.breezy", "account/x/account.json", "inbox/a.json", "runs/.tmp-1", "runs/${OLD_RUNS[0]}.sync-conflict.aat", "runs/${OLD_RUNS[0]}.aat.damaged", "notes.txt", "sources/map.json"] {
+    for junk in ["update/BreezyAim", "shared/a.breezy", "account/x/account.json", "inbox/a.json", "runs/.tmp-1", "runs/${OLD_RUNS[0]}.sync-conflict.breezy", "runs/${OLD_RUNS[0]}.breezy.damaged", "notes.txt", "sources/map.json"] {
         std.sys.Fs.make_dir_all(std.path.parent("$home/$junk") ?? "")?
         std.sys.Fs.write_atomic("$home/$junk", "SECRET-OTHER")?
     }
@@ -105,7 +105,7 @@ test "a backup has everything of the player's, exactly, and nothing private" {
                 let text = std.text.from_utf8_lossy(archive.bytes(e.path, zip.Options.default())?)
                 assert !text.contains("SECRET") && !text.contains(home)
             }
-            for run in OLD_RUNS { assert archive.bytes("runs/$run.aat", zip.Options.default())? == std.sys.Fs.read("tests/runs/$run.aat")?.view_of() }
+            for run in OLD_RUNS { assert archive.bytes("runs/$run.breezy", zip.Options.default())? == std.sys.Fs.read("tests/runs/$run.breezy")?.view_of() }
             assert names.contains("replay-presets.json") && names.contains("bench/latest.json") && names.contains(COMPUTER_SETTINGS)
             for name in names { assert name == BACKUP_NOTE || part_of(name).is_some() }
             // What only fits this computer is apart from the rest.
@@ -134,7 +134,7 @@ test "restoring on a new computer brings it all, and doing it again changes noth
             assert snapshot(new)? == before && !seen.saved && !seen.idle() && !seen.clashes()
             let r = restore(new, o, Chosen.portable(), .Keep)?
             assert r.part("runs").added == 3 && r.part("scenarios").added == 1 && r.part("tuning").added == 1 && r.part("settings").added == 3 && r.skipped_count == 0
-            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.aat")? == std.sys.Fs.read("tests/runs/$run.aat")?; Runs.open(new)?.load(run)?.replay(0, 0)? }
+            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.breezy")? == std.sys.Fs.read("tests/runs/$run.breezy")?; Runs.open(new)?.load(run)?.replay(0, 0)? }
             assert Runs.open(new)?.rows.len() == 3
             let look = read_settings(new)?
             assert look.sensitivity == 0.031 && look.choices[THEME] == 2 && look.numbers[DPI] == 1600 && look.numbers[FPS_LIMIT] == 0
@@ -200,21 +200,18 @@ test "a run is never replaced, and a damaged one is moved aside for a good one" 
             let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
             let only = read_parts(.Some("runs"), Chosen.all())?
             restore(mine, o, only, .Keep)?
-            // The same runs in today's format are still the same runs.
-            let packed = Runs.open(mine)?.compact()?.packed
-            assert packed > 0
             let small = snapshot("$mine/runs")?
             assert restore(mine, o, only, .Replace)?.part("runs").already_had == 3 && snapshot("$mine/runs")? == small
             // Cut short, as by a full disk.
-            let bad = "$mine/runs/${OLD_RUNS[1]}.aat"
+            let bad = "$mine/runs/${OLD_RUNS[1]}.breezy"
             std.sys.Fs.write_atomic(bad, std.sys.Fs.read(bad)?.view_of()[..500])?
             let r = restore(mine, o, only, .Keep)?
-            assert r.part("runs").repaired == .Some(1) && std.sys.Fs.read(bad)? == std.sys.Fs.read("tests/runs/${OLD_RUNS[1]}.aat")? && std.sys.Fs.read("$bad.damaged")?.len() == 500
+            assert r.part("runs").repaired == .Some(1) && std.sys.Fs.read(bad)? == std.sys.Fs.read("tests/runs/${OLD_RUNS[1]}.breezy")? && std.sys.Fs.read("$bad.damaged")?.len() == 500
             assert Runs.open(mine)?.rows.len() == 3
             // Another run under this ID, and one that only a newer game can read.
-            copy_in("$mine/runs/${OLD_RUNS[0]}.aat", bad)?
-            assert restore(mine, o, only, .Replace)?.part("runs").names == [OLD_RUNS[1].clone()] && std.sys.Fs.read(bad)? == std.sys.Fs.read("$mine/runs/${OLD_RUNS[0]}.aat")?
-            std.sys.Fs.write_atomic(bad, "AAT\u{9}and something new")?
+            copy_in("$mine/runs/${OLD_RUNS[0]}.breezy", bad)?
+            assert restore(mine, o, only, .Replace)?.part("runs").names == [OLD_RUNS[1].clone()] && std.sys.Fs.read(bad)? == std.sys.Fs.read("$mine/runs/${OLD_RUNS[0]}.breezy")?
+            std.sys.Fs.write_atomic(bad, "BZY\u{9}and something new")?
             assert restore(mine, o, only, .Replace)?.part("runs").different == 1 && std.sys.Fs.read_text(bad)?.ends_with("something new")
         }
     }
@@ -228,16 +225,16 @@ test "nothing in a stranger's archive gets out of its place or breaks the librar
             assert refused_by(home, std.bytes.of_str("hello")).contains("damaged") && refused_by(home, zip.Archive.new().to_bytes()).contains("not a BreezyAim backup")
             assert refused_by(home, forged([], BACKUP_FORMAT + 1)).contains("newer version") && !refused_by(home, forged([], 0)).is_empty()
             let text = std.bytes.of_str("{}")
-            for path in ["../evil.json", "/etc/evil", "runs/../../evil.aat", "runs/${OLD_RUNS[0]}.aat/x", "runs\\x.aat", "C:/x.aat", "online/4b38e1ccbddacfde.header", "online/4b38e1ccbddacfde.account", "update/BreezyAim", "data-folder.json", "breezyaim-data.json",
-                "RUNS/${OLD_RUNS[0]}.aat", "scenarios/${std.text.upper(sha("a"))}.json", "scenarios/con.json", "runs/scenarios/../x.json", "bench/baseline-x.json", "bench/report.html", "runs/index.jsonl", "restore-unfinished.json", "", "groups.json\0x"] {
+            for path in ["../evil.json", "/etc/evil", "runs/../../evil.breezy", "runs/${OLD_RUNS[0]}.breezy/x", "runs\\x.breezy", "C:/x.breezy", "online/4b38e1ccbddacfde.header", "online/4b38e1ccbddacfde.account", "update/BreezyAim", "data-folder.json", "breezyaim-data.json",
+                "RUNS/${OLD_RUNS[0]}.breezy", "scenarios/${std.text.upper(sha("a"))}.json", "scenarios/con.json", "runs/scenarios/../x.json", "bench/baseline-x.json", "bench/report.html", "runs/index.jsonl", "restore-unfinished.json", "", "groups.json\0x"] {
                 assert part_of(path).is_none()
             }
-            let good = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.aat")?.view_of().to_vec()
+            let good = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.breezy")?.view_of().to_vec()
             let odd = std.json.encode(Scenario { name: "Odd", id: .Some("odd-1"), source: "custom" })
             let builtin = std.json.encode(Scenario { name: "Fake", id: .Some("snapglide"), source: "custom" })
             let endless = std.json.encode(Scenario { name: "Endless", id: .Some("endless-1"), source: "custom", timescale: real(0.0), seconds: real(1e300) })
-            let files: Vec<(str, Vec<u8>)> = [("../evil.json", text.clone()), ("online/4b38e1ccbddacfde.header", text.clone()), ("runs/20260101T000000000000Z-aaaaaa.aat", text.clone())
-                ("runs/${OLD_RUNS[0]}.aat", good[..good.len() - 9].to_vec()), ("runs/scenarios/72f0a65b878bfc41d309.json", std.bytes.of_str("{\"version\":1}"))
+            let files: Vec<(str, Vec<u8>)> = [("../evil.json", text.clone()), ("online/4b38e1ccbddacfde.header", text.clone()), ("runs/20260101T000000000000Z-aaaaaa.breezy", text.clone())
+                ("runs/${OLD_RUNS[0]}.breezy", good[..good.len() - 9].to_vec()), ("runs/scenarios/72f0a65b878bfc41d309.json", std.bytes.of_str("{\"version\":1}"))
                 (own_path("odd-2"), std.bytes.of_str(odd)), (own_path("snapglide"), std.bytes.of_str(builtin)), (own_path("endless-1"), std.bytes.of_str(endless)), ("scenarios/${sha("x")}.json", std.bytes.of_str("["))
                 ("tuning/${sha("x")}.json", std.bytes.of_str("{\"speed\":1e99}")), ("groups.json", std.bytes.of_str("[{\"name\":\"a\\u001b[2Jb\"}]"))
                 ("settings.json", std.bytes.of_str("{\"key_pause\":\"p\",\"key_restart\":\"p\"}")), ("replay-bindings.json", std.bytes.of_str("[1,1]")), ("replay-presets.json", text.clone())
@@ -264,12 +261,12 @@ test "a damaged file is left out, and the rest is restored" {
             let raw = std.sys.Fs.read(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?.view_of().to_vec()
             let good = read_backup("$home/all$BACKUP")?
             // Flip a bit in the middle of one run. It is stored as it is, so its bytes are in there.
-            let run = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.aat")?
+            let run = std.sys.Fs.read("tests/runs/${OLD_RUNS[0]}.breezy")?
             let at = std.bytes.find(raw, 0, raw.len(), run.view_of()[..200])
             assert at > 0 && at < raw.len()
             raw[at + 300] ^= 1
             let r = restore(new, backup_from(home, raw)?, Chosen.portable(), .Keep)?
-            assert r.skipped_count == 1 && r.skipped[0].contains(OLD_RUNS[0]) && r.part("runs").added == 2 && !std.sys.Fs.exists("$new/runs/${OLD_RUNS[0]}.aat")?
+            assert r.skipped_count == 1 && r.skipped[0].contains(OLD_RUNS[0]) && r.part("runs").added == 2 && !std.sys.Fs.exists("$new/runs/${OLD_RUNS[0]}.breezy")?
             // Cut short in a download.
             for end in [raw.len() / 2, raw.len() - 1, 10] { assert !refused_by(home, raw.view_of()[..end]).is_empty() }
             restore(new, good, Chosen.portable(), .Keep)?
@@ -293,7 +290,7 @@ test "an interrupted restore says so, and the same backup finishes it" {
             assert (call(new, "data-folder", json("{}"))? ?? "").contains("unfinished_restore")
             std.sys.Fs.remove("$new/tuning")?
             // What it was writing goes too, but not what anything else is.
-            let halves = ["$new/runs/.${OLD_RUNS[0]}.aat.blood-tmp-1-2", "$new/runs/.20260101T000000000000Z-aaaaaa.aat.blood-tmp-1-2"]
+            let halves = ["$new/runs/.${OLD_RUNS[0]}.breezy.blood-tmp-1-2", "$new/runs/.20260101T000000000000Z-aaaaaa.breezy.blood-tmp-1-2"]
             for half in halves { std.sys.Fs.write_atomic(half, "half")? }
             restore(new, o, Chosen.portable(), .Keep)?
             assert !std.sys.Fs.exists(halves[0])? && std.sys.Fs.exists(halves[1])?
@@ -389,7 +386,7 @@ test "the data folder can move, and is missed when it is gone" {
             let new = home_folder()
             // Not among the player's other things.
             assert same_place(new, "$person/drive/BreezyAim") && r.folder == new && r.from == "chosen" && r.runs == 3 && snapshot("$usual/runs")? == before
-            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.aat")? == std.sys.Fs.read("$usual/runs/$run.aat")? }
+            for run in OLD_RUNS { assert std.sys.Fs.read("$new/runs/$run.breezy")? == std.sys.Fs.read("$usual/runs/$run.breezy")? }
             assert read_settings(new)?.json() == read_settings(usual)?.json() && saved_presets(new) == saved_presets(usual)
             // Logins and updates stay on this computer.
             for never in ["online", "update", "shared", "notes.txt", "data-folder.json"] { assert !std.sys.Fs.exists("$new/$never")? }
@@ -422,9 +419,9 @@ test "a copy to another folder that was cut short goes on where it was" {
             let to = "$person/new"
             std.sys.Fs.make_dir_all("$to/runs")?
             keep_note(to, true)?
-            std.sys.Fs.write_atomic("$to/runs/${OLD_RUNS[0]}.aat", "half")?
+            std.sys.Fs.write_atomic("$to/runs/${OLD_RUNS[0]}.breezy", "half")?
             assert use_folder(usual, to)?.copied.is_some() && same_place(home_folder(), to)
-            for run in OLD_RUNS { assert std.sys.Fs.read("$to/runs/$run.aat")? == std.sys.Fs.read("$usual/runs/$run.aat")? }
+            for run in OLD_RUNS { assert std.sys.Fs.read("$to/runs/$run.breezy")? == std.sys.Fs.read("$usual/runs/$run.breezy")? }
         }
     }
 }
@@ -512,7 +509,7 @@ test "an archive can have more files than fit in the old ZIP format, and other p
         let home = fresh("many")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
         let files: Vec<(str, Vec<u8>)> = []
-        for i in 0..70000 { files.push(("runs/$i.aat", std.bytes.of_str("$i"))) }
+        for i in 0..70000 { files.push(("runs/$i.breezy", std.bytes.of_str("$i"))) }
         files.push(("a.json", std.bytes.of_str("[${std.text.join(Vec.filled<str>(900, "123456789"), ",")}]")))
         zipped("$home/x.zip", 0, files)?
         let z = open_zip("$home/x.zip", 70001)?
@@ -535,13 +532,13 @@ test "an archive can be larger than 4 GB" {
         let home = fresh("large")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
         let start: u64 = 5000000000
-        let files: Vec<(str, Vec<u8>)> = [("runs/a.aat", std.bytes.of_str("one")), ("b.json", std.bytes.of_str("two"))]
+        let files: Vec<(str, Vec<u8>)> = [("runs/a.breezy", std.bytes.of_str("one")), ("b.json", std.bytes.of_str("two"))]
         zipped("$home/end.zip", start, files)?
         let fd = std.sys.Fs.open("$home/x.zip", .ReadWriteCreate)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_at(fd, start, std.sys.Fs.read("$home/end.zip")?)?
         let z = open_zip("$home/x.zip", 10)?
-        assert z.len > start && z.read("runs/a.aat", 10)? == files[0].1 && z.read("b.json", 10)? == files[1].1
+        assert z.len > start && z.read("runs/a.breezy", 10)? == files[0].1 && z.read("b.json", 10)? == files[1].1
     }
 }
 

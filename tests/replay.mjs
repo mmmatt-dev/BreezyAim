@@ -12,7 +12,7 @@ import { ACT, Replay, load } from '../build/replay/engine.js'
 
 // The module by itself first: every sample, and files that aren't replays.
 await load(readFileSync(join(root, 'build/replay/replay.wasm')))
-const raw = new Uint8Array(readFileSync(RUN)), scene = new Uint8Array(readFileSync(join(root, 'tests/runs/scenarios/72f0a65b878bfc41d309.json')))
+const raw = new Uint8Array(readFileSync(RUN).subarray(8)), scene = new Uint8Array(readFileSync(join(root, 'tests/runs/scenarios/72f0a65b878bfc41d309.json')))
 const online = await Replay.open(raw, scene), file = online.file(), shared = await Replay.open(file)
 assert.equal(online.about.digest, '72c44a24a04b473d')
 assert.deepEqual(shared.about, online.about)
@@ -134,7 +134,7 @@ try {
     assert.equal(await drop('broken.breezy', file.subarray(0, 99)), true)
     await until('the problem shows', `!${problem}.hidden`)
     assert.match(await run(`${problem}.textContent`), /broken\.breezy/)
-    await drop('run.aat', raw)
+    await drop('run.breezy', readFileSync(RUN))
     await until('it says how to share', `${problem}.textContent.includes('Share replay')`)
     await shoot('refused')
     await drop('good.breezy', file)

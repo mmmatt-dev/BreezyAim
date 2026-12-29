@@ -28,8 +28,8 @@ def website():
     """A server with one replay on its leaderboard. Yields its address and what it was asked for."""
     asked, scene = [], next((RUNS / 'scenarios').glob('*.json'))
     # The run that was played on that scenario.
-    run = next(p for p in RUNS.glob('*.aat') if bytes.fromhex(scene.stem) in p.read_bytes()[:200] or scene.stem.encode() in p.read_bytes()[:200])
-    pages = {f'/api/runs/{GOOD}': run.read_bytes(), f'/api/boards/{scene.stem}/scene': scene.read_bytes(),
+    run = next(p for p in RUNS.glob('*.breezy') if p.read_bytes()[12:22].hex() == scene.stem)
+    pages = {f'/api/runs/{GOOD}': run.read_bytes()[8:], f'/api/boards/{scene.stem}/scene': scene.read_bytes(),
              f'/api/groups/{GROUP}': b'{"breezy":"group","version":1,"id":"linked-1","name":"From a link","members":[{"builtin":"snapglide"}]}',
              f'/api/scenarios/{SCENARIO}': b'{"id":"linked-2","name":"Linked scenario","pattern":[{"way":"sideways","limit":600,"moves":[{"name":"slide","speed":400,"seconds":1,"accel":1200,"turn":1}]}]}'}
     if sys.platform == 'linux':
@@ -75,7 +75,7 @@ def play(game, *words, home, right=True, **extra):
 def try_game(game, folder, site, asked):
     print('    version', play(game, 'version', home=folder / 'home').strip())
     shutil.copytree(RUNS, folder / 'home/runs')
-    for run in sorted((folder / 'home/runs').glob('*.aat')):
+    for run in sorted((folder / 'home/runs').glob('*.breezy')):
         check('replays exactly', json.loads(play(game, 'summary', run.stem, home=folder / 'home'))['verified'] is True)
     check('has scenarios', 'Snapglide' in play(game, 'list', home=folder / 'new home'))
     bench = json.loads(play(game, 'bench', '--suite=play', '--seconds=0.5', '--repeat=1', '--json', home=folder / 'new home'))

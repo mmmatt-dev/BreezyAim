@@ -89,7 +89,7 @@ async function submit(request: Request, url: URL, env: Env) {
     if (known!.results.length) throw new Refused(409, 'This run was already submitted')
     // A run ID covers inputs, not the whole file. Give each upload its own
     // key so duplicates and delayed deletes can never change another upload.
-    const key = `${read.id}/${crypto.randomUUID()}.aat`, now = Date.now()
+    const key = `${read.id}/${crypto.randomUUID()}`, now = Date.now()
     // If this stops halfway, the file is deleted later.
     await env.DB.prepare('INSERT INTO trash (key, after) VALUES (?, ?)').bind(key, now + HOUR).run()
     await env.REPLAYS.put(key, raw)

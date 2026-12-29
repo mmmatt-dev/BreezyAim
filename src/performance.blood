@@ -232,10 +232,10 @@ fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
     let tip = match v.hot {
         .Fire => "Play the selected scenario once, then restore video settings."
         .Apply => "Save this mode and switch to fullscreen."
-        .Performance => "Allow 2-3 minutes. Leave the desktop clear during the test."
+        .Performance => "Allow about a minute. Leave the desktop clear during the test."
         .History => "See, compare, share and delete earlier results."
         .CopyResults => "Copy every number, with this PC's parts and settings, to send to someone."
-        _ => if b.rows.is_empty() { "B to run the test. Allow 2-3 minutes. H for history. Esc to go back." } else { "Arrows to compare   B test   C copy   H history   T try once   Enter apply   Esc back" }
+        _ => if b.rows.is_empty() { "B to run the test. Allow about a minute. H for history. Esc to go back." } else { "Arrows to compare   B test   C copy   H history   T try once   Enter apply   Esc back" }
     }
     c.text(16.0, 258.0, if v.notice.is_empty() { tip } else { v.notice }, t.second)
 }
@@ -257,12 +257,12 @@ fn last_comparison(home: str) -> VideoComparison needs { std.sys.Fs } {
 fn Game.run_benchmark(mut g: Game, home: str, b: VideoComparison, mut v: CompareView) -> str
         needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, meter.System } fails { Problem } {
     // The same run on every PC, so that results can be compared.
-    let args = std.json.Value.parse(r#"{"suite":"modes","start":0,"run":"sample"}"#) ?? std.json.Value.Null
-    let total = mode_windows(g.look)
+    let total = LAB_MODES
     let opened: u64 = 0
     let broken = ""
     let said = try {
-        let _ = measure_windows(home, plan_bench(home, args)?, false, [], { step =>
+        let plan = lab_plan(home)?
+        let _ = measure_windows(home, plan, false, [], { step =>
             if step == "window" { opened += 1 }
             let stop = false
             try { stop = g.during_benchmark(b, mut v, opened, total, step == "window")? } catch { Problem { message } => { broken = message.clone(); stop = true } }
@@ -287,7 +287,7 @@ fn Game.during_benchmark(mut g: Game, b: VideoComparison, mut v: CompareView, op
         if e is .Redraw { draw = true }
     }
     if draw {
-        v.notice = "Test $opened of $total. Leave the mouse alone. Close a test window to stop."
+        v.notice = "Mode $opened of $total. Leave the mouse alone. Close a test window to stop."
         g.start_page()
         g.canvas.comparison(b, v)
         g.show()?

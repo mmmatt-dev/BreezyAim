@@ -1,6 +1,8 @@
 # Performance benchmarks
 
-From the scenario list, choose **Benchmark** for the in-game comparison. It runs the modes suite from the start of a run that comes with the game and remembers the latest comparison in `bench/video.json`. The CLI modes suite updates it too. **History** lists [every earlier result](#history).
+From the scenario list, choose **Benchmark** for the in-game comparison. Allow about a minute. Each fullscreen mode warms up for seven seconds, then measures FPS for four seconds. On Linux it replays those same four seconds to measure mouse to screen. It samples CPU and GPU use last so the sampling cannot affect frame times. The countdown covers all modes.
+
+The Lab uses the bundled replay and saves the comparison in `bench/video.json`. Results include `protocol: lab` in the conditions. For more stable tail percentiles or to include your own FPS limit, run `./aim bench --suite modes`. That longer test updates the same comparison. **History** lists [every earlier result](#history).
 
 ```sh
 ./aim bench

@@ -48,16 +48,15 @@ fn web_restore(path: str, display: bool, how: Taking) -> str needs { std.tasks.T
 /// Write one saved run to a file for others.
 fn web_share(run: str) -> str needs { std.sys.Fs, Browser } fails { Problem, std.sys.IoError } {
     if !valid_run_id(run) { refuse("There is no such run")? }
-    let raw = saved("$WEB_HOME/runs/$run.aat")?
-    let s = if is_old(raw) { open_old(run, raw)? } else {
-        let head = read_head(raw)?
-        let scene = scene_path("$WEB_HOME/runs", head.scene)
-        // Only this one, where the others need the whole library.
-        std.sys.Fs.make_dir_all("$WEB_HOME/runs/scenarios")?
-        let text = saved(scene) ?? { fail Problem { message: "The scenario of this run is missing" } }
-        std.sys.Fs.write(scene, text)?
-        open_replay(run, raw, head, read_scene("$WEB_HOME/runs", head.scene)?)?
-    }
+    let source = saved("$WEB_HOME/runs/$run$SHARED")?
+    let raw = source.view_of()[library_offset(source)?..]
+    let head = read_head(raw)?
+    let scene = scene_path("$WEB_HOME/runs", head.scene)
+    // Only this one, where the others need the whole library.
+    std.sys.Fs.make_dir_all("$WEB_HOME/runs/scenarios")?
+    let text = saved(scene) ?? { fail Problem { message: "The scenario of this run is missing" } }
+    std.sys.Fs.write(scene, text)?
+    let s = open_replay(run, raw, head, read_scene("$WEB_HOME/runs", head.scene)?)?
     let path = "$OUTSIDE${s.file_stem()}$SHARED"
     std.sys.Fs.make_dir_all(OUTSIDE)?
     let file = std.sys.AtomicFile.create(path, 0o600)?

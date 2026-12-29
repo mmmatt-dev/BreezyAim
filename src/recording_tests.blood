@@ -104,36 +104,6 @@ test "a 1000 Hz mouse is saved exactly, and a faster one adds up to it" (seed: u
     assert sum[0] == 0.0 && sum[1] == 0.0 && clicks == 0
 }
 
-test "older replays shrink without changing, and leave their scenarios behind" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let home = fresh("compact")?
-        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
-        std.sys.Fs.make_dir_all("$home/runs")?
-        let names = ["20261227T173837594795Z-e1b4cd", "20261227T170157814254Z-d446aa"]
-        for name in names { std.sys.Fs.copy_file("tests/runs/$name.aat", "$home/runs/$name.aat")? }
-        let rows = std.json.encode(Runs.open(home)?.rows)
-        let runs = Runs.open(home)?
-        let done = runs.compact()?
-        assert done.packed == 2 && done.left.is_empty() && done.bytes_after * 2 < done.bytes_before
-        let old = Runs { folder: "tests/runs" }
-        for name in names {
-            let before = old.load(name)?
-            let after = runs.load(name)?
-            assert !is_old(std.sys.Fs.read("$home/runs/$name.aat")?)
-            assert alike(after.events, before.events) && after.meta.summary == before.meta.summary && after.meta.look == before.meta.look
-            assert std.json.encode(after.rules) == std.json.encode(before.rules)
-            after.replay(0, 0)?
-        }
-        assert runs.compact()?.already_small == 2
-        // The list comes out the same from the new files alone.
-        std.sys.Fs.remove("$home/runs/index.jsonl")?
-        assert std.json.encode(Runs.open(home)?.rows) == rows
-        // A damaged one stays as it is.
-        std.sys.Fs.write_atomic("$home/runs/${names[0]}.aat", "{}\n")?
-        assert runs.compact()?.left.len() == 1 && std.sys.Fs.read("$home/runs/${names[0]}.aat")?.len() == 3
-    }
-}
-
 test "stopping a run early leaves the target's path alone" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // Snapglide picks some moves by how much of the run has gone.

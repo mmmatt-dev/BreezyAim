@@ -23,7 +23,7 @@ blood test
 
 Large records borrow by default. Keep Vulkan structures in C field order and pass slices directly to the driver where possible. The Linux screen tests check their sizes.
 
-Build before testing, because some tests run `./aim`. They play whole sessions through a headless game (`AIM_HEADLESS=1`) with silent audio (`AIM_SOUND=null`), for most tests. On a Mac a few also open a quiet window at the edge of the screen. One draws every screen on the GPU. Set `AIM_SHOTS` to a folder to keep those pictures. `tests/runs` holds real runs in the old and new formats, which must replay exactly on every system. To try them, copy them into `$AIM_HOME/runs`. Add `--release` to test the optimised code that players run.
+Build before testing, because some tests run `./aim`. They play whole sessions through a headless game (`AIM_HEADLESS=1`) with silent audio (`AIM_SOUND=null`), for most tests. On a Mac a few also open a quiet window at the edge of the screen. One draws every screen on the GPU. Set `AIM_SHOTS` to a folder to keep those pictures. `tests/runs` holds real runs, which must replay exactly on every system. To try them, copy them into `$AIM_HOME/runs`. Add `--release` to test the optimised code that players run.
 
 To try something in a real window without it getting in the way on Hyprland, use `tests/hidden.sh ./aim bench`. `AIM_APP_ID` changes the name the desktop knows the window by. On a Mac, `AIM_ASIDE=1 ./aim bench` leaves only a strip of the window on screen, which never takes focus or the pointer.
 

@@ -3,16 +3,12 @@
 namespace aim
 
 /// Simulate a replay again from its seed and inputs, and give its summary as JSON. The score is worked out here, and what
-/// the file claims only has to match it. `scene` is the scenario that the replay names, as in `runs/scenarios`. Older
-/// replays have their own, and need none. Hashing their inputs would take as long as playing them, so that is left out: the
-/// player made the checksum too, and a damaged file fails to unpack or gives another digest.
+/// the file claims only has to match it. `scene` is the scenario that the replay names, as in `runs/scenarios`.
 fn check_replay(raw: [u8], scene: [u8]) -> str fails { Problem } {
-    let saved = if is_old(raw) { unpack_old("", raw)?.0 } else {
-        let head = read_head(raw)?
-        let s = std.json.decode_bytes<Scene>(scene) ?? { fail Problem { message: "Damaged scenario" } }
-        if s.id() != head.scene { fail Problem { message: "This is not the scenario of the replay" } }
-        open_replay("", raw, head, s)?
-    }
+    let head = read_head(raw)?
+    let s = std.json.decode_bytes<Scene>(scene) ?? { fail Problem { message: "Damaged scenario" } }
+    if s.id() != head.scene { fail Problem { message: "This is not the scenario of the replay" } }
+    let saved = open_replay("", raw, head, s)?
     let got = replayed(saved.rules.engine(), saved.events)?
     if got != saved.meta.summary { fail Problem { message: "Replay diverged from the recorded run" } }
     std.json.encode(got)

@@ -19,7 +19,7 @@ mkdirSync(downloads)
 const home = name => join(temp, name)
 const aim = (name, ...args) => JSON.parse(execFileSync(join(root, 'aim'), args, { env: { ...process.env, AIM_HOME: home(name), AIM_HEADLESS: '1', AIM_SOUND: 'null' }, encoding: 'utf8' }))
 /** What belongs in a backup in a library, by path. */
-const PLAYERS = /^(runs\/[^/]+\.aat|runs\/scenarios\/.*|scenarios\/.*|tuning\/.*|groups\.json|settings\.json|replay-(bindings|presets)\.json)$/
+const PLAYERS = /^(runs\/[^/]+\.breezy|runs\/scenarios\/.*|scenarios\/.*|tuning\/.*|groups\.json|settings\.json|replay-(bindings|presets)\.json)$/
 function library(folder, under = '') {
     const out = {}
     for (const name of readdirSync(join(folder, under))) {
@@ -70,7 +70,7 @@ const row = (i, label) => run(`[...document.querySelectorAll('#runs tbody tr')[$
 function livedIn(name) {
     mkdirSync(join(home(name), 'runs'), { recursive: true })
     cpSync(join(root, 'tests/runs/scenarios'), join(home(name), 'runs/scenarios'), { recursive: true })
-    for (const file of readdirSync(join(root, 'tests/runs'))) if (file.endsWith('.aat')) copyFileSync(join(root, 'tests/runs', file), join(home(name), 'runs', file))
+    for (const file of readdirSync(join(root, 'tests/runs'))) if (file.endsWith('.breezy')) copyFileSync(join(root, 'tests/runs', file), join(home(name), 'runs', file))
     aim(name, 'save-as', 'Snapglide', 'Mine', '--speed', '90')
     aim(name, 'tune', 'Mine', '--speed', '80')
     aim(name, 'group', 'create', 'Warm up', '--scenario', 'Mine')
@@ -102,15 +102,15 @@ try {
     }
     livedIn('desktop')
     const backup = aim('desktop', 'backup', '--path', join(temp, 'desktop.breezybackup')).path
-    const mine = library(home('desktop')), runs = Object.keys(mine).filter(p => p.endsWith('.aat')).map(p => p.slice(5, -4)).sort()
+    const mine = library(home('desktop')), runs = Object.keys(mine).filter(p => p.endsWith('.breezy')).map(p => p.slice(5, -7)).sort()
 
     // A thousand runs, in a browser without room for them. What fits stays, and the same backup finishes it later. This comes first, because
     // Chromium only notices a smaller quota before it has written anything.
-    const many = home('many'), sample = readFileSync(join(home('desktop'), 'runs', `${runs[0]}.aat`)), MANY = 1000
+    const many = home('many'), sample = readFileSync(join(home('desktop'), 'runs', `${runs[0]}.breezy`)), MANY = 1000
     cpSync(home('desktop'), many, { recursive: true })
-    for (let i = 0; i < MANY; i++) writeFileSync(join(many, 'runs', `20250101T${String(i).padStart(12, '0')}Z-abcdef.aat`), sample)
+    for (let i = 0; i < MANY; i++) writeFileSync(join(many, 'runs', `20250101T${String(i).padStart(12, '0')}Z-abcdef.breezy`), sample)
     const large = aim('many', 'backup', '--path', join(temp, 'large.breezybackup')).path, all = MANY + runs.length
-    const have = `import('./files.js').then(f => f.list()).then(l => l.filter(p => p.endsWith('.aat')).length)`
+    const have = `import('./files.js').then(f => f.list()).then(l => l.filter(p => p.endsWith('.breezy')).length)`
     await open()
     await send('Storage.overrideQuotaForOrigin', { origin: website.address, quotaSize: 2000000 })
     await preview(large)
@@ -221,16 +221,16 @@ try {
     assert.ok(copy)
 
     // A run is never replaced by another one, and a damaged one is.
-    const [first, second] = runs, damaged = Buffer.from(mine[`runs/${first}.aat`], 'base64')
+    const [first, second] = runs, damaged = Buffer.from(mine[`runs/${first}.breezy`], 'base64')
     damaged[damaged.length >> 1] ^= 1
-    await run(`(async () => { const files = await import('./files.js'); await files.store('/aim/runs/${first}.aat', Uint8Array.fromBase64('${damaged.toString('base64')}')); await files.store('/aim/runs/${second}.aat', await files.read('/aim/runs/${runs[2]}.aat')) })()`)
+    await run(`(async () => { const files = await import('./files.js'); await files.store('/aim/runs/${first}.breezy', Uint8Array.fromBase64('${damaged.toString('base64')}')); await files.store('/aim/runs/${second}.breezy', await files.read('/aim/runs/${runs[2]}.breezy')) })()`)
     said = await preview(backup)
     assert.match(said, /1 repaired, 1 different from yours/)
     await restore('keep')
     const after = await kept()
-    assert.equal(after[`runs/${first}.aat`], mine[`runs/${first}.aat`])
-    assert.equal(after[`runs/${second}.aat`], mine[`runs/${runs[2]}.aat`])
-    assert.ok((await paths()).includes(`/aim/runs/${first}.aat.damaged`))
+    assert.equal(after[`runs/${first}.breezy`], mine[`runs/${first}.breezy`])
+    assert.equal(after[`runs/${second}.breezy`], mine[`runs/${runs[2]}.breezy`])
+    assert.ok((await paths()).includes(`/aim/runs/${first}.breezy.damaged`))
 
     // Files that aren't backups, or not whole.
     const raw = readFileSync(backup), hurt = (name, bytes) => { writeFileSync(join(temp, name), bytes); return join(temp, name) }
@@ -239,12 +239,12 @@ try {
         assert.match(await words('did'), /damaged or incomplete/)
     }
     await empty()
-    const at = raw.indexOf(Buffer.from(mine[`runs/${first}.aat`], 'base64')), one = Buffer.from(raw)
+    const at = raw.indexOf(Buffer.from(mine[`runs/${first}.breezy`], 'base64')), one = Buffer.from(raw)
     one[at + 500] ^= 1
     said = await preview(hurt('one.breezybackup', one))
     assert.match(said, /1 file can’t be restored/)
     assert.match(await restore(), /1 file couldn’t be restored/)
-    assert.equal(Object.keys(await kept()).filter(p => p.endsWith('.aat')).length, runs.length - 1)
+    assert.equal(Object.keys(await kept()).filter(p => p.endsWith('.breezy')).length, runs.length - 1)
 
     // Not while a game is open, because that would save over it.
     await empty()
@@ -252,7 +252,7 @@ try {
     await until('a game is open', `navigator.locks.query().then(q => q.held.length === 1)`)
     await preview(backup)
     assert.match(await restore(), /open in another tab/)
-    assert.deepEqual(Object.keys(await kept()).filter(p => p.endsWith('.aat')), [])
+    assert.deepEqual(Object.keys(await kept()).filter(p => p.endsWith('.breezy')), [])
     await run(`document.querySelector('iframe').remove()`)
 
     // Cut short by leaving the page. The same backup finishes it.
@@ -283,10 +283,10 @@ try {
     await pick('pick', tar)
     await idle('the tar is added', 60000)
     assert.match(await words('said'), new RegExp(`Added ${all.toLocaleString('en-US')} runs`))
-    await run(`import('./files.js').then(async f => f.store('/aim/runs/${second}.aat', await f.read('/aim/runs/${first}.aat')))`)
+    await run(`import('./files.js').then(async f => f.store('/aim/runs/${second}.breezy', await f.read('/aim/runs/${first}.breezy')))`)
     await pick('pick', tar)
     await idle('the tar is added again', 60000)
-    assert.match(await words('said'), new RegExp(`You have ${(all - 1).toLocaleString('en-US')} runs of these already\\. Kept your own ${second}\\.aat`))
+    assert.match(await words('said'), new RegExp(`You have ${(all - 1).toLocaleString('en-US')} runs of these already\\. Kept your own ${second}\\.breezy`))
 
     // What is dropped on the game opens here.
     await empty()
@@ -317,7 +317,7 @@ try {
     await open()
     await put('online/1.header', 'X-BreezyAim-Session: 1')
     await put('online/1.account', '{"login":"1","on":true,"chosen":1,"since":""}')
-    const scenes = join(root, 'tests/runs/scenarios'), loose = [...runs.map(r => join(root, 'tests/runs', `${r}.aat`)), ...readdirSync(scenes).map(name => join(scenes, name))]
+    const scenes = join(root, 'tests/runs/scenarios'), loose = [...runs.map(r => join(root, 'tests/runs', `${r}.breezy`)), ...readdirSync(scenes).map(name => join(scenes, name))]
     await pick('pick', ...loose)
     await idle('the runs are added')
     assert.match(await words('said'), new RegExp(`Added ${runs.length} runs\\. They aren’t uploaded by themselves`))

@@ -55,6 +55,7 @@ struct Game {
     script: Vec<Input> = [], cursor: u64 = 0
     /// Nobody is playing, so menus ignore the mouse and keyboard. The window can still be closed.
     unattended: bool = false
+    lab_mode: u64 = 0, lab_offset: u64 = 0
     /// Where the pointer last was in a menu. The wheel scrolls what is under it.
     mouse: [f64; 2] = [0.0, 0.0]
     /// Headless only: what arrives during a run, and what each menu wait gets.
@@ -733,7 +734,7 @@ fn Game.draw_scene(mut g: Game, run: Run, trail: Trail, meter_top: f64) {
     g.draw_arena(run, true, trail)
     if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
     if run.magazine > 0.0 { g.canvas.magazine(run) }
-    g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top }, g.pace.text)
+    g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top, lab: g.lab_mode, offset: g.lab_offset }, g.pace.text)
     if g.warns() { g.canvas.toast("Aimbot runs aren't scored", g.look) }
 }
 

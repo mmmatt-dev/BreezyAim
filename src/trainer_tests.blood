@@ -99,7 +99,7 @@ test "8 kHz input with a late event survives saving" {
         let raw = query_window(s, 0, 10, 10, true)?.events
         assert raw[raw.len() - 1].text.contains("\"applied_ns\":1100000000")
         assert !find_moments(s, 5)?.is_empty()
-        let path = "${runs.folder}/${row.run}.aat"
+        let path = "${runs.folder}/${row.run}$SHARED"
         let bytes = std.sys.Fs.read(path)?
         assert bytes.len() < event_bytes(events).len()
         std.sys.Fs.write_atomic(path, bytes.view_of()[0..bytes.len() - 1])?
@@ -231,7 +231,7 @@ test "the run list survives a missing, short or cut-off index" {
         assert std.json.encode(Runs.open(home)?.rows) == want
         // A run the player deleted leaves the list.
         let rows = Runs.open(home)?.rows
-        std.sys.Fs.remove("$home/runs/${rows[0].run}.aat")?
+        std.sys.Fs.remove("$home/runs/${rows[0].run}$SHARED")?
         assert Runs.open(home)?.rows.len() == 2
     }
 }
@@ -551,7 +551,7 @@ fn edit_replay(runs: Runs, raw: [u8], key: str, value: str) -> bool needs { std.
     }
     let seal = std.crypto.sha256(file)
     for b in seal[0..SEAL_BYTES] { file.push(b) }
-    std.sys.Fs.write_atomic("${runs.folder}/${runs.rows[0].run}.aat", file)?
+    std.sys.Fs.write_atomic("${runs.folder}/${runs.rows[0].run}$SHARED", breezy_file(SHARED_FORMAT, [], file))?
     true
 }
 
@@ -564,10 +564,10 @@ test "a replay with changed numbers is refused or ends" (seed: u64) {
         rules.duration = 1000
         let row = keep(home, rules, [move_at(125000, 1.0, 0.0)], "simulation")?
         let runs = Runs.open(home)?
-        let path = "${runs.folder}/${row.run}.aat"
+        let path = "${runs.folder}/${row.run}$SHARED"
         let raw = std.sys.Fs.read(path)?
         for wrong in [("rate", "18446744073709551615"), ("rate", "0"), ("elapsed_ms", "18446744073709551615"), ("near", "0"), ("lr_min", "9")] {
-            if !edit_replay(runs, raw, wrong.0, wrong.1)? { continue }
+            if !edit_replay(runs, raw.view_of()[library_offset(raw)?..], wrong.0, wrong.1)? { continue }
             let edited: Option<Saved> = try runs.load("latest")
             assert edited.is_none()
         }
@@ -576,7 +576,7 @@ test "a replay with changed numbers is refused or ends" (seed: u64) {
             "speed", "timescale", "rate", "size", "duration", "elapsed_ms", "events", "sensitivity"]
         let values = ["0", "-1", "0.000001", "1", "7.5", "100000", "10000000", "4294967296", "18446744073709551615", "1e300", "-1e300", "null"]
         for _ in 0..20u64 {
-            if !edit_replay(runs, raw, keys[t.pick(keys.len())], values[t.pick(values.len())])? { continue }
+            if !edit_replay(runs, raw.view_of()[library_offset(raw)?..], keys[t.pick(keys.len())], values[t.pick(values.len())])? { continue }
             let edited: Option<Saved> = try runs.load("latest")
             let .Some(s) = edited else { continue }
             let _ = (try s.replay(0, 0)).ok()
@@ -613,8 +613,8 @@ test "runs played on another computer replay exactly" {
         let runs = Runs { folder: "tests/runs" }
         let seen: u64 = 0
         for file in std.sys.Fs.list(runs.folder)? {
-            if !file.name.ends_with(".aat") { continue }
-            let s = runs.load(file.name.replace(".aat", ""))?
+            if !file.name.ends_with(".breezy") { continue }
+            let s = runs.load(file.name.replace(".breezy", ""))?
             s.replay(0, 0)?
             assert s.events.len() > 30000 && s.meta.kind == "player"
             seen += 1
@@ -737,4 +737,23 @@ test "every shade comes back from its hue, saturation and value" {
     } } }
     // Lines in a custom room show, however bright it is.
     for wall in [0u32, 0xffffff, 0x00ff00, 0xffff00, 0x808080] { assert shift_channels(wall, 0x0c1013) != wall }
+}
+
+test "Performance Lab has room for window startup and leaves longer CLI measurements alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("lab-plan")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let lab = lab_plan(home)?
+        assert lab.lab && lab.s.meta.run == SAMPLE_RUN && lab.begin == 0 && lab.repeat == 1
+        assert lab.span == LAB_MS && lab.seconds == 4.0 && LAB_MODES * lab_duration() <= 56000
+        let cli = plan_bench(home, json(r#"{"suite":"modes","run":"sample"}"#))?
+        assert !cli.lab && cli.seconds == 10.0
+        let score = Run.new(lab.s.rules.engine()).score
+        let look = Look.defaults()
+        let last = HudState { lab: LAB_MODES, offset: lab_duration() - USE_MS - COOL_MS }
+        score.elapsed = COOL_MS
+        assert look.progress(score, COOL_MS + USE_MS, last, " ").ends_with("4 s left")
+        score.elapsed += USE_MS
+        assert look.progress(score, COOL_MS + USE_MS, last, " ").ends_with("0 s left")
+    }
 }

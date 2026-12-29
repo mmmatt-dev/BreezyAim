@@ -245,7 +245,7 @@ async function pack(name, paths, far = () => {}) {
 const PAGE = 100
 let shown = PAGE
 
-const runsIn = all => all.filter(p => p.startsWith(RUNS) && p.endsWith('.aat')).sort().reverse()
+const runsIn = all => all.filter(p => p.startsWith(RUNS) && /\.breezy$/.test(p)).sort().reverse()
 
 async function show() {
     const all = await files.list(), names = runsIn(all), rows = []
@@ -256,7 +256,7 @@ async function show() {
     for (const path of names.slice(0, shown)) {
         const bytes = await files.read(path), meta = bytes && files.about(bytes)
         if (!meta) continue
-        const row = document.createElement('tr'), t = path.slice(RUNS.length), id = t.slice(0, -4)
+        const row = document.createElement('tr'), t = path.slice(RUNS.length), id = t.slice(0, t.lastIndexOf('.'))
         const when = new Date(`${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}T${t.slice(9, 11)}:${t.slice(11, 13)}:${t.slice(13, 15)}Z`)
         const score = typeof meta.score !== 'number' ? 'No score' : `${meta.score.toFixed(2)}%${meta.complete ? '' : ', left early'}`
         for (const words of [when.toLocaleString(), await files.titled(meta), score]) row.append(Object.assign(document.createElement('td'), { textContent: words }))
@@ -285,7 +285,7 @@ by('more').onclick = () => { shown += PAGE; show() }
 
 /** What a restore put aside before it replaced anything. */
 function showCopies(all) {
-    const kept = all.filter(p => p.startsWith(COPIES) || p.startsWith(RUNS) && p.includes('.aat.damaged')).sort().reverse()
+    const kept = all.filter(p => p.startsWith(COPIES) || p.startsWith(RUNS) && /\.breezy\.damaged/.test(p)).sort().reverse()
     by('copies').hidden = !kept.length
     by('copies').querySelector('tbody').replaceChildren(...kept.map(path => {
         const row = document.createElement('tr'), name = last(path), take = async () => new File([await files.read(path)], name)

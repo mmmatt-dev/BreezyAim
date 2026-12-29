@@ -32,7 +32,7 @@ def play(exe, *words, **extra):
 def replays(exe):
     home = HERE / 'home'
     shutil.copytree(ROOT / 'tests/runs', home / 'runs')
-    for run in sorted((home / 'runs').glob('*.aat')):
+    for run in sorted((home / 'runs').glob('*.breezy')):
         code, said, error = play(exe, 'summary', run.stem, AIM_HOME=str(home))
         check(f'replay {run.stem}', code == 0 and json.loads(said)['verified'] is True, error or said)
     # Nothing may be left out because of where the game keeps its files by itself.
@@ -49,8 +49,8 @@ def backups(exe):
     usual, moved = person / 'Local/breezyaim', person / 'Stick'
     shutil.copytree(ROOT / 'tests/runs', usual / 'runs')
     moved.mkdir()
-    runs = {p.name: p.read_bytes() for p in (usual / 'runs').glob('*.aat')}
-    def same(folder): return {p.name: p.read_bytes() for p in (folder / 'runs').glob('*.aat')} == runs
+    runs = {p.name: p.read_bytes() for p in (usual / 'runs').glob('*.breezy')}
+    def same(folder): return {p.name: p.read_bytes() for p in (folder / 'runs').glob('*.breezy')} == runs
 
     file, new = person / 'all.breezybackup', person / 'new'
     code, said, error = play(exe, 'backup', f'--path={file}', AIM_HOME=str(usual))

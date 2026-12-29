@@ -75,7 +75,7 @@ try {
         await mouse('mouseReleased', w / 2, h / 2, { button: 'left', clickCount: 1 })
         await sleep(500)
     }
-    const runs = async () => (await files()).filter(p => p.endsWith('.aat'))
+    const runs = async () => (await files()).filter(p => p.endsWith('.breezy'))
 
     const drill = { name: 'Browser test', id: 'browser-test', seconds: 6, pattern: [{ way: 'sideways', limit: 600, moves: [{ name: 'slide', speed: 40, seconds: 1, accel: 1200, turn: 1 }] }] }
     await drop('mine.breezy', { breezy: 'group', version: 1, id: 'mine-1', name: 'Mine', members: [{ scenario: drill }] })

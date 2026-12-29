@@ -26,7 +26,6 @@ function refuse(text) {
 async function take(chosen) {
     if (!chosen) return
     details.hidden = true
-    if (/\.aat$/i.test(chosen.name)) return refuse('This run comes without its scenario. Choose Share replay in the game to save it as a .breezy file.')
     if (chosen.size > MOST_BYTES) return refuse('This file is too large to be a replay.')
     try {
         const bytes = new Uint8Array(await chosen.arrayBuffer())

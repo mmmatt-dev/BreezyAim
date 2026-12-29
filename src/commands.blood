@@ -10,7 +10,7 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string usage_stats:string reset:boolean"
 
-const TOOLS: [Tool; 65] = [
+const TOOLS: [Tool; 64] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
@@ -46,7 +46,6 @@ const TOOLS: [Tool; 65] = [
     Tool { cli: "runs", mcp: "list_runs", about: "List recent player and simulated runs.",
         args: "scenario:string variant:string limit:integer" },
     Tool { cli: "share", mcp: "share_replay", about: "Write a run to one .breezy file that others can open in their game, with its scenario. It has the inputs, seed, sensitivity and FOV, but not the player's settings, computer or when it was played.", args: "run:string! path:string" },
-    Tool { cli: "compact", mcp: "compact_runs", about: "Bring replays from older versions to the current, smaller format. Each is checked to be exactly the same run first.", args: "" },
     Tool { cli: "summary", mcp: "run_summary", about: "Re-simulate a run and verify the stored score and digest.", args: "run:string!" },
     Tool { cli: "scorecard", mcp: "scorecard", about: "Verified running score, variant best and recent results.", args: "run:string!" },
     Tool { cli: "moments", mcp: "find_moments", about: "Find the longest periods off target, measured in milliseconds.",
@@ -358,7 +357,6 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
         "backup" => std.json.encode(back_up(home, read_parts(text_arg(args, "include"), Chosen.all())?, text_arg(args, "path"))?),
         "restore" => restore_command(home, args)?,
         "data-folder" => folder_command(home, args)?,
-        "compact" => std.json.encode(Runs.open(home)?.compact()?),
         "summary" => {
             let s = load_any(home, need_arg(args, "run")?)?
             s.replay(0, 0)?
