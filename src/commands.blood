@@ -117,7 +117,7 @@ const DETAILS: [(str, str); 80] = [
     ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
     ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),
     ("allow_tearing", "Experimental. Less delay in full screen, but the picture tears. Turns Enhanced VSync off"),
-    ("fps_meter", "Show FPS and p99 frame time, which 99% of frames are faster than. It is not input lag"),
+    ("fps_meter", "Show FPS, average input lag where the system can measure it, p99 frame time, which 99% of frames are faster than, and average wait"),
     ("crosshair_feedback", "Crosshair colour while on target"), ("feedback", "Target colour while on target"),
     ("display", "Monitor for fullscreen, or 0 for automatic"),
     ("key_fire", "Fire key or button, such as space, f, lshift or mouse1"), ("key_start", "Key that starts or resumes without firing"),

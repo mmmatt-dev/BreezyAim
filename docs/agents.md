@@ -1,14 +1,30 @@
 # CLI and MCP reference
 
-The CLI and stdio MCP server share one set of commands. Configure an MCP client with the absolute path to `aim` as its command and `["mcp"]` as its arguments. See the [coaching skill](../.agents/skills/aim-trainer/SKILL.md) for a replay review workflow. MCP `play` runs one attempt. `browse` opens the persistent browser and `watch` plays a replay. These tools wait for the window to close. `preview_sound` plays audio without opening a window.
+The CLI and stdio MCP server share one set of commands. Both come with the desktop game and need no account. The [browser version](playing.md#in-a-browser) has neither, but an agent can look at its runs once you [restore its backup](backups.md#in-a-browser) in the desktop game.
 
-For example, replace the command below with the absolute path to your build in a client that uses `mcpServers`.
+## Which command to use
+
+The examples here use `./aim`, a [build of your own](../README.md#build-it-yourself). With an installed game, use its path instead:
+
+| System | Path |
+|---|---|
+| Linux | `~/.local/bin/breezyaim` |
+| Mac | `/Applications/BreezyAim.app/Contents/MacOS/BreezyAim` |
+| Windows | `%LOCALAPPDATA%\Programs\BreezyAim\BreezyAim.exe` |
+
+For example, `~/.local/bin/breezyaim runs` lists your runs. `./aim help` lists every command and `./aim COMMAND --help` its options.
+
+## Connecting an agent
+
+Configure an MCP client with the absolute path to the game as its command and `["mcp"]` as its arguments. Write the path out in full, because many clients don't expand `~` or `%LOCALAPPDATA%`. In JSON, write each `\` in a Windows path as `\\`. See the [coaching skill](../.agents/skills/aim-trainer/SKILL.md) for a replay review workflow. MCP `play` runs one attempt. `browse` opens the persistent browser and `watch` plays a replay. These tools wait for the window to close. `preview_sound` plays audio without opening a window.
+
+For example, in a client that uses `mcpServers`:
 
 ```json
 {
   "mcpServers": {
     "breezyaim": {
-      "command": "/absolute/path/to/aim",
+      "command": "/home/you/.local/bin/breezyaim",
       "args": ["mcp"]
     }
   }
