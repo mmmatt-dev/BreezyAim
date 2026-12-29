@@ -4,7 +4,7 @@
  */
 import { me } from './account'
 import { json, readJson, Refused } from './http'
-import { hash, isHash, loginHash, MINUTES, rename, whoSent } from './login'
+import { hash, isHash, loginHash, MINUTES, rename, ticketDigest, whoSent } from './login'
 import { isProvider, PROVIDERS, type ProviderName } from './providers'
 import { dropRuns, emptyTrash, KEPT, pickBest } from './runs'
 
@@ -25,12 +25,12 @@ export async function beginLink(request: Request, env: Env) {
     return json({ waiting: true })
 }
 
-/** The game has the browser's ticket, or the player confirmed the code. `merge` is the other account that the player agreed to take in. */
+/** The game or its browser has the ticket, or the player confirmed the code. `merge` is the other account that the player agreed to take in. */
 export async function finishLink(request: Request, env: Env) {
     const player = await whoSent(request, env)
     const { secret, ticket, merge = null } = await readJson(request)
-    if (!isHash(secret) || ticket !== undefined && !isHash(ticket)) throw new Refused(400, 'Expected a secret of 64 hex digits')
-    const code = await hash(secret), digest = ticket ? 'desktop:' + await hash(ticket) : ''
+    if (!isHash(secret)) throw new Refused(400, 'Expected a secret of 64 hex digits')
+    const code = await hash(secret), digest = await ticketDigest(request, ticket)
     const row = await env.DB.prepare('SELECT provider, account, name FROM logins WHERE code = ? AND player = ? AND link = 1 AND account IS NOT NULL AND (confirmed = 1 OR ticket = ?) AND expires > ?')
         .bind(code, player.id, digest, Date.now()).first<{ provider: ProviderName, account: string, name: string }>()
     if (!row) return json({ waiting: true })

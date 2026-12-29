@@ -113,7 +113,6 @@ fn Online.share_scenario(o: Online, s: Scenario, setup: Setup, seed: Option<u64>
 
 /// The same scenario again keeps its link, and nothing more is stored.
 priv fn Online.upload_scenario(o: Online, s: Scenario) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
-    if std.os.target() is .Wasm { refuse("Links to your own scenarios need the desktop game")? }
     check_sendable(s)?
     o.need_login()?
     let raw = scenario_file(s)?
@@ -328,7 +327,6 @@ fn Game.link_scenario(mut g: Game, e: Entry, seed: Option<u64>, login: bool) -> 
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
     let link = if e.base.ours() { o.share_scenario(e.base, e.setup(), seed)? } else {
-        if std.os.target() is .Wasm { if login { refuse("Links to your own scenarios need the desktop game")? }; return "" }
         if !std.sys.Fs.exists(o.token_path())? {
             if login { g.account_page(o)? }
             if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }

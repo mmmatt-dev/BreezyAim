@@ -3,10 +3,13 @@
 namespace aim
 
 /// Held runs stay private. Skipped ones have no leaderboard, or the player left since.
-@derive(Copy, Eq) enum PostState { Held, Sending, Skipped, Done, Failed }
+@derive(Copy, Eq, std.Json) enum PostState { Held, Sending, Skipped, Done, Failed }
+@derive(std.Json)
 struct Post { state: PostState, text: str = "" }
 /// One run, or with `sync` the saved bests, for the choice they were picked under.
+@derive(std.Json)
 struct PostJob { run: str, login: str, sync: bool = false, chosen: u64 = 0, bests: Map<str, Past> = Map.new() }
+@derive(std.Json)
 struct PostReply { run: str, board: str = "", accepted: bool = false, post: Post }
 
 /// What the server has said, so that private setups and runs below the player's best are never uploaded.
@@ -112,17 +115,21 @@ fn BoardQueue.submit_runs(q: BoardQueue, home: str, server: Result<Online, Probl
     let known = Known {}
     loop {
         let job = q.jobs.recv() ?? { return }
-        if job.sync { q.upload_bests(o, runs, job, mut known); continue }
-        let reply = o.post(runs, job, mut known)
-        let failed = reply.post.state == .Failed
-        let _ = q.posts.try_send(move reply)
-        if failed && q.jobs.is_closed() { return }
+        if !q.submit_job(o, runs, job, mut known) && q.jobs.is_closed() { return }
     }
+}
+
+/// False if a run could not be sent. The saved bests are tried again the next time the game opens anyway.
+fn BoardQueue.submit_job(q: BoardQueue, o: Online, runs: Runs, job: PostJob, mut known: Known) -> bool needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if job.sync { q.upload_bests(o, runs, job, mut known); return true }
+    let reply = o.post(runs, job, mut known)
+    let sent = reply.post.state != .Failed
+    let _ = q.posts.try_send(move reply)
+    sent
 }
 
 /// A run was just finished and saved.
 fn Rankings.finished(mut r: Rankings, q: BoardQueue, home: str, runs: Runs, row: Row) needs { std.sys.Env, std.sys.Fs } {
-    if std.os.target() is .Wasm { return }
     let run = row.run.clone()
     // Without a readable login or a usable server address, the run counts as finished while logged out.
     let o = (try Online.open(home)).ok()

@@ -238,7 +238,7 @@ try {
     await click(...at(195, 266))
     await click(...at(195, 266))
     await key('ArrowDown', 'ArrowDown', 40)
-    // Only the desktop game can log in, so there is no button for a link here.
+    // A link to one of our own needs a login, which tests/online.mjs has.
     await click(...at(465, 298))
     await sleep(300)
     await shoot('share-scenario')
@@ -293,7 +293,7 @@ try {
         await run(`navigator.clipboard.writeText = async text => { window.copied = text }`)
         await click(...at(465, 298))
         await until('the link is copied', `!!window.copied`)
-        assert.match(await run('copied'), /^https:\/\/[a-z.]+\/s\/snapglide\?speed=80$/)
+        assert.match(await run('copied'), /^http:\/\/localhost:\d+\/s\/snapglide\?speed=80$/)
         await shoot('shared-link')
         await follow('scenario=snapglide&speed=0', 'linked-damaged')
         await key('Escape', 'Escape', 27)

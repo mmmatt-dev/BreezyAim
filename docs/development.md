@@ -109,14 +109,19 @@ python3 tools/web.py --no-serve   # only build
 
 This compiles the same game to WebAssembly. It also needs `wasm-ld` from LLD, on PATH or in `.tools/lld-VERSION/bin` in the main checkout. `build/web` is a static site. Whatever hosts it should send the two headers that `tools/web.py` sends, which make the browser's clock finer.
 
-The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list of calls that wait there if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
+The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list in `web/host.js` or `web/files.js` if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
+
+Requests to the leaderboard server go through `PageProcess` in `src/web.blood`, which takes the place of curl, so accounts, uploads and links are the same Blood code as on a desktop. `web/host.js` sends them. A page has no threads, so what a desktop does on those (`src/board_queue.blood`) goes to two workers that run a second copy of the same module (`aim_web_serve`): one for leaderboards and one for uploads. `web/errands.js` starts each with its first job and ends it after a minute without one. Nothing starts for players who are logged out and don't look at a leaderboard. The server is always the site that the page came from, so there are no leaderboards on `localhost:8017`.
 
 After changing any of this, play it in a headless Chromium. The test needs Node and the desktop build, which must replay the browser's run to the same digest. Give it a folder to keep pictures.
 
 ```sh
 python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs
+(cd server && npm ci) && node tests/online.mjs   # accounts, leaderboards and links, after the same build
 node tests/files.mjs   # backups, restoring and shared replays on the files page
 ```
+
+`tests/online.mjs` starts the real Worker and an empty database on this computer, with stand-ins for Discord and Steam (`server/test/local.ts`). It never contacts the official server. Its databases and those of the server's tests are thrown away, so on Linux `TMPDIR=/dev/shm` makes both much faster.
 
 It draws on the CPU, so measure speed on a real GPU, with a window.
 
@@ -134,7 +139,7 @@ An open game shares a Web Lock, `breezyaim-library`, and a restore needs it alon
 
 The browser reports a storage quota, but Chrome gives the same number however full the disk is. Don't promise the player room because of it.
 
-If the browser version ever gets logins, keep them under `/aim/online`. Backups then leave them out, and `hold_uploads` in `src/restore.blood` keeps restored runs from being uploaded, as on a desktop.
+Logins are under `/aim/online`, which the game always reads from IndexedDB because tabs and workers share it. Backups leave them out, and `hold_uploads` in `src/restore.blood` keeps restored runs from being uploaded, as on a desktop.
 
 ## The replay viewer
 
@@ -225,7 +230,7 @@ After editing a shader in `assets/shaders`, run `glslc -O --target-env=vulkan1.3
 - `src/backup.blood` packs the player's data into one file and `src/restore.blood` puts it back ([how it works](backups.md#the-file)). `src/archive.blood` reads and writes the ZIP file they use. `src/data_folder.blood` finds and moves the data folder, and `src/data_page.blood` has the page for all of it. If you save a new kind of file, add it to `part_of` or it won't be backed up.
 - `src/commands.blood` lists every command once for the CLI and MCP. `src/main.blood` serves both.
 - `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads personal bests for players who joined. `src/account.blood` has their account and that choice, `src/logins.blood` adds and merges logins, `src/account_page.blood` has the page for it and `src/approval.blood` asks the player before an agent deletes it ([how it works](accounts.md)). `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, `src/scenario_links.blood` has links to scenarios ([how they work](scenario-groups.md#links)), and `src/links.blood` opens what the system hands to the game.
-- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, and `files.html` with `shelf.js` is the page for backups, restoring and sharing. `src/web_files.blood` does that page's work ([how](#files-in-the-browser)).
+- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, `host.js` and `errands.js` talk to the leaderboard server with `worker.js` in the background, and `files.html` with `shelf.js` is the page for backups, restoring and sharing. `src/web_files.blood` does that page's work ([how](#files-in-the-browser)).
 - `src/embed.blood` plays a replay on a web page, and `replay/` is that page and the element that others can use ([how it works](#the-replay-viewer)).
 - `src/bench.blood` measures performance. `src/page.blood` is its page. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.
 

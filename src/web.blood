@@ -34,8 +34,22 @@ shareable extern service Browser {
     fn paths() -> u32 = "aim_web_paths"
     /// A link that the page's address asks to open, as `breezyaim://` has it, such as `group/ID` or `play/RUN`, for `take`. How many bytes, or 0 for none.
     fn linked() -> u32 = "aim_web_linked"
-    /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
-    fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
+    /// Ask the leaderboard server for something: the method, path and login header, one to a line. What `take` gets starts with the three
+    /// digits of the status. Its size, or minus the size of what went wrong.
+    fn ask(what: [u8], body: [u8]) -> f64 = "aim_web_ask"
+    /// Open a window for a login's code and path, one to a line, and wait for it. 0 if it's done, 1 if the player gave up, 2 if the browser doesn't
+    /// allow windows and 3 if it didn't work.
+    fn login(what: [u8]) -> u32 = "aim_web_login"
+    fn show(address: [u8]) = "aim_web_show"
+    /// The address that the page is from, for `take`.
+    fn origin() -> u32 = "aim_web_origin"
+    /// Give a job to the worker for scores (0) or uploads (1), which starts if it has to. `replies` has every answer since the last time, one to a
+    /// line, for `take`.
+    fn hand(worker: u32, job: [u8]) = "aim_web_hand"
+    fn replies() -> u32 = "aim_web_replies"
+    /// The worker's end of that. `job` waits for one.
+    fn job() -> u32 = "aim_web_job"
+    fn reply(answer: [u8]) = "aim_web_reply"
     /// Send a usage report without waiting for it.
     fn report(body: [u8]) = "aim_web_report"
 }
@@ -43,6 +57,15 @@ shareable extern service Browser {
 const WEB_HOME: str = "/aim"
 /// Writing this sends it as a usage report instead of keeping it. The session has files at hand, but not the page.
 const WEB_REPORT: str = "/aim/usage-report.json"
+/// Only in memory, for passing things to the page and back.
+const PAGE_FOLDER: str = "/aim/page"
+const PAGE_BODY: str = "/aim/page/body"
+const PAGE_ANSWER: str = "/aim/page/answer"
+const PAGE_EXPORT: str = "/aim/page/export"
+/// Writing the first two gives a worker its job. Reading the third takes what the workers have answered.
+const PAGE_BOARD_JOB: str = "/aim/page/board-job"
+const PAGE_RUN_JOB: str = "/aim/page/run-job"
+const PAGE_REPLIES: str = "/aim/page/replies"
 
 layer PageClock: std.sys.Clock needs { Browser } {
     fn now() -> u64 { Browser.now().to_u64() }
@@ -59,8 +82,12 @@ layer PageRandom: std.sys.Random needs { Browser } {
     }
 }
 
-layer PageEnv: std.sys.Env {
-    fn var(name: str) -> Option<str> { if name == "AIM_HOME" { .Some(WEB_HOME.clone()) } else { .None } }
+/// The leaderboards are wherever the page came from.
+layer PageEnv: std.sys.Env needs { Browser } {
+    fn var(name: str) -> Option<str> {
+        if name == "AIM_HOME" { return .Some(WEB_HOME.clone()) }
+        if name == "AIM_SERVER" { .Some(std.text.from_utf8_lossy(taken(Browser.origin().to_u64()))) } else { .None }
+    }
     fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
     fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
     fn arg(_i: u64) -> Option<str> { .None }
@@ -76,9 +103,26 @@ layer PageStdio: std.sys.Stdio needs { Browser } {
     fn is_tty(_fd: i32) -> bool { false }
 }
 
-/// A page has no other programs to start. Only the benchmark would, and nothing here leads to it.
-layer PageProcess: std.sys.Process {
-    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "" } }
+fn taken(size: u64) -> Vec<u8> needs { Browser } {
+    let out = Vec.filled<u8>(size, 0)
+    Browser.take(mut out)
+    out
+}
+
+/// A page has no other programs to start. What the game would use them for, it asks of the page by these names instead: `fetch` in place of curl,
+/// `open` for the player's browser and `login`.
+layer PageProcess: std.sys.Process needs { Browser, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "open" { Browser.show(std.bytes.of_str(cmd.args[0])); return page_said(0, "", "") }
+        if cmd.program == "login" { return page_said(Browser.login(std.bytes.of_str(std.text.join(cmd.args, "\n"))).to_u8(), "", "") }
+        if cmd.program != "fetch" { fail std.sys.IoError { kind: .Denied, path: cmd.program.clone() } }
+        let body = if cmd.args.len() > 3 { std.sys.Fs.read(cmd.args[3])? } else { [] }
+        let size = Browser.ask(std.bytes.of_str(std.text.join(cmd.args.slice(0, 3), "\n")), body)
+        let said = taken(std.f64.abs(size).to_u64())
+        if size < 3.0 { return page_said(1, "", std.text.from_utf8_lossy(said)) }
+        std.sys.Fs.write(PAGE_ANSWER, said.view_of()[3..].to_vec())?
+        page_said(0, std.text.from_utf8_lossy(said.view_of()[..3]), "")
+    }
     fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { kind: .Denied, path: "" } }
     fn pid() -> u32 { 1 }
     fn kill(_pid: u64, _sig: i32) {}
@@ -86,13 +130,20 @@ layer PageProcess: std.sys.Process {
     fn exit(_code: u8) {}
 }
 
+fn page_said(code: u8, out: str, err: str) -> std.sys.Output { std.sys.Output { status: .Code(code), stdout: out.clone(), stderr: err.clone() } }
+
 fn saved(path: str) -> Vec<u8> needs { Browser } fails { std.sys.IoError } {
     let size = Browser.find(std.bytes.of_str(path))
     if size < 0.0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
-    let out = Vec.filled<u8>(size.to_u64(), 0)
-    Browser.take(mut out)
-    out
+    taken(size.to_u64())
 }
+
+fn only_in_memory(path: str) -> bool { path.starts_with("$PAGE_FOLDER/") }
+/// Other tabs and the workers change the login too, so what's in memory may be old.
+fn is_shared_now(path: str) -> bool { path.starts_with("$WEB_HOME/online/") }
+
+/// Whether memory has the newest of it. A worker starts with nothing there.
+fn in_memory(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { !is_shared_now(path) && std.sys.Fs.exists(path)? }
 
 /// Files that the player picked, or gets as a download, by name. They are never in the library, and never in memory as a whole.
 const OUTSIDE: str = "/outside/"
@@ -137,7 +188,14 @@ fn page_read(file: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 nee
 /// Files in memory that the browser also keeps. Runs stay out of memory, as there can be thousands: only their
 /// names are here, and the page has the bytes of the ones that are open.
 layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
-    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { saved(path)? }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path == PAGE_REPLIES { return taken(Browser.replies().to_u64()) }
+        if only_in_memory(path) { std.sys.Fs.read(path)? } else { saved(path)? }
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        if in_memory(path)? { std.sys.Fs.read_text(path)? } else { std.text.from_utf8(saved(path)?)? }
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { in_memory(path)? || !only_in_memory(path) && Browser.find(std.bytes.of_str(path)) >= 0.0 }
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         if by_name(path) && (how is .Read || how is .ReadNonBlock) { return page_open(path)? }
         std.sys.Fs.open(path, how)?
@@ -179,12 +237,18 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
         }
         let bytes = std.sys.Fs.read(from.display_safe())?
         if path == WEB_REPORT { Browser.report(bytes); std.sys.Fs.remove(from.display_safe())?; return }
-        page_kept(Browser.store(std.bytes.of_str(path), bytes), path)?
+        if path == PAGE_BOARD_JOB || path == PAGE_RUN_JOB {
+            Browser.hand(if path == PAGE_RUN_JOB { 1 } else { 0 }, bytes)
+            std.sys.Fs.remove(from.display_safe())?
+            return
+        }
+        if !only_in_memory(path) { page_kept(Browser.store(std.bytes.of_str(path), bytes), path)? }
         std.sys.Fs.rename_os(from, to)?
         if by_name(path) { std.sys.Fs.write(path, [])? }
     }
     fn remove(path: str) fails { std.sys.IoError } {
-        std.sys.Fs.remove(path)?
+        // Another tab may have made it.
+        if is_shared_now(path) { let _ = (try std.sys.Fs.remove(path)).ok() } else { std.sys.Fs.remove(path)? }
         page_kept(Browser.erase(std.bytes.of_str(path)), path)?
     }
     fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
@@ -198,30 +262,48 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
 /// Bring what the browser has kept into memory, or only the names of what can be large.
 fn unpack_home() needs { std.sys.Fs, Browser } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$WEB_HOME/runs")?
-    let bytes = Vec.filled<u8>(Browser.paths().to_u64(), 0)
-    Browser.take(mut bytes)
-    for path in std.text.from_utf8_lossy(bytes).lines() {
+    std.sys.Fs.make_dir_all(PAGE_FOLDER)?
+    for path in std.text.from_utf8_lossy(taken(Browser.paths().to_u64())).lines() {
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? WEB_HOME)?
         std.sys.Fs.write(path, if by_name(path) { [] } else { saved(path)? })?
     }
 }
 
-fn fetched(path: str) -> Vec<u8> needs { Browser } fails { Problem } {
-    let size = Browser.fetch(std.bytes.of_str(path))
-    let out = Vec.filled<u8>(std.f64.abs(size).to_u64(), 0)
-    Browser.take(mut out)
-    if size < 0.0 { fail Problem { message: std.text.from_utf8_lossy(out) } }
-    out
+fn fetched(path: str) -> Vec<u8> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random } fails { Problem } {
+    Online.open(WEB_HOME)?.send("GET", path, .None) catch {
+        Problem { message } => { fail Problem { message: message.clone() } }
+        std.sys.IoError { kind, .. } => { fail Problem { message: kind.message().clone() } }
+    }
 }
 
+/// What a worker of the page does until it's ended: the same as the threads of the installed game (`BoardQueue.serve` and `submit_runs`).
+fn web_serve() needs { Browser, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(PAGE_FOLDER)?
+    let q = BoardQueue.new()
+    defer { BoardQueue.release(move q) }
+    let server = try Online.open(WEB_HOME)
+    let known = Known {}
+    loop {
+        let raw = taken(Browser.job().to_u64())
+        if raw.is_empty() { return }
+        let job = std.json.decode_bytes<PageJob>(raw) ?? { continue }
+        if job.query is .Some(query) { send_reply(PageReply { board: .Some(query.answer(server)) }) }
+        if job.post is .Some(post) && server is .Ok(o) {
+            q.submit_job(o, Runs { folder: "$WEB_HOME/runs" }, post, mut known)
+            while q.posts.try_recv() is .Ok(reply) { send_reply(PageReply { post: .Some(reply.clone()) }) }
+        }
+    }
+}
+
+fn send_reply(r: PageReply) needs { Browser } { Browser.reply(std.bytes.of_str(std.json.encode(r))) }
+
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
+    let link = taken(Browser.linked().to_u64())
     let groups: Vec<GroupFile> = []
     let challenges: Vec<Challenge> = []
     let scenarios: Vec<SharedScenario> = []
     let problem = ""
     if !link.is_empty() {
-        Browser.take(mut link)
         let link = "breezyaim://${std.text.from_utf8_lossy(link)}"
         try {
             if linked_play(link) is .Some(to) {

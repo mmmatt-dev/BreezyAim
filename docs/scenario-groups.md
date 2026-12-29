@@ -30,7 +30,7 @@ A group of nothing but built-in scenarios gets its link at once. The link itself
 For any other group:
 
 - **Copy link** puts the group on our website and copies its address. The page lists the scenarios and opens the group in the desktop game or the browser version. This needs a [login](leaderboards.md), and shows your name, or your player number if you [hide it](accounts.md). You don't have to join the leaderboards. Anyone with the link can see the group. After you change it, click **Copy link** again to update what is behind the same link. **Stop sharing link** takes it down, but not out of the games of people who added it.
-- **Save file** makes a `.breezy` file in **BreezyAim scenarios** in your downloads and opens that folder. It needs no login or website. Your friend double-clicks it or drops it on the scenario browser. In the [browser version](playing.md#in-a-browser) it is a download, and that version can't make links yet.
+- **Save file** makes a `.breezy` file in **BreezyAim scenarios** in your downloads and opens that folder. It needs no login or website. Your friend double-clicks it or drops it on the scenario browser. In the [browser version](playing.md#in-a-browser) it is a download.
 
 Before it adds a group, the game shows what is new and asks. Your own groups and scenarios never wait for that: they are saved as soon as you make them.
 
@@ -45,7 +45,7 @@ To send just one scenario, see [sharing a scenario](#sharing-a-scenario).
 Select a scenario and click **Share** beside **Play**. The link opens it with your tuning in the desktop game or the browser version, whatever tuning the other person has saved. Their own tuning stays saved.
 
 - **Built-in scenarios:** the link is copied at once. It says everything itself, so there is no upload or login.
-- **Your own:** the dialog opens. **Copy link** puts the scenario on our website, which needs a [login](leaderboards.md) and shows your name, or your player number if you [hide it](accounts.md). If you're logged in already, the link is copied when the dialog opens. **Stop sharing link** takes it down, and **Save file** makes a `.json` file instead, without your tuning. The browser version can only make the file.
+- **Your own:** the dialog opens. **Copy link** puts the scenario on our website, which needs a [login](leaderboards.md) and shows your name, or your player number if you [hide it](accounts.md). If you're logged in already, the link is copied when the dialog opens. **Stop sharing link** takes it down, and **Save file** makes a `.json` file instead, without your tuning.
 - **The same run:** **Copy link** on a scorecard adds that run's seed, so the targets move the same way for both of you. The seed is for the first run only. Runs after that are random again.
 
 A link to your own scenario always leads to the version you shared. If you change the scenario and share it again, you get another link. Links that only differ in tuning or seed share one file.

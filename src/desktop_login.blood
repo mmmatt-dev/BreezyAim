@@ -1,8 +1,14 @@
+/// Logging in from the game's window: through a browser that comes back to the installed game, or a second window of the browser version.
 namespace aim
 
-/// Only the browser on this machine gets the ticket. Only this game knows the secret.
+/// Only the browser on this computer gets the ticket. Only this game knows the secret.
 /// With `link`, the login is added to the account that is logged in.
 @derive(Copy) struct BrowserLogin { steam: bool, link: bool = false }
+
+fn Online.window_login(o: Online, l: BrowserLogin, stop: std.sync.Atomic<bool>) -> Answer
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if std.os.target() is .Wasm { o.page_login(l)? } else { o.desktop_login(l, stop)? }
+}
 
 fn Online.desktop_login(o: Online, l: BrowserLogin, stop: std.sync.Atomic<bool>) -> Answer
         needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
@@ -15,6 +21,32 @@ fn Online.desktop_login(o: Online, l: BrowserLogin, stop: std.sync.Atomic<bool>)
     if l.link { o.begin_link(code, l.steam)? }
     open_page("${o.server}/login/desktop?code=$code&port=$port${if l.steam { "&with=steam" } else { "" }}${if l.link { "&link=1" } else { "" }}")?
     o.await_login(socket, secret, l.link, stop)?
+}
+
+/// The player is back from the provider. Without a `ticket`, the browser has it.
+priv fn Online.redeem(o: Online, secret: str, ticket: str, link: bool) -> Answer needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !link { return .Message { text: "Logged in as ${o.collect(secret, ticket)? ?? { fail Problem { message: "Login expired. Try again." } }}" } }
+    match o.finish_link(secret, ticket, .None)? {
+        .Waiting => { fail Problem { message: "Login expired. Try again." } }
+        .Added => Answer.Message { text: "Login added" }
+        .Merge { offer } => Answer.Merge { offer: offer.clone() }
+    }
+}
+
+/// The same in a browser tab. The page opens a window for it and waits until that says it's done. The ticket is then in a cookie, so only
+/// a game in the same browser can use it.
+fn Online.page_login(o: Online, l: BrowserLogin) -> Answer needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let secret = hex(random_bytes(32)?)
+    let code = sha(secret)
+    if l.link { o.begin_link(code, l.steam)? }
+    let cmd = std.sys.command("login")
+    for word in [code.clone(), "/login/web?code=$code${if l.steam { "&with=steam" } else { "" }}${if l.link { "&link=1" } else { "" }}"] { std.sys.arg(mut cmd, word) }
+    match std.sys.Process.run_status(cmd)?.status {
+        .Code(0) => o.redeem(secret, "", l.link)?
+        .Code(1) => .Message { text: "Login cancelled" }
+        .Code(2) => { fail Problem { message: "Your browser blocked the login window. Allow pop-ups here, then try again." } }
+        _ => { fail Problem { message: "Login didn't work. Try again." } }
+    }
 }
 
 fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, link: bool, stop: std.sync.Atomic<bool>) -> Answer
@@ -30,13 +62,7 @@ fn Online.await_login(o: Online, socket: std.os.Fd, secret: str, link: bool, sto
         defer std.sys.Net.close_quiet(move browser)
         let .Some(ticket) = callback_ticket(browser, code, stop) else { continue }
         if stop.load(.Acquire) { return .Message { text: "Login cancelled" } }
-        let done = if link {
-            match o.finish_link(secret, ticket, .None)? {
-                .Waiting => { fail Problem { message: "Login expired. Try again." } }
-                .Added => Answer.Message { text: "Login added" }
-                .Merge { offer } => Answer.Merge { offer: offer.clone() }
-            }
-        } else { Answer.Message { text: "Logged in as ${o.collect(secret, ticket)? ?? { fail Problem { message: "Login expired. Try again." } }}" } }
+        let done = o.redeem(secret, ticket, link)?
         let body = "That's done. Return to BreezyAim. You can close this tab."
         let _ = (try std.sys.Net.send(browser, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))).ok()
         return done

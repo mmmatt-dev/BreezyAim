@@ -4,6 +4,8 @@ You don't need an account to play. Runs, scores and settings are saved on your c
 
 Open the **Leaderboard** tab in the scenario browser to log in. **Account** then appears at the bottom of it, where you can join or leave the leaderboards, hide your name, see and delete your scores, export your data or delete your account. The website has the same explanation for players at `/privacy`.
 
+All of this works the same in the [browser version](playing.md#in-a-browser). "This computer" then means that browser, which has its own runs and its own login. **Export** downloads one `.zip` there.
+
 ## What goes where
 
 | | On the server | Public |
@@ -91,6 +93,17 @@ Logging in used to start uploads. After the upgrade those accounts count as **no
 - `deleted_scores` has the score to beat. `refused_runs` and `banned_logins` have the hashes that moderation leaves behind.
 - Replay files and database rows can't be deleted in one step. A file is listed in `trash` before its run is stored and again before it goes, and later requests delete what is left over.
 - The game keeps its copy of the choice in its `online` folder, for one login. A login that the server no longer accepts is forgotten.
+
+### Sessions in the browser version
+
+The installed game keeps a token that lasts until the player logs out. A web page shouldn't hold one, so the browser version gets a session instead (`server/src/sessions.ts`):
+
+- The token is in an `HttpOnly`, `SameSite` cookie that no script can read. The game only gets the session's ID, a hash of that token, and sends it in the `X-BreezyAim-Session` header. The server wants both, so another site can't make requests as the player, and the ID is worthless without the cookie.
+- It lasts 90 days from the last time the game asked about the account. `tokens.expires` says when it ends, and is NULL for the installed game.
+- The login opens in a window of its own at `/login/web`. The page there puts a one-time ticket in another cookie, tells the game on a `BroadcastChannel` that it's done, and closes. Only the browser that logged in, with the game that started it, can redeem that ticket. Adding a login goes the same way.
+- After an expired session or **Log out everywhere** elsewhere, the game says that the login has ended and asks for a new one. Runs stay.
+- Logging out offline forgets the session in the browser at once. The server's side of it, useless without the ID, goes at the next login or when it expires.
+- Tabs share the login, so logging out in one counts for all of them.
 
 ## Several logins
 

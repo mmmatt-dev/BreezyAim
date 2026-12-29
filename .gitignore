@@ -5,3 +5,4 @@
 *.sce
 *.aat
 !/tests/runs/*.aat
+.wrangler/

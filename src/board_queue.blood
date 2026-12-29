@@ -1,8 +1,11 @@
-/// What a desktop session asks the server: one worker reads scores, another submits runs and a third looks for a new version once.
-/// None of them touches the game or window.
+/// What the game asks the server in the background: one worker reads scores, another submits runs and a third looks for a new version once.
+/// None of them touches the game or window. A browser tab has no threads, so there `relay` passes the same jobs to workers that the page
+/// starts when there is something to do (`web.blood`).
 namespace aim
 
+@derive(std.Json)
 struct BoardQuery { ticket: u64, id: str, published: Option<Vec<str>> }
+@derive(std.Json)
 struct BoardReply {
     ticket: u64, ids: Vec<str> = [], board: Option<Board> = .None, error: str = ""
 }
@@ -31,19 +34,48 @@ fn BoardQueue.serve(q: BoardQueue, server: Result<Online, Problem>) needs { std.
         // Skip intermediate selections when the player moves quickly through the list.
         while q.requests.try_recv() is .Ok(next) { query = next.clone() }
         if q.requests.is_closed() { return }
-        let reply = try {
-            let .Ok(o) = server else { fail Problem { message: "Check the leaderboard server address." } }
-            let ids = query.published ?? o.published()?
-            let board: Option<Board> = if ids.contains(query.id) {
-                .Some(read_board(o.send("GET", "/api/boards/${query.id}", .None)?, query.id)?)
-            } else { .None }
-            BoardReply { ticket: query.ticket, ids: ids, board: board }
-        } catch {
-            Problem { message } => BoardReply { ticket: query.ticket, error: message.clone() }
-            std.sys.IoError { kind, .. } => BoardReply { ticket: query.ticket, error: kind.message().clone() }
-        }
-        let _ = q.replies.try_send(move reply)
+        let _ = q.replies.try_send(query.answer(server))
     }
+}
+
+fn BoardQuery.answer(query: BoardQuery, server: Result<Online, Problem>) -> BoardReply needs { std.sys.Process, std.sys.Random, std.sys.Fs } {
+    try {
+        let .Ok(o) = server else { fail Problem { message: "Check the leaderboard server address." } }
+        let ids = query.published.clone() ?? o.published()?
+        let board: Option<Board> = if ids.contains(query.id) {
+            .Some(read_board(o.send("GET", "/api/boards/${query.id}", .None)?, query.id)?)
+        } else { .None }
+        BoardReply { ticket: query.ticket, ids: ids, board: board }
+    } catch {
+        Problem { message } => BoardReply { ticket: query.ticket, error: message.clone() }
+        std.sys.IoError { kind, .. } => BoardReply { ticket: query.ticket, error: kind.message().clone() }
+    }
+}
+
+/// What goes to a worker of the page, and what comes back. `lost` is a job whose worker couldn't start, for example offline.
+@derive(std.Json)
+struct PageJob { query: Option<BoardQuery> = .None, post: Option<PostJob> = .None }
+@derive(std.Json)
+struct PageReply { board: Option<BoardReply> = .None, post: Option<PostReply> = .None, lost: Option<PageJob> = .None }
+
+/// Give new jobs to the page's workers and take in what they have answered. Does nothing outside a browser tab, where threads do this.
+fn BoardQueue.relay(q: BoardQueue) needs { std.sys.Fs } {
+    if !(std.os.target() is .Wasm) { return }
+    let newest: Option<BoardQuery> = .None
+    while q.requests.try_recv() is .Ok(query) { newest = .Some(query.clone()) }
+    if newest is .Some(query) { let _ = (try std.sys.Fs.write_atomic(PAGE_BOARD_JOB, std.json.encode(PageJob { query: .Some(query.clone()) }))).ok() }
+    while q.jobs.try_recv() is .Ok(job) { let _ = (try std.sys.Fs.write_atomic(PAGE_RUN_JOB, std.json.encode(PageJob { post: .Some(job.clone()) }))).ok() }
+    let raw = (try std.sys.Fs.read(PAGE_REPLIES)).ok() ?? { return }
+    for line in std.text.from_utf8_lossy(raw).lines() { if (try std.json.decode<PageReply>(line)) is .Ok(reply) { q.take_reply(reply) } }
+}
+
+fn BoardQueue.take_reply(q: BoardQueue, r: PageReply) {
+    if r.board is .Some(b) { let _ = q.replies.try_send(b.clone()) }
+    if r.post is .Some(p) { let _ = q.posts.try_send(p.clone()) }
+    let .Some(job) = r.lost else { return }
+    let why = "Can't reach the leaderboard server. Check your connection"
+    if job.query is .Some(query) { let _ = q.replies.try_send(BoardReply { ticket: query.ticket, error: why.clone() }) }
+    if job.post is .Some(post) && !post.run.is_empty() { let _ = q.posts.try_send(PostReply { run: post.run.clone(), post: Post { state: .Failed, text: why.clone() } }) }
 }
 
 fn Rankings.fetch(mut r: Rankings, q: BoardQueue, id: str, refresh: bool) needs { std.sys.Clock } {
@@ -82,7 +114,15 @@ fn Rankings.receive(mut r: Rankings, q: BoardQueue) -> bool needs { std.sys.Cloc
 
 /// Only wake on a timer while the player can see that something is on its way.
 fn Game.board_event(mut g: Game, q: BoardQueue, waiting: bool) -> screen.Event needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    q.relay()
     if g.shelf.board.collect(q) { return .Redraw }
+    // The page wakes the game with a redraw when a worker has answered.
+    if std.os.target() is .Wasm {
+        if g.shelf.board.receive(q) { return .Redraw }
+        let e = g.wait()?
+        if e is .Redraw { q.relay(); g.shelf.board.receive(q); g.shelf.board.collect(q) }
+        return e
+    }
     loop {
         if g.shelf.board.receive(q) || g.shelf.board.collect(q) || g.shelf.hear_of_update(q) { return .Redraw }
         if !waiting && !g.shelf.looking { return g.wait()? }

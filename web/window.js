@@ -56,8 +56,10 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
 
     // The size, in the screen's own pixels.
 
-    let density = devicePixelRatio
-    new ResizeObserver(([entry]) => {
+    let density = devicePixelRatio, stopped = false, resized = null
+    function fit(entry) {
+        // A new size clears the canvas, so leave it until the game can draw again.
+        if (stopped) { resized = entry; return }
         const box = entry.devicePixelContentBoxSize?.[0]
         const w = Math.max(1, box ? box.inlineSize : Math.round(entry.contentRect.width * devicePixelRatio))
         const h = Math.max(1, box ? box.blockSize : Math.round(entry.contentRect.height * devicePixelRatio))
@@ -66,7 +68,15 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
         canvas.width = w
         canvas.height = h
         push(REDRAW, 0, 0, 0, 0, 0)
-    }).observe(canvas)
+    }
+    new ResizeObserver(([entry]) => fit(entry)).observe(canvas)
+    function still(on) {
+        stopped = on
+        if (!on && resized) fit(resized)
+        resized = null
+    }
+    /** Something came in for the game, which looks for it on a redraw. A run in progress doesn't have to know. */
+    const nudge = () => { if (!grabbed) push(REDRAW, 0, 0, 0, 0, 0) }
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * density))
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * density))
 
@@ -262,8 +272,6 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     channel.port1.onmessage = spin
 
     const calls = {
-        aim_web_now: () => performance.now() * MS,
-        aim_web_sleep: ms => new Promise(go => setTimeout(go, ms)),
         aim_web_wait: ms => count ? undefined : new Promise(go => { wake = go; if (ms >= 0) alarm = setTimeout(rouse, ms) }),
         aim_web_frame: () => new Promise(go => {
             turn = go
@@ -307,5 +315,5 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
             gl.flush()
         },
     }
-    return { calls, gl, direct }
+    return { calls, gl, direct, still, wake: nudge }
 }

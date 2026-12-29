@@ -12,6 +12,7 @@ import { profile, profilePage } from './profile'
 import { MOST_BYTES, readReplay } from './replay'
 import { aboutRun, dropRuns, emptyTrash, KEPT, pickBest, replay, runDetails } from './runs'
 import { postScenario, scenarioPage } from './scenarios'
+import { endSession, keepSession } from './sessions'
 import { stats } from './stats'
 import { report, visit } from './usage'
 
@@ -256,11 +257,11 @@ async function route(request: Request, env: Env): Promise<Response> {
                 LEFT JOIN deleted_scores d ON d.board = b.id AND d.player = ?1`).bind(player.id).all<{ id: string, score: number | null, deleted: number }>()
             return json(results.map(({ deleted, ...best }) => deleted ? { ...best, deleted: true } : best), { 'cache-control': 'private, no-store' })
         }
-        case 'GET me': return me(request, env)
+        case 'GET me': return keepSession(request, await me(request, env), env)
         case 'PATCH me': return change(request, env)
         // Games from before accounts could be deleted log out with this, so it can never mean more.
-        case 'DELETE me': return logout(request, env)
-        case 'DELETE logins': return logoutEverywhere(request, env)
+        case 'DELETE me': return endSession(request, logout(request, env))
+        case 'DELETE logins': return endSession(request, logoutEverywhere(request, env))
         case 'POST link': return beginLink(request, env)
         case 'POST links': return finishLink(request, env)
         case 'DELETE links': return unlink(request, env)
@@ -270,7 +271,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'POST scores/id/restore': if (isBoard) return restoreScore(request, env, id); break
         case 'GET account': return exportAccount(request, env)
         case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownFile(request, env, id); break
-        case 'DELETE account': return deleteAccount(request, env)
+        case 'DELETE account': return endSession(request, deleteAccount(request, env))
         case 'GET boards': return boards(env)
         case 'GET boards/id': if (isBoard) return board(id, url, env); break
         case 'GET boards/id/scene': if (isBoard) return scene(id, env); break

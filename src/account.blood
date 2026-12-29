@@ -176,7 +176,9 @@ const EXPORT_FOLDER: str = "BreezyAim account"
 struct Exported { path: str, replays: u64 }
 
 /// Where an export goes if the player doesn't say.
-fn Online.export_folder(o: Online) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { "${download_folder(o.home, EXPORT_FOLDER, "account")}/${run_stamp()[..15]}" }
+fn Online.export_folder(o: Online) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if std.os.target() is .Wasm { PAGE_EXPORT.clone() } else { "${download_folder(o.home, EXPORT_FOLDER, "account")}/${run_stamp()[..15]}" }
+}
 
 /// Save everything the server has about the player in a new folder that only they can read.
 fn Online.export(o: Online, folder: str) -> Exported needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
@@ -216,6 +218,25 @@ fn Online.export(o: Online, folder: str) -> Exported needs { std.sys.Fs, std.sys
     let text = std.text.from_utf8_lossy(raw)
     write_private("$folder/account.json", std.bytes.of_str(std.json.format_pretty(text) ?? text))?
     Exported { path: std.path.resolve(folder)?, replays: count }
+}
+
+/// The same as one file, for a browser tab, which can only download. The folder stays in memory.
+fn Online.export_zip(o: Online, folder: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    defer { let _ = (try std.sys.Fs.remove_tree(folder)).ok() }
+    o.export(folder)?
+    let path = "$folder/all.zip"
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    try {
+        let zip = ZipOut {}
+        zip.put(file, "account.json", std.sys.Fs.read("$folder/account.json")?, true)?
+        for part in ["replays", "groups", "scenarios"] {
+            if !std.sys.Fs.exists("$folder/$part")? { continue }
+            for item in std.sys.Fs.list("$folder/$part")? { zip.put(file, "$part/${item.name}", std.sys.Fs.read("$folder/$part/${item.name}")?, false)? }
+        }
+        zip.finish(file)?
+    } catch { std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } } }
+    std.sys.AtomicFile.commit(move file)?
+    std.sys.Fs.read(path)?
 }
 
 /// Delete the account on the server, then forget the login here. `a` is whose the player was shown.

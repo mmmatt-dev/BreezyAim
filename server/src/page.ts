@@ -18,7 +18,7 @@ export function page(title: string, body: string, status = 200, headers: Record<
     return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><link rel="stylesheet" href="/style.css">${head}${NAV}<main><h1>${title}</h1>${body}</main></html>`, {
         status, headers: {
             'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
-            'content-security-policy': head.includes(COUNTED) ? SCRIPTED : CSP, ...headers,
+            'content-security-policy': head.includes('<script') ? SCRIPTED : CSP, ...headers,
         },
     })
 }

@@ -1,19 +1,18 @@
 /** /stats: what `usage.ts` has added up, for admins. They log in with Discord in the browser, which gives that browser a cookie that opens only this page. */
 import { escape, page, SCRIPTED } from './page'
+import { cookie, readCookie } from './sessions'
 import { dayOf, FEATURES, PAGES, SCENARIOS, SYSTEMS } from './usage'
 
 const DAY = 86_400_000
 const RANGES = [7, 30, 90, 365]
 const STAY = 30 * DAY
-const cookieName = (url: URL) => url.protocol === 'https:' ? '__Host-stats' : 'stats'
 const isAdmin = (account: string, env: Env) => env.ADMINS.split(/\s+/).includes(account)
 
 const signingKey = (env: Env, use: 'sign' | 'verify') => crypto.subtle.importKey('raw', new TextEncoder().encode(`stats:${env.DISCORD_CLIENT_SECRET}`), { name: 'HMAC', hash: 'SHA-256' }, false, [use])
-const cookie = (url: URL, value: string, seconds: number) => `${cookieName(url)}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${seconds}${url.protocol === 'https:' ? '; Secure' : ''}`
 
 /** Whether this browser has logged in as someone who is still an admin. */
 async function allowed(request: Request, url: URL, env: Env) {
-    const value = request.headers.get('cookie')?.split('; ').find(c => c.startsWith(`${cookieName(url)}=`))?.slice(cookieName(url).length + 1)
+    const value = readCookie(request, 'stats')
     const [, account, until, signed] = value?.match(/^(\d{1,20})\.(\d{13})\.([0-9a-f]{64})$/) ?? []
     // Without the secret, anyone could sign.
     if (!account || !until || !signed || !env.DISCORD_CLIENT_SECRET || Number(until) < Date.now() || !isAdmin(account, env)) return false
@@ -28,7 +27,7 @@ export async function enter(account: string, url: URL, env: Env, clear: string) 
     const signed = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(env, 'sign'), new TextEncoder().encode(text)))
     const headers = new Headers({ location: '/stats', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
     headers.append('set-cookie', clear)
-    headers.append('set-cookie', cookie(url, `${text}.${Array.from(signed, byte => byte.toString(16).padStart(2, '0')).join('')}`, STAY / 1000))
+    headers.append('set-cookie', cookie(url, 'stats', `${text}.${Array.from(signed, byte => byte.toString(16).padStart(2, '0')).join('')}`, STAY / 1000))
     return new Response(null, { status: 302, headers })
 }
 
@@ -109,7 +108,7 @@ export async function stats(request: Request, url: URL, env: Env): Promise<Respo
     switch (`${request.method} ${url.pathname}`) {
         case 'GET /stats': return await allowed(request, url, env) ? dashboard(url, env)
             : page('Usage', '<p>This page is for BreezyAim’s admins.</p><p><a class="button" href="/login?for=stats">Log in with Discord</a></p>', 401, HEADERS, HEAD)
-        case 'POST /stats/logout': return new Response(null, { status: 303, headers: { location: '/stats', 'cache-control': 'no-store', 'set-cookie': cookie(url, '', 0) } })
+        case 'POST /stats/logout': return new Response(null, { status: 303, headers: { location: '/stats', 'cache-control': 'no-store', 'set-cookie': cookie(url, 'stats', '') } })
         default: return null
     }
 }
