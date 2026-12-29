@@ -162,7 +162,7 @@ test "the account page joins, hides the name, deletes a score and deletes the ac
                 g.typed.push(p.press(200.0, 190.0))
                 // Hide the name, delete the one score, go back, then delete the account but only on the second question.
                 g.typed.push(p.press_row(1))
-                g.typed.push(p.press_row(3))
+                g.typed.push(p.press_row(4))
                 g.typed.push(p.press_row(0))
                 g.typed.push(p.press(230.0, 190.0))
                 g.typed.push(key(ESCAPE))
@@ -179,6 +179,31 @@ test "the account page joins, hides the name, deletes a score and deletes the ac
         // Nothing of the login is left on this computer either.
         assert std.sys.Fs.list("$home/online")?.is_empty()
     } }
+}
+
+test "a profile is made public only after a yes, and its link can be copied and turned off" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("profile")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let public_ = TAKES_PART.replace("\"anonymous\"", "\"profile\":true,\"anonymous\"")
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let asked = with_server(listening()?, home, "", [TAKES_PART.clone(), TAKES_PART.clone(), public_.clone(), public_.clone(), public_.clone(), TAKES_PART.clone(), TAKES_PART.clone(), public_.clone(), public_]) { o =>
+                join_as(o, "a", "")?
+                let g = Game.open(plain_look())?
+                let p = page_place(g.canvas)
+                // Back out, then make it public, copy the link and turn it off again.
+                g.typed = [p.press_row(3), key(ESCAPE), p.press_row(3), p.press(230.0, 190.0), p.press_row(3), p.press(290.0, 190.0), p.press_row(3), p.press(180.0, 190.0), key(ESCAPE)]
+                g.account_page(o)?
+                assert g.clip == "${o.server}/players/7"
+                let status = json(o.account_command("account", json("{\"profile\":true}"))?)
+                assert text_arg(status, "profile") == .Some("${o.server}/players/7")
+            }
+            let changes = asked.filter { a => a.starts_with("PATCH") }
+            assert changes.len() == 3
+        }
+    } }
+    for good in ["12", "https://breezyaim.com/players/12", "$OLD_SERVER/players/12", "http://localhost:1/players/12"] { assert profile_id(good, "http://localhost:1") == .Some("12") }
+    for bad in ["", "0", "12/ban", "1a", "https://example.org/players/12", "https://breezyaim.com/players/", "1234567890123456"] { assert profile_id(bad, "http://localhost:1").is_none() }
 }
 
 test "an export has the account and each replay, and never leaves half of one" {

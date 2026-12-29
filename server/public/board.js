@@ -1,9 +1,9 @@
+import { scoreText, sort } from '/boards.js'
+
 const by = id => document.getElementById(id)
 const types = by('types'), levels = by('levels'), name = by('name'), status = by('status'), empty = by('empty'), table = by('table'), entries = by('entries'), help = by('help')
 const search = by('search'), find = by('find'), none = by('none')
 
-/** As in the game's scenario list. A name without a level is the Normal one. */
-const LEVELS = ['Novice', 'Easy', 'Normal', 'Hard']
 /** Our own scenarios come first, in the game's order. Any others follow by name. */
 const ABOUT = {
     Snapglide: 'Snap back after each turn.',
@@ -24,21 +24,8 @@ async function get(path) {
     return value
 }
 
-/** Boards by type, each with its level. The newest of several with one name keeps the plain label. */
-function sort(boards) {
-    const found = new Map()
-    for (const board of boards) {
-        const level = LEVELS.find(l => board.name.endsWith(` ${l}`)) ?? 'Normal'
-        const type = board.name.endsWith(` ${level}`) ? board.name.slice(0, -level.length - 1) : board.name
-        if (!found.has(type)) found.set(type, [])
-        const group = found.get(type), taken = label => group.some(b => b.label === label)
-        let label = level
-        const newest = group.find(b => b.label === level)
-        if (newest && newest.duration_ms !== board.duration_ms) label = `${level} ${board.duration_ms / 1000}s`
-        for (let n = 2, plain = label; taken(label); n++) label = `${plain} (${n})`
-        group.push({ ...board, type, level, label, title: label === level ? board.name : `${type} ${label}` })
-    }
-    for (const group of found.values()) group.sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level))
+/** Our own first, then the others by name. */
+function inOrder(found) {
     const known = Object.keys(ABOUT), place = type => known.includes(type) ? known.indexOf(type) : known.length
     return new Map([...found].sort(([a], [b]) => place(a) - place(b) || a.localeCompare(b)))
 }
@@ -69,11 +56,12 @@ function choose(board) {
 }
 
 function row(entry, unit) {
-    const score = unit === 'percent' ? `${entry.score.toFixed(2)}%` : entry.score.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
     const rank = make('span', { className: 'rank' }, entry.rank)
     rank.dataset.rank = entry.rank
+    // Only for players who made their profile public.
+    const player = entry.profile ? make('a', { href: `/players/${entry.player_id}` }, entry.player) : entry.player
     return make('tr', {},
-        make('td', {}, rank), make('td', {}, entry.player), make('td', { className: 'score' }, score),
+        make('td', {}, rank), make('td', {}, player), make('td', { className: 'score' }, scoreText(entry.score, unit)),
         make('td', { className: 'date' }, new Date(entry.at).toLocaleDateString(undefined, { dateStyle: 'medium' })),
         make('td', {},
             make('a', { className: 'button', href: `/replay/?run=${entry.run}`, ariaLabel: `Watch ${entry.player}’s replay in the browser` }, 'Watch'),
@@ -116,7 +104,7 @@ function open() {
 }
 
 try {
-    sorted = sort(await get('/api/boards'))
+    sorted = inOrder(sort(await get('/api/boards')))
     if (sorted.size) {
         types.replaceChildren(...[...sorted.keys()].map(type => {
             const link = make('a', {}, make('strong', {}, type), ...ABOUT[type] ? [make('span', {}, ABOUT[type])] : [])

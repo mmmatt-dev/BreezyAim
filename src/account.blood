@@ -21,7 +21,24 @@ struct Account {
     /// When they chose. Another value means a new choice, maybe on another computer.
     chosen: Option<u64> = .None
     anonymous: bool = false, shown_as: str = ""
+    /// Whether they have a public page with all their leaderboard scores.
+    profile: bool = false
     logins: Vec<Linked> = [], name_from: str = ""
+}
+
+/// Shown before a profile is turned on.
+const PROFILE_NOTICE: str = "Anyone can open a page with your best score on each leaderboard, your ranks there and links to the replays.\nIt shows the same name as the leaderboards, which link to it. Runs that aren't on a leaderboard never appear."
+
+/// The address stays the same when the player's name changes.
+fn Online.profile_page(o: Online, a: Account) -> str { "${o.server}/players/${a.player_id}" }
+
+/// The player that an ID or a profile's address names.
+fn profile_id(wanted: str, server: str) -> Option<str> {
+    let id = wanted.clone()
+    for page in ["$server/players/", "$SERVER/players/", "$OLD_SERVER/players/"] { if wanted.starts_with(page) { id = wanted[page.len()..].clone() } }
+    if id.is_empty() || id.len() > 15 || id.starts_with("0") { return .None }
+    for i in 0..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return .None } }
+    .Some(id)
 }
 
 /// What this computer knows about the choice, for one login.
@@ -219,6 +236,8 @@ struct AccountStatus {
     @std.Json(omit_empty: true) login_with: Option<Vec<str>> = .None
     @std.Json(omit_empty: true) leaderboards: Option<str> = .None
     @std.Json(omit_empty: true) shown_as: Option<str> = .None
+    /// The address of their public page, or off.
+    @std.Json(omit_empty: true) profile: Option<str> = .None
     /// Which runs on this computer can go up.
     @std.Json(omit_empty: true) sends: Option<str> = .None
     @std.Json(omit_empty: true) uploaded: Option<u64> = .None
@@ -232,6 +251,7 @@ fn Online.status(o: Online, a: Account, uploaded: Option<u64>) -> str needs { st
         logged_in: true, player: .Some(a.player.clone()), login_with: .Some(a.providers.clone()), shown_as: .Some(a.shown_as.clone()), uploaded: uploaded
         leaderboards: .Some(if a.leaderboards is .Some(on) { if on { "on" } else { "off" } } else { "not chosen" })
         sends: .Some(if !c.takes_part() { "nothing" } else if c.since.is_empty() { "saved and new personal bests" } else { "personal bests among runs finished since ${stamp_text(c.since)} UTC" })
+        profile: .Some(if a.profile { o.profile_page(a) } else { "off" })
         banned: if a.banned { .Some(true) } else { .None }
         about: if a.leaderboards == .Some(true) { PUBLIC_NOTICE.replace("\n", " ") } else { LOGIN_NOTICE.replace("\n", " ") }
     })
@@ -251,6 +271,7 @@ fn Online.account_command(o: Online, name: str, args: std.json.Value) -> str
             if o.login_id()?.is_empty() { return std.json.encode(AccountStatus { logged_in: false, about: LOGIN_NOTICE.replace("\n", " ") }) }
             if text_arg(args, "name_from") is .Some(from) { let _ = o.change("{\"name_from\":${std.json.encode(from)}}")? }
             if args.get_view("anonymous").is_some() { let _ = o.change("{\"anonymous\":${flag(args, "anonymous")}}")? }
+            if args.get_view("profile").is_some() { let _ = o.change("{\"profile\":${flag(args, "profile")}}")? }
             o.status(o.account()?, .None)
         }
         "join-leaderboards" => {
