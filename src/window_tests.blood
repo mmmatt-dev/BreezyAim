@@ -2318,7 +2318,7 @@ test "browser search, named copies, groups and settings survive a session" {
     } }
 }
 
-fn Game.results(mut g: Game, r: Results, mut chart: Chart) -> After needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+fn Game.results(mut g: Game, r: Results, mut chart: Chart) -> After needs { std.sys.Env, Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     g.results_with(r, mut chart, q)?

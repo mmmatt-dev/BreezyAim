@@ -754,7 +754,7 @@ fn Game.smooth(mut g: Game, mut chart: Chart, r: Results, sd: u64) {
     chart.fit(r.graph(), sd)
 }
 
-fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -> After needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -> After needs { std.sys.Env, Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
     g.title("BreezyAim / Results")
     let hot = Act.None
     let cursor: Option<u64> = .None

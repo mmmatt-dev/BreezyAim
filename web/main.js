@@ -25,6 +25,15 @@ function stop(title, text) {
 
 const lines = []
 
+/** What became of the last usage report, as `Browser.reported` in src/web.blood numbers it. */
+let reported = 0
+async function report(body, wake) {
+    if (navigator.globalPrivacyControl || navigator.doNotTrack === '1') return
+    reported = 1
+    try { reported = (await fetch('/api/usage', { method: 'POST', body, credentials: 'omit', keepalive: true })).ok ? 0 : 2 } catch { reported = 2 }
+    if (reported === 2) wake()
+}
+
 /** Wait for what the player may give up on with Escape. The picture stays as it is meanwhile, because the game can't draw another. */
 async function patient(page, act) {
     const gone = new AbortController(), key = e => { if (e.key === 'Escape') gone.abort() }
@@ -74,7 +83,8 @@ async function start() {
         aim_web_show: (at, n) => { window.open(text(at, n), '_blank', 'noopener') },
         aim_web_hand: (lane, at, n) => away.hand(lane, text(at, n)),
         aim_web_replies: () => held(away.take()),
-        aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
+        aim_web_report: (at, n) => { report(text(at, n), page.wake) },
+        aim_web_reported: () => reported || (navigator.onLine ? 0 : 3),
     }, 'aim_web_run')
     if (!fine && /No space left/.test(lines.at(-1))) return stop('This browser has no more room', 'The last thing could not be saved, but everything before it is. Make room on the disk, then reload. Under Files you can back up what you have.')
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')

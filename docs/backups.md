@@ -21,7 +21,7 @@ Choose **Restore a backup** and pick one, or drop the file on the page. You can 
 - **Everything else** that you don't have is added. Where the two differ, choose **Keep mine** or **Use backup's**. Before using the backup's, the game saves a backup of yours, without the runs, in the `backups` folder of your data.
 - **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one.
 
-Settings count as one thing, so you get either all of yours or all of the backup's. Your sensitivity, DPI, keys and colours go with you.
+Settings count as one thing, so you get either all of yours or all of the backup's. Only usage stats that you turned off stay off. Your sensitivity, DPI, keys and colours go with you.
 
 If the game or the computer stops halfway, nothing is lost. **Your data** then offers to finish. Restoring the same backup again does the same.
 

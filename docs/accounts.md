@@ -47,7 +47,7 @@ A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [
 
 ## Leaving, deleting and exporting
 
-- **Turn off** stops uploads at once, even offline. The server hides your scores and replays but keeps them. If it can't be reached, the page says that they are still public, and the game tries again the next time it opens.
+- **Turn off** stops uploads at once, even offline. The server hides your scores and replays but keeps them. If it can't be reached, the page says that they are still public, and the game tries again the next time it opens or when you log out. If you log out while it still can't be reached, the page says so, and you have to log in again to turn them off.
 - **Delete** removes all your runs and replays on that leaderboard, so that an older score doesn't take the place of the one you deleted. The server remembers the score to beat. No computer or version of the game can upload the same or a lower one, but a better one goes up as usual if you still take part. **Restore** forgets it, and your saved best can go up again.
 - **Export** saves `account.json`, your replays and your shared groups and scenarios in a new folder in your downloads. If any part fails, it leaves nothing behind.
 - **Delete account** removes the player, logins, scores, choices, replays, shared groups and shared scenarios. Logging in the same way later starts a new, empty one that hasn't joined.

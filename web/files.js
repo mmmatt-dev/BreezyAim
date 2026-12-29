@@ -94,11 +94,31 @@ async function* loose(list) {
 /** Larger files than any of these are something else, and stay unread. */
 const MOST = 64 << 20
 
+const LOGIN = /^\/aim\/online\/.*\.account$/
+
+/** Runs from outside were never meant for the leaderboards, so if `run` could go up, only runs from now on count: `hold_uploads` in
+ *  `src/restore.blood`. Returns the time in a run's ID that anything older is held back from, and whether that changed something. */
+async function holdUploads(run) {
+    const at = run.slice(0, 22), now = `${new Date().toISOString().replace(/[-:.Z]/g, '')}000Z`
+    // From a computer whose clock was ahead.
+    const since = at >= now ? `${at}+` : now
+    let held = false
+    for (const path of (await list()).filter(p => LOGIN.test(p))) {
+        let choice
+        try { choice = JSON.parse(text(await read(path))) } catch { continue }
+        if (!choice?.login || choice.since && at < choice.since) continue
+        await store(path, new TextEncoder().encode(JSON.stringify({ ...choice, since })))
+        held = true
+    }
+    return { since, held }
+}
+
 /** Take runs and scenarios from outside, also out of a tar. The game imports scenarios and groups when it starts. A run needs the scenario it was
  *  played on, from `runs/scenarios`, and `alone` lists those without. What is here already stays: `had` counts runs that are the same, and
- *  `differ` lists other ones with the same name. `later` has backups and shared replays, which `web/shelf.js` opens. */
+ *  `differ` lists other ones with the same name. `held` says that personal bests among them won't be uploaded by themselves. `later` has backups and shared replays, which `web/shelf.js` opens. */
 export async function add(list) {
-    const said = { runs: 0, had: 0, scenarios: 0, groups: 0, alone: [], differ: [], refused: [], later: [] }
+    const said = { runs: 0, had: 0, scenarios: 0, groups: 0, alone: [], differ: [], refused: [], later: [], held: false }
+    let since = ''
     list = [...list]
     // The scenarios first, wherever they are, because the runs need them.
     for await (const { name: path, size, bytes, file } of loose(list)) {
@@ -123,7 +143,12 @@ export async function add(list) {
         if (!about_) said.refused.push(name)
         else if (mine) { if (same(mine, raw)) said.had++; else said.differ.push(name) }
         else if (about_.scene && !await read(sceneOf(about_.scene))) said.alone.push(name)
-        else { await store(RUNS + name, raw); said.runs++ }
+        else {
+            // Before the run can be found by something that uploads personal bests.
+            if (name.slice(0, 22) >= since) { const now = await holdUploads(name); since = now.since; said.held ||= now.held }
+            await store(RUNS + name, raw)
+            said.runs++
+        }
     }
     return said
 }

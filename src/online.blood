@@ -163,18 +163,26 @@ fn Online.collect(o: Online, secret: str, ticket: str) -> Option<str> needs { st
     .Some(text_arg(said, "player") ?? "")
 }
 
-fn Online.logout(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+fn Online.logout(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let shown = false
     if std.sys.Fs.exists(o.token_path())? {
+        // Only this login can still tell the server that the player left.
+        if o.choice().leaving { let told: Option<Account> = try o.account(); shown = told.is_none() && o.choice().leaving }
         // Forget it here even if the server can't be told.
         let _told: Option<std.json.Value> = try o.ask("DELETE", "/api/me", .None)
     }
     o.forget()?
-    "{\"logged_in\":false}"
+    if shown { "{\"logged_in\":false,\"note\":\"$STILL_PUBLIC\"}" } else { "{\"logged_in\":false}" }
 }
 
+/// The player left the leaderboards and logged out without a connection, so the server never heard of it.
+const STILL_PUBLIC: str = "Your scores are still public. Log in again to turn the leaderboards off."
+
+
 /// End every login of this account, on all computers. Unlike `logout`, this has to reach the server.
-fn Online.logout_everywhere(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+fn Online.logout_everywhere(o: Online) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Problem, std.sys.IoError } {
     o.need_login()?
+    if o.choice().leaving { let _ = o.account()? }
     let _ = o.ask("DELETE", "/api/logins", .None)?
     o.forget()?
     "{\"logged_in\":false,\"everywhere\":true}"
