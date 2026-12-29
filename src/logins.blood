@@ -53,7 +53,7 @@ fn Online.unlink(o: Online, steam: bool) -> Account needs { std.sys.Fs, std.sys.
 fn MergeOffer.lines(m: MergeOffer) -> Vec<str> {
     ["That account is called ${m.player} and has scores on ${m.scores} ${if m.scores == 1 { "leaderboard" } else { "leaderboards" }}."
         "Its login and scores move into this account, and the other account is gone. This can't be undone."
-        "If the other account hides its name or scores, this one will too."]
+        "If the other account hides its name or scores, or has scores but no public profile, this one will too."]
 }
 
 /// Add a login from the command line. The player confirms the code in the browser.
