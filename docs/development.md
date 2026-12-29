@@ -109,7 +109,7 @@ python3 tools/web.py --no-serve   # only build
 
 This compiles the same game to WebAssembly. It also needs `wasm-ld` from LLD, on PATH or in `.tools/lld-VERSION/bin` in the main checkout. `build/web` is a static site. Whatever hosts it should send the two headers that `tools/web.py` sends, which make the browser's clock finer.
 
-The game waits inside its loops as it does on a desktop, which needs a browser with WebAssembly JSPI. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list in `web/host.js` or `web/files.js` if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
+The game waits inside its loops as it does on a desktop, which needs WebAssembly JSPI: Chrome and Edge 137, Firefox 153 and Safari 27, or later. [Older browsers](#older-browsers) get another copy of the module. `src/screen/web/window.blood`, `src/speaker/web/audio.blood` and `src/web.blood` declare the functions that the page provides. When you add one, put it in `web/` too, in the list in `web/host.js` or `web/files.js` if it suspends, and in `tools/windows/absent.c`, or the Windows game won't link. The page translates the Vulkan shaders in `assets/shaders` to WebGL as it opens, so there are no copies to update.
 
 Requests to the leaderboard server go through `PageProcess` in `src/web.blood`, which takes the place of curl, so accounts, uploads and links are the same Blood code as on a desktop. `web/host.js` sends them. A page has no threads, so what a desktop does on those (`src/board_queue.blood`) goes to two workers that run a second copy of the same module (`aim_web_serve`): one for leaderboards and one for uploads. `web/errands.js` starts each with its first job and ends it after a minute without one. Nothing starts for players who are logged out and don't look at a leaderboard. The server is always the site that the page came from, so there are no leaderboards on `localhost:8017`.
 
@@ -124,6 +124,22 @@ node tests/files.mjs   # backups, restoring and shared replays on the files page
 `tests/online.mjs` starts the real Worker and an empty database on this computer, with stand-ins for Discord and Steam (`server/test/local.ts`). It never contacts the official server. Its databases and those of the server's tests are thrown away, so on Linux `TMPDIR=/dev/shm` makes both much faster.
 
 It draws on the CPU, so measure speed on a real GPU, with a window.
+
+To play a run in Firefox, WebKit (Safari's engine) and Chromium, use `tests/engines.mjs`, which needs Playwright and its browsers from outside this repository. It opens windows, and only the one with focus gets the mouse, so give it a display of its own, such as Xvfb. WebKit on Linux is not Safari: also try Safari on a Mac before relying on anything about the mouse, sound or full screen.
+
+### Older browsers
+
+`python3 tools/web.py --fallback` also makes `aim-fallback.wasm` and `files-fallback.wasm`, with [Binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt` on PATH (`binaryen` on Arch). Its Asyncify pass rewrites the module so that it can put its stack aside and return to the page whenever it has to wait. `web/wait.js` picks the copy and has the few lines that both ways need. Browsers with JSPI never load it, and without the copies older browsers are told to update. Nightly makes them.
+
+- The game's copy is 6.4 MB instead of 4.4 (2.4 MB instead of 1.7 compressed) and takes over a minute to make. In Chromium, Firefox and WebKit the game's own work for a frame had a median of 0.04 to 0.06 ms with JSPI and 0.05 to 0.06 ms without, in a simple scenario.
+- The calls that wait come from `SUSPEND` in `web/host.js` and `WAITING` in `web/files.js`. Keep each of those lists on one line, because `tools/web.py` reads them.
+- `FALLBACK=1` makes every browser test use the copies. Firefox 142 and WebKit 26.0, which have no JSPI, played runs that the desktop game replays exactly.
+
+### Mouse movement
+
+`movementX` is in CSS pixels, so it isn't a count of the mouse unless `devicePixelRatio` is 1. With real X11 events on Linux, Chromium 161, Firefox 162 and WebKit 27.2 all gave 100 for 200 counts at a ratio of 2. It hasn't been measured on Windows or a Mac, or with `unadjustedMovement`, which Linux doesn't have. The game doesn't correct for it, because that would change the sensitivity of everyone who plays with scaling.
+
+In WebKit a `pointermove` only has the last of its steps, so always add up `getCoalescedEvents()`.
 
 ### Files in the browser
 

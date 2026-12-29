@@ -82,14 +82,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          pacman -Syu --noconfirm --needed --quiet clang lld gcc git python nodejs chromium > "$RUNNER_TEMP/pacman.log" || { cat "$RUNNER_TEMP/pacman.log"; exit 1; }
+          pacman -Syu --noconfirm --needed --quiet clang lld gcc git python nodejs chromium binaryen > "$RUNNER_TEMP/pacman.log" || { cat "$RUNNER_TEMP/pacman.log"; exit 1; }
           python3 tools/ci_blood.py
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE" && git init --quiet && python3 tools/web.py --no-serve
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE" && git init --quiet && python3 tools/web.py --no-serve --fallback
       - name: Open both in Chromium
         env:
           QUICK: 1 # Without a graphics card it is too slow to play
           FLAGS: --no-sandbox # Its sandbox doesn't work in a container
-        run: node tests/replay.mjs && node tests/web.mjs && node tests/files.mjs
+        run: node tests/replay.mjs && node tests/web.mjs && node tests/files.mjs && FALLBACK=1 node tests/web.mjs && FALLBACK=1 node tests/files.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: web

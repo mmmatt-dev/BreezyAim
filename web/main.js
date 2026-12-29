@@ -4,6 +4,7 @@ import * as files from './files.js'
 import { bytes, calls, held, memory, start as run, text } from './host.js'
 import * as sound from './sound.js'
 import { open } from './window.js'
+import { TooOld, compile } from './wait.js'
 
 const note = document.getElementById('note')
 /** What to open first, when its page sent the visitor here, as the game's own links have it: a group or scenario to add, or a run whose scenario to play. */
@@ -68,11 +69,15 @@ async function add(list) {
 }
 
 async function start() {
-    if (!WebAssembly.Suspending) return stop('Your browser is too old for this', 'BreezyAim needs WebAssembly JSPI. Use a current desktop version of Chrome or Edge.')
+    // Phones and tablets, mostly. They could open the menu, but never play.
+    if (!Element.prototype.requestPointerLock) return stop('BreezyAim needs a mouse', 'This browser can’t give the game your mouse. Play on a computer with a current version of Chrome, Edge, Firefox or Safari.')
     const [scene, room, paint] = await Promise.all(['scene.vert', 'room.vert', 'scene.frag'].map(async name => (await fetch(name)).text()))
     const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory, bytes, text, keep: files.store, add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
-    await files.open()
+    try { await files.open() } catch (e) {
+        console.warn(e)
+        return stop('This browser won’t save your runs', 'BreezyAim keeps runs and settings in the browser’s storage, which is blocked or damaged. Allow site data for this site, or leave private browsing, then reload.')
+    }
     if (!await files.playing()) return stop('A backup is being restored', 'Wait until it is done in the other tab, then reload.')
     const outside = new Map()
     if (received !== undefined) {
@@ -82,7 +87,12 @@ async function start() {
     }
     // Reloading later is for playing, not for opening the link again.
     if (linked) history.replaceState(null, '', location.pathname)
-    const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
+    let module
+    try { module = await compile('aim') } catch (e) {
+        if (e instanceof TooOld) return stop('Your browser is too old for this', 'Update it, or use a current version of Chrome, Edge, Firefox or Safari on a computer.')
+        throw e
+    }
+    files.settle()
     const away = errands(module, page.wake)
     const fine = await run(module, {
         ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act), outside),

@@ -4,6 +4,7 @@
 //   python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs [FOLDER FOR PICTURES]
 //
 // CHROMIUM picks the browser. HEADED=1 shows its window. SITE plays at another address, such as http://localhost:8787/play/.
+// FALLBACK=1 plays without JSPI, as in older browsers, after a build with --fallback.
 // The leaderboard page that links to replays comes from server/public. QUICK=1 stops once the game is open with a scenario, for computers too slow to play on.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -49,6 +50,27 @@ try {
         assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
         await send('Page.navigate', { url: address })
         await until('the menu opens again', `document.title === 'BreezyAim'`)
+        await sleep(500)
+    }
+    // A browser that can't play says why.
+    if (!process.env.SITE) {
+        for (const [without, title] of [
+            ['delete Element.prototype.requestPointerLock', 'BreezyAim needs a mouse'],
+            [`IDBFactory.prototype.open = () => { throw new DOMException('Blocked', 'SecurityError') }`, 'This browser won’t save your runs'],
+            [`{ const { fetch } = window; window.fetch = (what, ...more) => fetch(/^aim.*wasm$/.test(what) ? 'missing.wasm' : what, ...more) }`, process.env.FALLBACK ? 'Your browser is too old for this' : 'Something went wrong'],
+        ]) {
+            const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: without })
+            await send('Page.navigate', { url: address })
+            let said
+            for (const end = Date.now() + 10000; Date.now() < end && !said; await sleep(100)) said = await run(`document.querySelector('#note:not([hidden]) h1')?.innerText`).catch(() => {})
+            await shoot(`refused-${title.replace(/\W+/g, '-')}`)
+            assert.equal(said, title)
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier })
+        }
+        // The last of them is an error on purpose.
+        errors.length = 0
+        await send('Page.navigate', { url: address })
+        await until('the menu opens after that', `document.title === 'BreezyAim'`)
         await sleep(500)
     }
     if (process.env.QUICK) {

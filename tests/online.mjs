@@ -2,7 +2,7 @@
 //
 //   python3 tools/web.py --no-serve && (cd server && npm ci) && node tests/online.mjs [FOLDER FOR PICTURES]
 //
-// CHROMIUM and HEADED work as in tests/web.mjs. The four parts run at the same time, each with a server and browser of its own. PART=board,
+// CHROMIUM, HEADED and FALLBACK work as in tests/web.mjs. The four parts run at the same time, each with a server and browser of its own. PART=board,
 // PART=login, PART=switch or PART=usage runs only that one. PART=switch also needs the desktop build.
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
-import { chromium, root, sleep } from './browser.mjs'
+import { built, chromium, root, sleep } from './browser.mjs'
 import * as server from '../server/test/local.ts'
 import { who } from '../server/test/local.ts'
 
@@ -20,7 +20,7 @@ if (!process.env.PART) {
 }
 const shots = process.argv[2] && join(process.argv[2], process.env.PART)
 await server.start(Object.fromEntries(['web', 'replay'].flatMap(from => readdirSync(join(root, 'build', from)).filter(name => name.includes('.'))
-    .map(name => [`${from === 'web' ? 'play' : 'replay'}/${name}`, readFileSync(join(root, 'build', from, name))]))))
+    .map(name => [`${from === 'web' ? 'play' : 'replay'}/${name}`, built(join(root, 'build', from, name))]))))
 const page = await chromium({ shots, stuck: `window.broken ?? document.querySelector('#note:not([hidden])')?.innerText` }).catch(async e => { await server.stop(); throw e })
 const { errors, send, on, run, key, mouse, shoot, until } = page, address = `${server.base}/play/`
 
