@@ -150,23 +150,23 @@ async function look(file) {
 }
 
 async function restore(how) {
-    let shown = false
     by('preview').hidden = true
     await during('Restoring. Keep this page open…', async far => {
         // So that the browser doesn't throw it all away when the disk fills up. It may say no.
         navigator.storage?.persist?.().catch(() => {})
-        const { report } = await files.alone(() => ask(how, { name: path(), display: by('display').checked, ...reading(far, 2) }))
-        const runs = report.parts.filter(p => p.part === 'runs').reduce((n, p) => n + p.added + (p.repaired ?? 0), 0)
-        const words = [`Restored${runs ? ` with ${count(runs, 'run')}` : ''}.`]
-        if (report.skipped_count) words.push(`${count(report.skipped_count, 'file')} couldn’t be restored.`)
-        if (report.copy_of_yours) words.push('What you had is kept below.')
-        by('did').textContent = words.join(' ')
-        await done()
-        // While it still says that it's busy, so that the note about a restore that was cut short never stands beside this.
-        await show()
-        shown = true
+        try {
+            const { report } = await files.alone(() => ask(how, { name: path(), display: by('display').checked, ...reading(far, 2) }))
+            const runs = report.parts.filter(p => p.part === 'runs').reduce((n, p) => n + p.added + (p.repaired ?? 0), 0)
+            const words = [`Restored${runs ? ` with ${count(runs, 'run')}` : ''}.`]
+            if (report.skipped_count) words.push(`${count(report.skipped_count, 'file')} couldn’t be restored.`)
+            if (report.copy_of_yours) words.push('What you had is kept below.')
+            by('did').textContent = words.join(' ')
+            await done()
+        } finally {
+            // Refresh the interrupted-restore notice before enabling another action, even when storage filled up.
+            await show()
+        }
     })
-    if (!shown) await show()
 }
 /** The preview is over, so a reload shouldn't bring it back. */
 async function done() {
