@@ -31,7 +31,7 @@ struct Scene {
     version: u64, rate: u64, size: f64, shape: str, duration: u64
     /// As played, with `acceleration` and `distance` already applied.
     base: Scenario
-    @std.Json(omit_empty) line: Option<u64> = .None
+    @std.Json(omit_empty) line: Option<bool> = .None
 }
 
 /// Made from all of it but labels such as the scenario's name, so a file under its ID cannot change unnoticed.

@@ -1,9 +1,6 @@
 /// The racing line: arrows along the path that the target is about to take. It is only drawn, so it never changes a run.
 namespace aim
 
-/// Seconds ahead that a line can show, and the slider's stops.
-const LONGEST_LINE: f64 = 2.0
-const LINE_STOPS: [f64; 10] = [0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5, 2.0]
 /// Tiny targets at high speed would otherwise fill the screen's buffer.
 const MOST_ARROWS: u64 = 64
 
@@ -43,9 +40,9 @@ fn Ahead.next(before: Ahead, b: Bot, c: Config, home: f64) -> Ahead {
     Ahead { yaw: yaw, away: b.distance, rise: rise, travel: if blinks { before.travel } else { before.travel + moved }, pace: if blinks { -1.0 } else { moved } }
 }
 
-/// Start from where the target is now, or carry on from the last picture.
-fn RacingLine.follow(mut l: RacingLine, b: Bot, c: Config, home: f64) {
-    let count = std.num.max(2u64, c.line * c.rate / MS)
+/// Start from where the target is now, or carry on from the last picture. `ahead` is in ms.
+fn RacingLine.follow(mut l: RacingLine, b: Bot, c: Config, home: f64, ahead: u64) {
+    let count = std.num.max(2u64, ahead * c.rate / MS)
     if l.ring.len() == count && b.tick >= l.tick && b.tick - l.tick < count {
         let .Some(scout) = std.mem.replace(mut l.scout, .None) else { return }
         while l.tick < b.tick {
@@ -106,7 +103,8 @@ fn Game.sees(g: Game, view: Camera, run: Run, c: Config, a: Ahead) -> Option<(f6
 /// Behind the target, with the nearest arrow on top.
 fn Game.draw_racing_line(mut g: Game, view: Camera, run: Run) {
     let .Some(c) = g.course else { return }
-    if run.foes.is_empty() { g.racing.follow(run.bot, c, 0.0) } else { g.racing.follow(run.foes[0].bot, c, run.foes[0].home) }
+    let ahead = g.look.numbers[LINE_AHEAD].to_u64()
+    if run.foes.is_empty() { g.racing.follow(run.bot, c, 0.0, ahead) } else { g.racing.follow(run.foes[0].bot, c, run.foes[0].home, ahead) }
     let count = g.racing.ring.len()
     let scale = g.look.numbers[LINE_SIZE].to_f64() / 100.0
     // Evenly spaced on the path itself, so they stay put and never pile up in a turn.

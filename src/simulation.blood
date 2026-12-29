@@ -16,8 +16,8 @@ const MS: u64 = 1000000
     centre_start: bool = false
     /// How long the whole run is, when `duration` stops it early. 0 if it doesn't. Moves with a `during` go by this.
     whole: u64 = 0
-    /// How many ms ahead the racing line shows. Only for drawing.
-    line: u64 = 0
+    /// Show the racing line. Only for drawing.
+    line: bool = false
 }
 
 @repr(C) @derive(Copy)

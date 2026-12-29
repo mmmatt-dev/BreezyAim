@@ -7,8 +7,8 @@ struct Tool {
     args: str
 }
 
-const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
-const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
+const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
+const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string reset:boolean"
 
 const TOOLS: [Tool; 40] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
@@ -17,12 +17,12 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "list", mcp: "list_scenarios", about: "List local tracking scenarios.", args: "" },
     Tool { cli: "families", mcp: "scenario_families", about: "Group related scenario versions.", args: "" },
     Tool { cli: "save-as", mcp: "save_scenario_as", about: "Save a standalone copy with its own scores. Omitted values use the current browser tuning.",
-        args: "scenario:string! name:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:number duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
+        args: "scenario:string! name:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
     Tool { cli: "groups", mcp: "list_scenario_groups", about: "List scenario groups and their members.", args: "" },
     Tool { cli: "group", mcp: "edit_scenario_group", about: "Create a group with a scenario, add or remove a member, or delete just the group.",
         args: "action:string! group:string! scenario:string" },
     Tool { cli: "tune", mcp: "tune_scenario", about: "Read or update browser tuning for one version.",
-        args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:number duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
+        args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
     Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults. Omit all arguments to inspect.", args: SETTING_ARGS },
     Tool { cli: "preview-sound", mcp: "preview_sound", about: "Audition one hit or a short tracking sequence.",
         args: "sound:string! tracking:boolean volume:integer" },
@@ -30,7 +30,7 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "show", mcp: "show_scenario", about: "Print how a scenario is defined. Save it as .json, change it and import it to make your own.", args: "scenario:string!" },
     Tool { cli: "guide", mcp: "scenario_guide", about: "Read the lesson of a Breezy scenario, with the seed and times of each coaching cue. Add open to watch.", args: "scenario:string! open:boolean" },
     Tool { cli: "preview", mcp: "preview_scenario", about: "Measure how a scenario's target moves and how often each move happens. Add open to watch an aimbot play the scenario.",
-        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:number duration:number targets:integer hits:integer mode:string wobble:boolean open:boolean" },
+        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean open:boolean" },
     Tool { cli: "export", mcp: "export_scenario", about: "Write a scenario of your own to a file that others can import.", args: "scenario:string! path:string" },
     Tool { cli: "runs", mcp: "list_runs", about: "List recent player and simulated runs.",
         args: "scenario:string variant:string limit:integer" },
@@ -47,7 +47,7 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "compare", mcp: "compare_runs", about: "Compare two saved runs. Only report changes within a variant.",
         args: "first:string! second:string!" },
     Tool { cli: "simulate", mcp: "simulate", about: "Run a seed without a window. Optional events use ns, dx, dy, button and down.",
-        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:number duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number events:array" },
+        args: "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number events:array" },
     Tool { cli: "bench", mcp: "benchmark", about: "Measure frame times, input delay and PC use with a saved replay. Opens windows.",
         args: "suite:string run:string start:number seconds:number repeat:integer save:boolean" },
     Tool { cli: "freezes", mcp: "list_freezes", about: "List times the picture stood still for 0.1 s or more during play, newest first, and what the PC was doing.", args: "limit:integer" },
@@ -64,7 +64,7 @@ const TOOLS: [Tool; 40] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 53] = [
+const DETAILS: [(str, str); 54] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -75,7 +75,8 @@ const DETAILS: [(str, str); 53] = [
     ("targets", "Simultaneous targets on a wall (1 to 12)"), ("hits", "Hits to kill on a wall (1 to 100)"),
     ("mode", "Fire mode on a wall"), ("wobble", "Give wall targets slight movement"),
     ("elevation", "Vertical offset in degrees, -30 to 30. Positive is up"),
-    ("racing_line", "Seconds of the target's path to show ahead of it, 0 to 2. Tracking scenarios only, with scores of its own"),
+    ("racing_line", "Show where the target is about to go. Tracking scenarios only, with scores of its own"),
+    ("racing_line_ms", "How far ahead the racing line shows, in milliseconds"),
     ("racing_line_size", "Size of the racing line's arrows, as a percentage of the target"),
     ("distance", "How far away the target is, as a percentage"),
     ("duration", "Seconds the run lasts, 1 to 600. Speed doesn't change it"),
@@ -182,8 +183,8 @@ fn setup_args(args: std.json.Value, fallback: Setup) -> Setup {
         wall = .Some(w)
     }
     let elevation = number_arg(args, "elevation") ?? fallback.elevation ?? 0.0
-    let line = number_arg(args, "racing_line") ?? fallback.racing_line ?? 0.0
-    Setup { racing_line: if line == 0.0 { .None } else { .Some(line) }, elevation: if elevation == 0.0 { .None } else { .Some(elevation) }, wall: wall, speed: number_arg(args, "speed") ?? fallback.speed, size: number_arg(args, "size") ?? fallback.size, shape: text_arg(args, "shape") ?? fallback.shape,
+    let line = if args.get_view("racing_line").is_some() { flag(args, "racing_line") } else { fallback.racing_line ?? false }
+    Setup { racing_line: if line { .Some(true) } else { .None }, elevation: if elevation == 0.0 { .None } else { .Some(elevation) }, wall: wall, speed: number_arg(args, "speed") ?? fallback.speed, size: number_arg(args, "size") ?? fallback.size, shape: text_arg(args, "shape") ?? fallback.shape,
         acceleration: number_arg(args, "acceleration") ?? fallback.acceleration, distance: number_arg(args, "distance") ?? fallback.distance
         duration: if number_arg(args, "duration") is .Some(s) { .Some(s) } else { fallback.duration } }
 }

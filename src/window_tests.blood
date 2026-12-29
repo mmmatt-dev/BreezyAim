@@ -813,6 +813,13 @@ test "the browser and scorecard" {
             keys(mut g, [RETURN])
             assert g.browse(mut list, 0, "")? is .Play { at: 0 }
             assert list[0].setup().duration == .Some(95.5) && list[0].speed == 85.5
+            // The racing line switches on and off, and Reset turns it off.
+            for clicks in [1u64, 2, 3] {
+                for _ in 0..(if clicks == 3 { 1 } else { clicks }) { g.typed.push(tap(1090.0, row_y(SETUP_LINE))) }
+                keys(mut g, [RETURN])
+                assert g.browse(mut list, 0, "")? is .Play { at: 0 }
+                assert list[0].line == (clicks != 3) && list[0].setup().racing_line.is_some() == list[0].line
+            }
             list[1].first = 0
             keys(mut g, [RIGHT_KEY])
             keys(mut g, [RETURN])
@@ -1520,14 +1527,10 @@ test "the GPU draws every screen" {
             g.draw_browser(list, 3, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-version")?
             let lined = breezy_bench()[0].clone()
-            let ahead = Entry { base: lined.clone(), name: lined.name.clone(), first: 0, shape: 0, speed: 100.0, size: 100.0, line: 0.6, accel: lined.sharpness() }
+            let ahead = Entry { base: lined.clone(), name: lined.name.clone(), first: 0, shape: 0, speed: 100.0, size: 100.0, line: true, accel: lined.sharpness() }
             ahead.refresh(g.look)
-            g.draw_browser([ahead.clone()], 0, .Slide { row: SETUP_LINE }, Editor {}, "")?
+            g.draw_browser([ahead.clone()], 0, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-racing-line")?
-            let seconds = Editor {}
-            seconds.start(.Line, "0.6")
-            g.draw_browser([ahead.clone()], 0, .None, seconds, "")?
-            g.keep(mut booth, folder, "browser-racing-line-edit")?
             let race = make_rules(lined, ahead.setup(), 42, g.look)?.engine()
             let chase = Run.new(race)
             chase.advance(race, preview_inputs(race), 4660)
@@ -2077,13 +2080,17 @@ test "a scenario file dropped on the browser is imported, and previewed without 
             std.sys.Fs.write_atomic("$home/sent.json", definition(fixture("Two Tap Draft")?).replace("Two Tap Draft", "From a friend"))?
             let g = Game.open(plain_look())?
             g.clip = "$home/sent.json"
-            // Import it, preview it, pause and seek, then go back and quit.
-            g.typed = [.Drop { x: 100.0, y: 100.0 }, menu_tap(0.0, 0.0), tap(920.0, 637.0), key(ESCAPE), .Close]
-            g.live = [key(SPACE), key(REPLAY_KEYS[2]), key(ESCAPE)]
+            g.typed = [.Drop { x: 100.0, y: 100.0 }, menu_tap(0.0, 0.0), .Close]
             assert play_session(mut g, home, Launch { setup: Setup {}, look: plain_look() })?.is_none()
             assert Runs.open(home)?.rows.is_empty()
-            assert lookup(home, "from a friend")?.arms().ammo == 8.0
-            assert g.live.is_empty() && g.typed.len() <= 1
+            let friend = lookup(home, "from a friend")?
+            assert friend.arms().ammo == 8.0
+            // Preview it, pause and seek, then go back.
+            g.closed = false
+            g.typed = [key(ESCAPE), .Close]
+            g.live = [key(SPACE), key(REPLAY_KEYS[2]), key(ESCAPE)]
+            g.show_preview(make_rules(friend, Setup {}, 1, g.look)?)?
+            assert g.live.is_empty() && Runs.open(home)?.rows.is_empty()
             // A file that is no scenario leaves the list as it was.
             std.sys.Fs.write_atomic("$home/sent.json", "nonsense")?
             g.closed = false
@@ -2113,7 +2120,7 @@ test "browser search, named copies, groups and settings survive a session" {
             type_in(mut g, "83.5")
             keys(mut g, [RETURN])
             g.typed.push(tap(1180.0, row_y(4)))
-            g.typed.push(tap(990.0, 582.0))
+            g.typed.push(tap(920.0, 637.0))
             type_in(mut g, "Control Lite")
             keys(mut g, [RETURN, SETTINGS_KEY])
             g.typed.push(menu_tap(-50.0, 283.0))

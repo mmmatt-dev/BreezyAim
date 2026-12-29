@@ -228,7 +228,7 @@ fn Shelf.select(mut s: Shelf, group: u64) {
 }
 
 fn Entry.setup(e: Entry) -> Setup {
-    Setup { elevation: if e.elevation == 0.0 { .None } else { .Some(e.elevation) }, racing_line: if e.line == 0.0 { .None } else { .Some(e.line) }, wall: e.wall, speed: e.speed, size: e.size, shape: option_at(SHAPES, e.shape), acceleration: e.acceleration, distance: e.distance
+    Setup { elevation: if e.elevation == 0.0 { .None } else { .Some(e.elevation) }, racing_line: if e.line { .Some(true) } else { .None }, wall: e.wall, speed: e.speed, size: e.size, shape: option_at(SHAPES, e.shape), acceleration: e.acceleration, distance: e.distance
         duration: if e.duration == e.base.seconds.value { .None } else { .Some(e.duration) } }
 }
 
@@ -241,7 +241,7 @@ fn Entry.reset(mut e: Entry) {
     e.acceleration = setup.acceleration
     e.distance = setup.distance
     e.elevation = setup.elevation ?? 0.0
-    e.line = setup.racing_line ?? 0.0
+    e.line = setup.racing_line ?? false
     e.duration = setup.duration ?? e.base.seconds.value
 }
 

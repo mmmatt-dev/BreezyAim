@@ -64,7 +64,7 @@ struct Game {
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
     aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 12], usable: [bool; 3]
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -439,7 +439,7 @@ fn Game.prepare(mut g: Game, c: Config, mode: u32) {
     g.walking = [false; 4]
     g.mode = mode
     g.duration = c.duration
-    g.course = if c.line > 0 { .Some(c.clone()) } else { .None }
+    g.course = if c.line { .Some(c.clone()) } else { .None }
     g.racing = RacingLine {}
     g.shape = c.shape
     g.last_apply = 0

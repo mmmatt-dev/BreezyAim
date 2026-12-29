@@ -64,15 +64,15 @@ The left column lists Breezy scenarios first, then your own scenarios. Each vers
 
 **Elevation** shifts the target path up or down at its middle distance. Drag the slider in 5° steps or type any value from −30° to +30°, including decimals. Positive values aim up. Each slider marks its default. Choose **Sphere**, **Pill**, **Wide pill** or **Box**.
 
-**Racing line** shows where the target is about to go, as arrows along its path. Drag the slider or type how far ahead to show, up to 2 seconds. The arrows are green where the target moves at full speed and turn gold, then red, as it slows down. Shorten the line as you improve to practise reading the target yourself. It's there for tracking scenarios whose target doesn't react to you, and each length has its own scores. **Settings > Theme / Target > Racing line size** changes the arrows, from 25% to 300% of the target.
+**Racing line** shows where the target is about to go, as arrows along its path. They're green where the target moves at full speed and turn gold, then red, as it slows down. Click it to turn it on for a tracking scenario whose target doesn't react to you. Runs with it have their own scores. In **Settings > Theme / Target**, **Racing line length** sets how far ahead it shows, 600 ms to start with, and **Racing line size** changes the arrows. Neither affects your scores. A shorter line gives you more practice at reading the target yourself.
 
-![The Racing line slider below Elevation in the tuning panel](images/racing-line.png)
+![The Racing line switch below Elevation in the tuning panel](images/racing-line.png)
 
 **Duration** is how long a run lasts, from 1 to 600 seconds. Use the chevrons for five-second steps or click the value to type one. It starts at the scenario's own length, which is a minute for every Breezy scenario. Changing the speed never changes it.
 
 Press **Play** to remember that setup for this version. **Reset** restores the scenario's default tuning and shape. The CLI and MCP `tune` command reads or updates browser preferences. Direct `play` and `simulate` commands use the scenario's original values unless given overrides.
 
-**Save as scenario** gives your adjusted setup a name and its own row, defaults and scores. The new scenario says **Adjusted from** followed by the original name. It plays independently, even if the original changes. Saving while filtering by a group also adds the new scenario to that group.
+**Save as** gives your adjusted setup a name and its own row, defaults and scores. The new scenario says **Adjusted from** followed by the original name. It plays independently, even if the original changes. Saving while filtering by a group also adds the new scenario to that group.
 
 Click the **(i)** beside any Snapglide difficulty in the list to study moments from real Normal runs. **Previous** and **Next** jump straight to a paused example. **Play** runs the clip once. Drag the timeline to pause and scrub in either direction. At the end, choose **Replay** to watch again. Speed starts at 0.25x and cycles through 0.5x, 1x and 0.1x. Every clip, including the three mistakes, is a player's own movement, sampled every 10 ms. The first four follow one turn, and each mistake is a different moment.
 
@@ -83,10 +83,6 @@ Land just short of centre and ease towards the middle as you match speed. Carry 
 The **(i)** works the same way on every **Swiftglide** and **Slowglide** level, and is about the glide itself. It starts with what to aim with: your arm with a little wrist for Swiftglide, or your wrist and fingertips for Slowglide. Then match the ball's speed and let your mouse glide. The player movement is an excerpt from a recorded Normal run, with no smoothing. The mistakes are overaiming, catching up in steps and shaking. Overaiming is a real moment from that run. The other two are the clean excerpt with the mistake added.
 
 ![Swiftglide shows the crosshair gliding at the ball's speed with a smooth trail behind it](images/swiftglide-guide.png)
-
-**Preview** shows an aimbot playing the scenario with your current tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the list. Previews don’t save a run or change your scores.
-
-![Aimbot preview with replay controls](images/preview.png)
 
 The HUD shows seconds left and the percentage of elapsed time spent firing on target. An FPS meter in the corner updates twice a second:
 

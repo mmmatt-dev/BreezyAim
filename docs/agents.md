@@ -74,7 +74,7 @@ Run `./aim` to open the scenario browser. Select a scenario with the mouse or ar
 - `--size` scales target radius. Both percentages accept decimals. Each scenario revision, simulation version and combination of speed, size, distance, acceleration, elevation, shape, duration and racing line has its own variant ID.
 - `--distance` scales how far away the target is, up to 1000 percent. At 200% it looks half as big and moves half as fast across the screen. Jumps and height keep their real size, so they look smaller too.
 - `--elevation` shifts the path vertically by −30 to +30 degrees at the adjusted middle distance. Positive is up. Use `./aim play Snapglide --elevation -20.5` or the MCP `elevation` field.
-- `--racing-line` shows that many seconds of the target's path ahead of it, up to 2. Only tracking scenarios whose target doesn't react to the player have it. It never changes the target's movement, but it makes runs easier, so compare them with others that have the same line.
+- `--racing-line` shows where the target is about to go. Only tracking scenarios whose target doesn't react to the player have it. It never changes the target's movement, but runs with it have their own variant ID. `./aim settings --racing-line-ms 600 --racing-line-size 100` sets how far ahead it shows and how big its arrows are, which change no scores.
 - `--acceleration` scales how fast strafes speed up and turn, from 0.0001 to 10000 percent. 10000 means instant turns. The top speed and the times of the turns stay the same. It does nothing for targets that never strafe.
 - `--shape` accepts `sphere`, `pill`, `horizontal` or `box`. Pills are twice as long as they are wide. The hit area follows the visible silhouette.
 - `--seed` repeats the target path. Omit it for a new seed.

@@ -18,8 +18,8 @@ const LONGEST: f64 = 600.0
 struct Setup { speed: f64 = 100.0, size: f64 = 100.0, shape: str = "sphere", acceleration: f64 = 100.0, distance: f64 = 100.0
     @std.Json(omit_empty) elevation: Option<f64> = .None
     @std.Json(omit_empty) wall: Option<Wall> = .None
-    /// Seconds ahead that the racing line shows, if it is on.
-    @std.Json(omit_empty) racing_line: Option<f64> = .None
+    /// Show where the target is about to go.
+    @std.Json(omit_empty) racing_line: Option<bool> = .None
     /// Seconds a run lasts, if not the scenario's own.
     @std.Json(omit_empty) duration: Option<f64> = .None
 }
@@ -55,8 +55,8 @@ struct Rules {
     duration: u64, sensitivity: f64, fov: f64
     /// How long the run would have lasted, once `duration` is only what was played of it.
     @std.Json(omit_empty) whole: Option<u64> = .None
-    /// Milliseconds of racing line. It makes a run easier, so it has scores of its own.
-    @std.Json(omit_empty) line: Option<u64> = .None
+    /// Played with the racing line, which has scores of its own. How far ahead it shows is up to the player.
+    @std.Json(omit_empty) line: Option<bool> = .None
 }
 
 @derive(std.Json, Eq)
@@ -78,7 +78,7 @@ struct Summary {
 @derive(std.Json)
 struct Row {
     @std.Json(omit_empty) wall: Option<Wall> = .None
-    @std.Json(omit_empty) racing_line: Option<f64> = .None
+    @std.Json(omit_empty) racing_line: Option<bool> = .None
     @std.Json(omit_empty: true) direction_changes: Option<u64> = .None
     @std.Json(omit_empty: true) movement_bonus: Option<f64> = .None
     @std.Json(omit_empty: true) distance_cm: Option<f64> = .None
@@ -131,8 +131,7 @@ fn make_rules(original: Scenario, setup: Setup, seed: u64, look: Look) -> Rules 
     let group = base.targets ?? Group {}
     let offset = base.height.value != 0.0 || group.wide != 0.0 || group.high != 0.0
     let version = if offset { VERSION } else { 1u64 }
-    let ahead = std.f64.round_ties_even(bounded(setup.racing_line ?? 0.0, 0.0, LONGEST_LINE)? * 1000.0).to_u64()
-    let line: Option<u64> = if ahead == 0 { .None } else { .Some(ahead) }
+    let line: Option<bool> = if setup.racing_line ?? false { .Some(true) } else { .None }
     if line.is_some() && !base.foreseen() { refuse("The racing line needs a tracking scenario whose target doesn't react to you")? }
     let variant = variant_key(version, base, rate, size, setup.shape, duration, line)
     Rules { base: base.clone(), elevation: elevation, acceleration: setup.acceleration, distance: setup.distance, shape: setup.shape.clone(), version: version, variant: variant, seed: seed, rate: rate, size: size,
@@ -143,10 +142,10 @@ fn make_rules(original: Scenario, setup: Setup, seed: u64, look: Look) -> Rules 
 fn Scenario.lasting(s: Scenario, rate: u64) -> u64 { std.f64.ceil(s.seconds.value * 1000000000.0 / rate.to_f64()).to_u64() }
 
 /// Speed used to stretch the run. Only other lengths are spelled out, so that scores from then keep their keys.
-fn variant_key(version: u64, base: Scenario, rate: u64, size: f64, shape: str, duration: u64, line: Option<u64>) -> str {
+fn variant_key(version: u64, base: Scenario, rate: u64, size: f64, shape: str, duration: u64, line: Option<bool>) -> str {
     let ending = if shape == "sphere" { "" } else { ", \"$shape\"" }
     if duration != base.lasting(rate) { ending.push(", $duration") }
-    if line is .Some(ms) { ending.push(", \"line $ms\"") }
+    if line ?? false { ending.push(", \"racing line\"") }
     sha("[$version, ${base.text()}, $rate, ${real(size).text()}$ending]")[0..20].clone()
 }
 
@@ -173,7 +172,7 @@ fn Rules.check(r: Rules) fails { Problem } {
     if b.switch_ms is .Some(ms) { let _ = bounded(ms.value, 1.0, 600000.0)? }
     check_pattern(b.pattern)?
     check_range(b)?
-    if r.line is .Some(ms) { if ms == 0 || ms.to_f64() > LONGEST_LINE * 1000.0 || !b.foreseen() { refuse("Invalid racing line")? } }
+    if r.line is .Some(on) { if !on || !b.foreseen() { refuse("Invalid racing line")? } }
 }
 
 fn Rules.engine(r: Rules) -> Config {
@@ -185,7 +184,7 @@ fn Rules.engine(r: Rules) -> Config {
         height: b.height.value, sensitivity: r.sensitivity, fov: r.fov,
         shape: option_index(SHAPES, r.shape) ?? 0,
         switch_ms: if b.switch_ms is .Some(ms) { ms.value.to_u64() } else { 0 }
-        tracks: std.num.min(b.pattern.len(), MOST_TRACKS), lanes: lanes(b.pattern), arms: b.arms(), line: r.line ?? 0 }
+        tracks: std.num.min(b.pattern.len(), MOST_TRACKS), lanes: lanes(b.pattern), arms: b.arms(), line: r.line ?? false }
 }
 
 fn summarise(s: Score) -> Summary {
@@ -205,7 +204,7 @@ fn summarise(s: Score) -> Summary {
 fn Meta.row(m: Meta) -> Row {
     let r = m.rules
     let s = m.summary
-    Row { wall: r.base.defaults().wall, racing_line: if r.line is .Some(ms) { .Some(ms.to_f64() / 1000.0) } else { .None }, run: m.run.clone(), scenario: r.base.name.clone(), seed: r.seed, shape: r.shape.clone(),
+    Row { wall: r.base.defaults().wall, racing_line: r.line, run: m.run.clone(), scenario: r.base.name.clone(), seed: r.seed, shape: r.shape.clone(),
         direction_changes: s.direction_changes, movement_bonus: s.movement_bonus,
         distance_cm: s.distance_cm, hit_distance_cm: s.hit_distance_cm,
         speed: r.rate.to_f64() / 10000.0 / r.base.timescale.value, size: r.size, acceleration: r.acceleration, distance: r.distance, elevation: r.elevation, variant: r.variant.clone(),
