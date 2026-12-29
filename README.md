@@ -65,7 +65,9 @@ Open the cog to choose the **Slow motion speed** (0.1×, 0.25×, 0.5× or 0.75×
 
 **Space** plays or pauses. Tap **Left / Right** to step back or forward 5 ms. Hold either arrow to move at 1× speed and release to pause. **H** hides the controls and **Esc** goes back. The cog lets you change shortcuts. The slow motion and zoom buttons show your current keys.
 
-Turn on **Mouse path** to trace the last second of aim in gold. Pause to freeze the trail or scrub to inspect another moment. Both the graph and mouse path settings carry over to the next replay until you quit.
+Turn on **Mouse path** to trace your last 0.65 seconds of aim. It's green where you moved at about the target's speed or slower, then turns gold and red the faster you flicked. Pause to freeze the trail or scrub to inspect another moment. Both the graph and mouse path settings carry over to the next replay until you quit.
+
+![A replay with a mouse path that turns from green to gold where the player flicked](docs/images/mouse-path.png)
 
 ![Replay viewer with the run graph open at 20 seconds](docs/images/replay-graph.png)
 

@@ -1307,14 +1307,30 @@ test "the GPU draws every screen" {
             let tip = mid
             tip.yaw -= 0.05
             tip.pitch -= 0.06
-            g.draw_review(run, [tip, mid, run.aim])
+            g.draw_review(run, Trail { marks: [Mark { aim: tip, rgb: SLOW, wide: 1.0 }, Mark { aim: mid, rgb: FAST, wide: 3.7 }, Mark { aim: run.aim, rgb: FAST, wide: 3.7 }], speedy: true })
             viewer.draw(mut g.canvas, .None)
             g.keep(mut booth, folder, "viewer-path")?
+            let real = Runs { folder: "tests/runs" }.load("20261227T170157814254Z-d446aa")?
+            let engine = real.rules.engine()
+            let index = ReplayIndex.new(engine, real.events)
+            let there = Run.new(engine)
+            let path = Trail {}
+            g.duration = engine.duration
+            for ms in [21000u64, 24000, 27200] {
+                let v = Viewer { ns: ms * MS, end: engine.duration * MS, show_mouse: true }
+                let _ = index.seek(mut there, engine, real.events, v.ns)
+                index.trace(mut path, v, there, engine, real.events)
+                g.start_canvas()
+                g.draw_review(there, path)
+                v.draw(mut g.canvas, .None)
+                g.keep(mut booth, folder, "mouse-path-$ms")?
+            }
+            g.duration = c.duration
             g.start_canvas()
             viewer.zoom_on = true
             let normal_fov = g.look.fov
             g.look.fov = viewer.fov(normal_fov)
-            g.draw_review(run, [tip, mid, run.aim])
+            g.draw_review(run, Trail { marks: [Mark { aim: tip, rgb: SLOW, wide: 1.0 }, Mark { aim: mid, rgb: FAST, wide: 3.7 }, Mark { aim: run.aim, rgb: FAST, wide: 3.7 }], speedy: true })
             g.look.fov = normal_fov
             viewer.draw(mut g.canvas, .None)
             g.keep(mut booth, folder, "viewer-zoom")?
@@ -1593,7 +1609,7 @@ test "the GPU draws every screen" {
             playing.advance(demo, preview_inputs(demo), 1560)
             g.prepare(demo, MODE_WATCH)
             g.start_canvas()
-            g.draw_review(playing, [])
+            g.draw_review(playing, Trail {})
             let preview = Viewer { playing: true, ns: 1560 * MS, end: demo.duration * MS }
             preview.draw(mut g.canvas, .None)
             g.keep(mut booth, folder, "preview")?
@@ -2034,33 +2050,58 @@ test "replay presets can be typed, refused, reset and saved" {
     }
 }
 
-test "mouse path follows the previous second across seeks and sensitivity changes" {
+test "mouse path follows the aim across seeks and sensitivity changes" {
     let c = bench_config()
     c.duration = 2000
     let events = [move_at(50 * MS, 10.0, 0.0), move_at(200 * MS, 50.0, 0.0),
         setting_at(300 * MS, AIM_SENS, 0.1), move_at(400 * MS, 0.0, 30.0), move_at(600 * MS, -50.0, 0.0)]
     let index = ReplayIndex.new(c, events)
     let shown = Run.new(c)
-    let trail: Vec<Aim> = []
+    let trail = Trail {}
     let p = Place { x: 0.0, y: 0.0, s: 1.0 }
     let v = Viewer { ns: 450 * MS, end: c.duration * MS, playing: true }
     v.input(tap(MOUSE_X + 10.0, 15.0), p)
     assert v.show_mouse && v.playing
-    let _ = index.seek(mut shown, c, events, v.ns)
-    index.trace(mut trail, v, shown, events)
-    assert trail.len() == 4 && trail[3] == shown.aim
-    v.jump(1350 * MS)
-    let _ = index.seek(mut shown, c, events, v.ns)
-    index.trace(mut trail, v, shown, events)
-    assert trail.len() == 3 && trail[0] == long_way(Run.new(c), c, events, 350 * MS).aim
-    assert trail[2] == shown.aim
-    v.jump(100 * MS)
-    let _ = index.seek(mut shown, c, events, v.ns)
-    index.trace(mut trail, v, shown, events)
-    assert trail.len() == 2 && trail[1] == shown.aim
+    for ms in [450u64, 1000, 100, 451, 2000, 0] {
+        v.jump(ms * MS)
+        let _ = index.seek(mut shown, c, events, v.ns)
+        index.trace(mut trail, v, shown, c, events)
+        assert trail.marks.is_empty() == (ms == 0)
+        if ms == 0 { break }
+        assert trail.marks[trail.marks.len() - 1].aim == shown.aim
+        // Every other point is the aim at its own moment.
+        let first = (ms.saturating_sub(PATH_MS) + PATH_STEP - 1) / PATH_STEP * PATH_STEP
+        for i in 0..trail.marks.len() - 1 {
+            if i % 25 == 0 { assert trail.marks[i].aim == long_way(Run.new(c), c, events, (first + i * PATH_STEP) * MS).aim }
+        }
+    }
     v.input(tap(MOUSE_X + 10.0, 15.0), p)
-    index.trace(mut trail, v, shown, events)
-    assert trail.is_empty()
+    index.trace(mut trail, v, shown, c, events)
+    assert trail.marks.is_empty()
+}
+
+test "mouse path is green while keeping up, red in a flick, and never changes colour as it plays" {
+    let c = lined("Snapglide", Setup {})?.engine()
+    let pace = c.keeping_up()
+    assert pace > 20.0 && pace < 30.0
+    // At half the target's top speed, then at three times it from 500 to 600 ms, then half again.
+    let events: Vec<Input> = []
+    for ms in 1..1000u64 { events.push(move_at(ms * MS, (pace * (if ms >= 500 && ms < 600 { 3.0 } else { 0.5 }) / 1000.0 / c.sensitivity).to_f32(), 0.0)) }
+    let index = ReplayIndex.new(c, events)
+    let shown = Run.new(c)
+    let seen: Vec<Trail> = []
+    for ms in [700u64, 701, 740] {
+        let v = Viewer { ns: ms * MS, end: c.duration * MS, show_mouse: true }
+        let _ = index.seek(mut shown, c, events, v.ns)
+        let trail = Trail {}
+        index.trace(mut trail, v, shown, c, events)
+        seen.push(trail)
+    }
+    // The first starts at 50 ms, the others at 52 and 90.
+    let marks = seen[0].marks.clone()
+    assert marks[150].rgb == SLOW && marks[250].rgb == FAST && marks[310].rgb == SLOW
+    assert marks[250].wide > marks[310].wide && marks[0].wide < marks[150].wide
+    for i in 40..320u64 { assert marks[i].rgb == seen[1].marks[i - 1].rgb && marks[i].rgb == seen[2].marks[i - 20].rgb }
 }
 
 fn example_modes() -> VideoComparison {

@@ -503,7 +503,7 @@ fn Game.paint_browser(mut g: Game, entries: Vec<Entry>, at: u64, hot: Act, ed: E
     g.start_canvas()
     let e = entries[at]
     g.shape = e.shape
-    if e.still is .Some(run) { g.draw_arena(run, false, []) }
+    if e.still is .Some(run) { g.draw_arena(run, false, Trail {}) }
     else { g.canvas.room(camera(0.0, 0.0, g.look.fov, g.canvas.w, g.canvas.h), g.look, g.usable) }
     let p = page_place(g.canvas)
     g.canvas.frame(p.x, p.y, p.s)
