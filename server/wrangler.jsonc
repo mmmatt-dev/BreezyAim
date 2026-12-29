@@ -12,6 +12,9 @@
     { "binding": "REPLAYS", "bucket_name": "breezyaim-replays" },
     { "binding": "RELEASES", "bucket_name": "breezyaim-releases" }
   ],
+  // Requests a minute from one address, in each of Cloudflare's locations. Opening the browser version takes about 20. The number of
+  // the namespace only has to differ from others in the same account.
+  "ratelimits": [{ "name": "REQUESTS", "namespace_id": "8017", "simple": { "limit": 300, "period": 60 } }],
   "vars": {
     "DISCORD_URL": "https://discord.com",
     "DISCORD_CLIENT_ID": "",

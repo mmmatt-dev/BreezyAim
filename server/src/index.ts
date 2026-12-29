@@ -55,11 +55,11 @@ function needToTakePart(player: Pick<Player, 'leaderboards'>) {
     if (!player.leaderboards) throw new Refused(403, 'Leaderboards are off. Choose Account in BreezyAim to join them')
 }
 
-/** Replays, groups and scenarios count towards the same limit. */
+/** Replays, groups and scenarios count towards the same limit. Past it, a request only reads. */
 async function countUpload(player: Player, env: Env) {
     const hour = Math.floor(Date.now() / HOUR)
-    const uploads = await env.DB.prepare('UPDATE players SET uploads = CASE WHEN hour = ?1 THEN uploads + 1 ELSE 1 END, hour = ?1 WHERE id = ?2 RETURNING uploads').bind(hour, player.id).first<number>('uploads')
-    if (uploads! > UPLOADS_AN_HOUR) throw new Refused(429, 'Too many uploads. Try again in an hour')
+    const uploads = await env.DB.prepare('UPDATE players SET uploads = CASE WHEN hour = ?1 THEN uploads + 1 ELSE 1 END, hour = ?1 WHERE id = ?2 AND (hour <> ?1 OR uploads < ?3) RETURNING uploads').bind(hour, player.id, UPLOADS_AN_HOUR).first<number>('uploads')
+    if (uploads === null) throw new Refused(429, 'Too many uploads. Try again in an hour')
 }
 
 async function submit(request: Request, url: URL, env: Env) {
@@ -69,10 +69,11 @@ async function submit(request: Request, url: URL, env: Env) {
     const raw = await readBody(request, MOST_BYTES)
     const read = await readReplay(raw)
     if (typeof read === 'string') throw new Refused(400, read)
-    const [found, mine, deleted] = await env.DB.batch([
+    const [found, mine, deleted, known] = await env.DB.batch([
         env.DB.prepare('SELECT name, unit, duration FROM boards WHERE id = ?').bind(read.board),
         env.DB.prepare('SELECT score FROM runs WHERE player = ? AND board = ? AND best = 1').bind(player.id, read.board),
         env.DB.prepare('SELECT score FROM deleted_scores WHERE player = ? AND board = ?').bind(player.id, read.board),
+        env.DB.prepare('SELECT 1 FROM runs WHERE id = ?1 UNION ALL SELECT 1 FROM refused_runs WHERE id = ?1').bind(read.id),
     ])
     const on = found!.results[0] as { name: string, unit: string, duration: number } | undefined
     if (!on) throw new Refused(404, 'There is no leaderboard for this scenario with these settings')
@@ -85,6 +86,8 @@ async function submit(request: Request, url: URL, env: Env) {
     if (best !== undefined && score <= best) return json({ ...answer, accepted: false, best })
     const floor = (deleted!.results[0] as { score: number } | undefined)?.score
     if (floor !== undefined && score <= floor) return json({ ...answer, accepted: false, best: floor, deleted: true })
+    // Before the file costs a write to the bucket. The insert below still decides if two arrive at once.
+    if (known!.results.length) throw new Refused(409, 'This run was already submitted')
     // A run ID covers inputs, not the whole file. Give each upload its own
     // key so duplicates and delayed deletes can never change another upload.
     const key = `${read.id}/${crypto.randomUUID()}.aat`, now = Date.now()
@@ -293,9 +296,21 @@ async function route(request: Request, env: Env): Promise<Response> {
     throw new Refused(404, 'Not found')
 }
 
+/** Whose requests to count together. One home has a whole /64 of IPv6 addresses. */
+function sender(request: Request) {
+    const ip = request.headers.get('cf-connecting-ip') ?? ''
+    if (!ip.includes(':')) return ip
+    const [start = '', end = ''] = ip.split('::'), first = start.split(':'), last = end ? end.split(':') : []
+    return [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill('0'), ...last].slice(0, 4).join(':')
+}
+
 export default {
     async fetch(request, env) {
-        try { return await route(request, env) } catch (error) {
+        try {
+            // Before anything that costs a database or bucket operation.
+            if (!(await env.REQUESTS.limit({ key: sender(request) })).success) throw new Refused(429, 'Too many requests. Try again in a minute')
+            return await route(request, env)
+        } catch (error) {
             const known = error instanceof Refused
             if (!known) console.error(error)
             return Response.json({ error: known ? error.message : 'Something went wrong' }, { status: known ? error.status : 500, headers: { 'cache-control': 'no-store' } })
