@@ -369,6 +369,7 @@ test "the ready screen previews the run, and an aimbot key held there warns and 
                 g.now = WARN_NS
                 assert !g.warns()
             }
+            Game.close(move g)?
         }
     } }
 }
