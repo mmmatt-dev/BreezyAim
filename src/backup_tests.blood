@@ -406,7 +406,7 @@ test "the data folder can move, and is missed when it is gone" {
             // Back, and then to the same library without copying anything.
             assert use_usual(new)?.folder == usual && home_folder() == usual && std.sys.Fs.exists("$new/runs")?
             let again = use_folder(usual, "$person/drive/BreezyAim")?
-            assert again.copied.is_none() && again.folder == new
+            assert again.copied.is_none() && same_place(again.folder, new)
             assert !std.json.decode<Choice>(std.sys.Fs.read_text("$usual/online/4b38e1ccbddacfde.account")?)?.covers(OLD_RUNS[2])
         }
     }
