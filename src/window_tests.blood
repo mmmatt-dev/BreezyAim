@@ -1066,7 +1066,7 @@ test "a whole session: play, retry, choose from the list, replay" {
             let g = Game.open(plain_look())?
             g.shelf.scores(Runs.open(home)?)
             assert g.shelf.records.len() == 1 && g.shelf.records[0].runs[1].id == rows[1].run
-            let library = catalogue(home, .Some(("Test range", Setup { speed: 200.0, shape: "pill" })))?
+            let library = catalogue(home, .Some((lookup(home, "Test range")?.member_key(), Setup { speed: 200.0, shape: "pill" })))?
             let selected: u64 = 12
             assert library.entries[selected].name == "Test range"
             g.typed.push(tap(520.0, 268.0))
@@ -1498,19 +1498,28 @@ test "the GPU draws every screen" {
             g.draw_browser(list, 0, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-groups")?
             g.shelf.note = "Saved in Downloads/BreezyAim scenarios without your unsaved tuning"
-            g.draw_browser(list, 0, .ExportGroup { n: 0 }, Editor {}, "")?
-            g.keep(mut booth, folder, "browser-group-exported")?
+            g.shelf.groups[0].link = .Some("0123456789abcdef")
+            g.shelf.overlay = .Share { n: 0 }
+            g.draw_browser(list, 0, .CopyLink, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-share-group")?
             g.shelf.overlay = .List
+            g.shelf.note = ""
+            g.shelf.group = 1
+            for i in [8u64, 0, 5] { g.shelf.groups[0].members.push(breezy[i].key.clone()) }
+            g.draw_browser(breezy, 0, .MoveMember { up: true }, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-group")?
+            g.shelf.group = 0
+            g.shelf.overlay = .Save
             g.shelf.note = "Saved in Downloads/BreezyAim scenarios"
             let mine: Vec<Entry> = [list[0].clone()]
             mine[0].base.source = "custom"
-            g.draw_browser(mine, 0, .ExportScenario, Editor {}, "")?
-            g.keep(mut booth, folder, "browser-exported")?
+            g.draw_browser(mine, 0, .SaveFile, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-save-or-share")?
             g.shelf.note = ""
             // The most that adding a group has to say.
             let long = "A scenario with a name that is far too long to show"
             let much = GroupReport { group: "Warm up (2)", new_group: true, added: Vec.filled(5, long.clone()), already_had: Vec.filled(5, long.clone()), changed: Vec.filled(5, long.clone())
-                renamed: Vec.filled(3, Renamed { from: long.clone(), to: "$long (2)" }), missing: Vec.filled(5, long.clone()) }
+                same_name: Vec.filled(3, long.clone()), missing: Vec.filled(5, long.clone()) }
             let sent = GroupFile { id: "x", name: "Warm up", members: Vec.filled(20, Member { key: "", name: "" }) }
             assert much.lines(sent).len() <= GROUP_LINES
             g.group_page(sent, much, .Confirm)?
@@ -2131,12 +2140,13 @@ test "browser search, named copies, groups and settings survive a session" {
             g.shelf = Shelf { home: home.clone(), groups: groups, group: 1 }
             let visible = g.shelf.visible(list.entries)
             assert visible.len() == 2
-            let at = visible[0]
+            // In the order that they were added.
+            let at = visible[1]
             assert list.entries[at].base.name == copy.name && list.entries[at].setup() == tuned
             // One click on the saved row selects it from the original.
             g.typed.push(tap(160.0, 288.0))
             keys(mut g, [RETURN])
-            let .Play { at: chosen } = g.browse(mut list.entries, visible[1], "")? else { fail Problem { message: "Expected play" } }
+            let .Play { at: chosen } = g.browse(mut list.entries, visible[0], "")? else { fail Problem { message: "Expected play" } }
             assert chosen == at
             g.shelf.change(.Member { n: 0 }, base.member_key())?
             assert collections(home)?[0].members.len() == 1

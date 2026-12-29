@@ -7,7 +7,6 @@ An aim trainer where your agents can analyse your runs and help you improve your
 - **Built for agents.** The CLI and MCP server expose every player action. A skill teaches agents how to coach.
 - **Full replays.** Save every input at 1000 Hz so agents can analyse each one.
 - **Adjustable scenarios.** Players can enter custom percentages, including decimals, for speed, target size, distance and acceleration in any scenario. Each variant keeps its own scores and overrides without changing the original.
-- **Groups, not playlists.** A group is a collection of scenarios, and players decide what to play and how often. Never add an order, repetitions or automatic progression, not even as an option. [Why](docs/scenario-groups.md#groups-not-playlists).
 - **Determinism.** Runs are deterministic, so players can reuse a seed to practise the same target movements.
 - **Light when idle.** Leaving the trainer open or paused shouldn't slow down other games.
 

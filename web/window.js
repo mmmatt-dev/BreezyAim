@@ -407,6 +407,11 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
             if (document.pointerLockElement) document.exitPointerLock()
         },
         aim_web_offer: (at, n) => { pasted = text(at, n); navigator.clipboard?.writeText(pasted).catch(() => {}) },
+        aim_web_download(at, n, from, size) {
+            const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([bytes(from, size).slice()])), download: text(at, n) })
+            link.click()
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+        },
         aim_web_paste: (at, n) => new TextEncoder().encodeInto(pasted, bytes(at, n)).written,
         aim_web_dropped: (at, n) => new TextEncoder().encodeInto(dropped, bytes(at, n)).written,
         aim_web_picture: (at, w, h, from, n) => paint.picture(at, w, h, bytes(from, n)),

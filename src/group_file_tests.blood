@@ -37,7 +37,7 @@ test "a group plays the same for someone who has none of its scenarios" {
         let looked = take_group(friend, read_group(file)?, .Look)?
         assert looked.new_group && !looked.saved && looked.joined == 3 && !std.sys.Fs.exists(friend)?
         let r = take_group(friend, read_group(file)?, .Keep)?
-        assert r.saved && r.group == "Warm up" && r.added.len() == 2 && r.already_had == ["Snapglide"] && r.renamed.is_empty() && r.missing.is_empty()
+        assert r.saved && r.group == "Warm up" && r.added.len() == 2 && r.already_had == ["Snapglide"] && r.same_name.is_empty() && r.missing.is_empty()
         assert group_named(friend, "Warm up")?.members.len() == 3 && collections(friend)?.len() == breezy_groups().len() + 1
         for name in ["Two taps", "Practice Lite", "Snapglide"] {
             let a = lookup(home, name)?
@@ -58,28 +58,42 @@ test "a group plays the same for someone who has none of its scenarios" {
     }
 }
 
-test "the order a group was made in, and anything like a playlist, doesn't survive" {
-    provide { std.sys.Host } {
-        let home = fresh("no playlist")?
+test "a group keeps its order, and nothing like a playlist gets in" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("group order")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
         library_with_group(home)?
-        let all = library(home)?
         let g = group_named(home, "Warm up")?
-        let turned = g.clone()
-        turned.members.reverse()
-        let raw = write_group(all, g, "x")?
-        assert raw == write_group(all, turned, "x")?
-        // Someone else's program may add fields. None of them reach the player's library.
-        let listed = "{\"builtin\":\"snapglide\",\"name\":\"Snapglide\",\"repeat\":3,\"order\":1},{\"builtin\":\"slowglide\",\"name\":\"Slowglide\"}"
         let friend = "$home/friend"
-        take_group(friend, open_group(std.bytes.of_str(packed_group(listed).replace("\"version\"", "\"next\":\"auto\",\"version\"")))?, .Keep)?
-        assert !contents(friend)?.contains("repeat") && !contents(friend)?.contains("order") && !contents(friend)?.contains("auto")
-        // One is a set, so the same scenario can't be in it twice.
+        take_group(friend, open_group(write_group(library(home)?, g, "x")?)?, .Keep)?
+        assert group_named(friend, "Warm up")?.members == g.members
+        // The friend's own order stays when a later version comes.
+        for step in [("Two taps", 1u64, ["Two taps", "Practice Lite", "Snapglide"]), ("Two taps", 2, ["Practice Lite", "Two taps", "Snapglide"]), ("Practice Lite", 3, ["Two taps", "Snapglide", "Practice Lite"])] {
+            let said = call(friend, "group", json("{\"action\":\"move\",\"group\":\"Warm up\",\"scenario\":\"${step.0}\",\"position\":${step.1}}"))? ?? ""
+            assert said.contains("\"members\":${std.json.encode(step.2.to_vec())}")
+        }
+        for bad in [0u64, 4] { assert tool(friend, "edit_scenario_group", "{\"action\":\"move\",\"group\":\"Warm up\",\"scenario\":\"Two taps\",\"position\":$bad}").contains("Use a position") }
+        let moved = group_named(friend, "Warm up")?.members
+        assert take_group(friend, open_group(write_group(library(home)?, g, "x")?)?, .Replace)?.idle() && group_named(friend, "Warm up")?.members == moved
+        // The browser lists a group in its order, and without sections.
+        let list = catalogue(friend, .None)?.entries
+        let shelf = Shelf { home: friend.clone(), groups: collections(friend)? }
+        shelf.group = shelf.groups.len()
+        let names: Vec<str> = []
+        for l in shelf.lines(list, shelf.visible(list)) { assert l.title.is_empty(); names.push(list[l.n].name.clone()) }
+        assert names == ["Two taps", "Snapglide", "Practice Lite"]
+
+        // Someone else's program may add fields. None of them reach the player's library.
+        let listed = "{\"builtin\":\"snapglide\",\"name\":\"Snapglide\",\"repeat\":3},{\"builtin\":\"slowglide\",\"name\":\"Slowglide\"}"
+        let other = "$home/other"
+        take_group(other, open_group(std.bytes.of_str(packed_group(listed).replace("\"version\"", "\"next\":\"auto\",\"version\"")))?, .Keep)?
+        assert !contents(other)?.contains("repeat") && !contents(other)?.contains("auto")
+        // Nor can one be listed twice to play it twice.
         assert why(packed_group("{\"builtin\":\"snapglide\"},{\"builtin\":\"snapglide\"}")).contains("twice")
     }
 }
 
-test "names that are taken get a number, and the player's own scenarios and groups stay" {
+test "scenarios can share a name, and the player's own scenarios and groups stay" {
     provide { std.sys.Host } {
         let home = fresh("group names")?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
@@ -90,15 +104,27 @@ test "names that are taken get a number, and the player's own scenarios and grou
         let theirs = save_copy(friend, lookup(friend, "Slowglide")?, Setup {}, "TWO TAPS")?
         store_groups(friend, [Collection { name: "warm up", members: [theirs.member_key()] }])?
         let r = take_group(friend, read_group(file)?, .Replace)?
-        assert r.renamed == [Renamed { from: "Two taps", to: "Two taps (2)" }] && r.group == "Warm up (2)" && r.changed.is_empty()
-        assert lookup(friend, "two taps")?.text() == theirs.text() && lookup(friend, "Two taps (2)")?.text() == lookup(home, "Two taps")?.text()
+        assert r.same_name == ["Two taps"] && r.added.contains("Two taps") && r.group == "Warm up (2)" && r.changed.is_empty()
+        let mine = lookup(home, "Two taps")?
+        let both = try { lookup(friend, "two taps")?.name.clone() } catch { Problem { message } => message.clone(), _ => ? }
+        assert both.contains(mine.id ?? "?") && both.contains(theirs.id ?? "?")
+        assert lookup(friend, theirs.id ?? "")?.text() == theirs.text() && lookup(friend, mine.id ?? "")?.text() == mine.text()
+        // The list shows which is which, and leaves other names alone.
+        let list = catalogue(friend, .None)?.entries
+        let shown = list.filter { e => e.name.contains("#") }
+        assert shown.len() == 2 && shown.all({ e => (e.base.id ?? "").ends_with(e.name[e.name.len() - 4..]) }) && shown[0].name != shown[1].name
+        // A file without an ID can't say which of them it is a new version of.
+        let plain_file = "$home/plain.json"
+        std.sys.Fs.write_atomic(plain_file, definition(fixture("Two Tap Draft")?).replace("Two Tap Draft", "Two taps"))?
+        let unsure: Option<Scenario> = try import_scenario(friend, plain_file)
+        assert unsure.is_none()
         assert group_named(friend, "warm up")?.members == [theirs.member_key()]
         assert take_group(friend, read_group(file)?, .Keep)?.idle() && collections(friend)?.len() == 2
 
         // Renaming the group or a scenario doesn't make them strangers.
-        let mine = collections(friend)?
-        mine[1].name = "Monday"
-        store_groups(friend, mine)?
+        let groups = collections(friend)?
+        groups[1].name = "Monday"
+        store_groups(friend, groups)?
         assert take_group(friend, read_group(file)?, .Keep)?.idle()
         // An equal group that never came from a file is the same one.
         let other = "$home/other"
@@ -250,14 +276,20 @@ test "groups and scenarios are exported with a click, and added by a drop or by 
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_HEADLESS", "1"), ("AIM_SOUND", "null"), ("AIM_HOME", home.clone())]) ?? std.sys.EnvMap.empty()) } {
             let g = Game.open(plain_look())?
             let launch = Launch { setup: Setup {}, look: plain_look() }
-            // Search for a scenario of our own, export it, then the group from its row.
+            // Search for a scenario of our own, save it to a file, then do the same with the group.
             g.typed = [tap(150.0, 165.0)]
             type_in(mut g, "two taps")
             keys(mut g, [RETURN])
-            for e in [menu_page(540.0, 272.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
+            for e in [menu_page(480.0, 272.0), menu_page(220.0, 219.0), menu_page(195.0, 266.0), menu_page(150.0, 80.0), menu_page(297.0, 98.0), menu_page(214.0, 193.0), menu_page(195.0, 266.0), menu_page(195.0, 266.0)] { g.typed.push(e) }
             g.typed.push(.Close)
             assert play_session(mut g, home, launch)?.is_none() && g.typed.is_empty()
             assert std.sys.Fs.exists("$home/shared/warm-up.breezy")? && read_sheet(std.sys.Fs.read("$home/shared/two-taps.json")?)?.text() == lookup(home, "Two taps")?.text()
+
+            // In the group, move Snapglide down with the button that is By difficulty elsewhere. At the end it stays put.
+            assert group_named(home, "Warm up")?.members[1] == "id snapglide"
+            g.closed = false
+            g.typed = [menu_page(60.0, 80.0), menu_page(80.0, 97.0), menu_page(80.0, 97.0), menu_page(80.0, 97.0), .Close]
+            assert play_session(mut g, home, launch)?.is_none() && group_named(home, "Warm up")?.members[2] == "id snapglide"
 
             let friend = "$home/friend"
             let file = "$home/shared/warm-up.breezy"

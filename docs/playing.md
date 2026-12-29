@@ -44,7 +44,7 @@ Click a row to select its scenario. The arena behind the panels shows a still fr
 
 The middle panel shows your personal best, last result, up to 100 scores in chronological order, and your recent runs. The graph covers the range of those scores instead of starting at 0. Scroll the runs with the mouse wheel to see older ones. Click a run to open its scorecard for replay, scrubbing and detailed analysis. Only completed player runs with this exact tuning count. On the scorecard, **This run** shows how your score changed and **Technique** compares your movements with earlier runs.
 
-**Groups** lets you put a scenario into any number of named collections. **New group** starts with the selected scenario. Choose a group name to filter the list, or **All** to see everything again. You choose what to play and how often, so [a group is not a playlist](scenario-groups.md#groups-not-playlists). **Export** saves a group with its scenarios as [a file to send to someone](scenario-groups.md#sharing-a-group). Drop one on the browser to add it. Removing a member or deleting a group leaves scenarios and scores intact.
+**Groups** lets you put a scenario into any number of named collections. **New group** starts with the selected scenario. Choose a group name to filter the list, or **All** to see everything again. A group has its own order, which **Move up** and **Move down** change, and [never tells you what to play next](scenario-groups.md#no-playlists). **Share** makes [a link or a file to send to someone](scenario-groups.md#sharing-a-group). Removing a member or deleting a group leaves scenarios and scores intact.
 
 ## Wall scenarios
 
@@ -189,6 +189,6 @@ Hold the aimbot key to keep the crosshair on the centre of the target. It ignore
 
 ## Your own scenarios
 
-You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one of yours, select it and click **Export** beside **Save as scenario**, which saves it in **BreezyAim scenarios** in your downloads. You can also [send a whole group](scenario-groups.md#sharing-a-group).
+You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one of yours, select it and click **Save or share** and choose **Save file to send**, which saves it in **BreezyAim scenarios** in your downloads. You can also [send a whole group](scenario-groups.md#sharing-a-group).
 
 See the [command reference](agents.md) for launch options, settings examples and replay analysis.

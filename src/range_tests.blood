@@ -156,7 +156,7 @@ test "a scenario with guns can be shared as a file" {
         std.sys.Fs.write_atomic("$home/other.json", definition(fixture("Click Draft")?).replace("Click Draft", "Click Draft Copy"))?
         let other = "$home/other"
         assert import_scenario(other, "$home/other.json")?.id != kept.id
-        assert (try import_scenario(other, sent)).ok().is_none()
+        assert import_scenario(other, sent)?.id == kept.id && library(other)?.len() == breezy_bench().len() + 2
         assert (try export_scenario(home, "Missing", .Some("$home/no.json"))).ok().is_none()
         assert file_name("  Ex/am..ple \"1\" ") == "ex-am-ple-1" && file_name("///") == "scenario"
         let good = definition(lookup(home, "Switch Draft Copy")?)

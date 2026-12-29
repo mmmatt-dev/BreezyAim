@@ -163,6 +163,67 @@ test('from login to a moderated leaderboard', async () => {
     assert.equal((await call('GET', '/api/me', bob)).status, 401)
 })
 
+const group = (more: object = {}) => ({ breezy: 'group', version: 1, id: 'warm-up-1', name: 'Warm <b>up</b>', members: [{ builtin: 'snapglide', name: 'Snapglide' }, { scenario: { name: 'Dots & "lines"', id: 'dots-1', radius: 32 } }], ...more })
+
+test('a link to a group gives the exact file, and its player can update or remove it', async () => {
+    const [admin, ann, bob] = [await logIn('1'), await logIn('31'), await logIn('32')]
+    // Another JSON library would write 32.0 as 32, which has other leaderboards.
+    const file = Buffer.from(JSON.stringify(group(), null, 2).replace('32', '32.0'))
+    assert.equal((await call('POST', '/api/groups', '', file)).status, 401)
+    const { group: id } = (await call('POST', '/api/groups', ann, file)).body
+    assert.match(id, /^[0-9a-f]{16}$/)
+    const get = async () => { const answer = await fetch(`${base}/api/groups/${id}`); return { status: answer.status, file: Buffer.from(await answer.arrayBuffer()) } }
+    assert.deepEqual((await get()).file, file)
+    const shown = await fetch(`${base}/g/${id}`), text = await shown.text()
+    assert.equal(shown.status, 200)
+    for (const part of ['Warm &#60;b&#62;up&#60;/b&#62;', 'Dots &#38; &#34;lines&#34;', 'from Player 31', `breezyaim://group/${id}`, `/play/?group=${id}`]) assert.ok(text.includes(part), part)
+    assert.ok(!text.includes('<b>'))
+
+    // The same group again keeps its link. Someone else's copy gets its own.
+    const newer = Buffer.from(JSON.stringify(group({ name: 'Newer' })))
+    assert.equal((await call('POST', '/api/groups', ann, newer)).body.group, id)
+    assert.deepEqual((await get()).file, newer)
+    const other = (await call('POST', '/api/groups', bob, newer)).body.group
+    assert.notEqual(other, id)
+    const proxy = await getPlatformProxy<Env>({ persist: { path: path.join(folder, 'v3') } })
+    try { assert.equal((await proxy.env.REPLAYS.list({ prefix: 'groups/' })).objects.length, 2, 'the replaced file is gone') } finally { await proxy.dispose() }
+
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, bob, { hidden: true })).status, 403)
+    assert.equal((await call('POST', `/api/groups/${id}/hide`, admin, { hidden: true })).status, 200)
+    assert.deepEqual([(await get()).status, (await fetch(`${base}/g/${id}`)).status], [404, 404])
+    assert.equal((await call('POST', '/api/groups', ann, newer)).status, 403, 'sharing it again does not bring it back')
+    assert.equal((await call('DELETE', `/api/groups/${id}`, ann)).status, 200)
+    await call('POST', `/api/groups/${id}/hide`, admin, { hidden: false })
+    assert.equal((await get()).status, 200)
+
+    const { player_id } = (await call('GET', '/api/me', bob)).body
+    await call('POST', `/api/players/${player_id}/ban`, admin, { banned: true })
+    assert.equal((await fetch(`${base}/g/${other}`)).status, 404)
+    await call('POST', `/api/players/${player_id}/ban`, admin, { banned: false })
+
+    assert.equal((await call('DELETE', `/api/groups/${id}`, bob)).status, 403)
+    for (let i = 0; i < 2; i++) assert.equal((await call('DELETE', `/api/groups/${id}`, ann)).status, 200)
+    assert.equal((await get()).status, 404)
+    for (const where of ['/g/', '/g/zz', '/g/../api/me', '/api/groups/12']) assert.notEqual((await fetch(base + where)).status, 200, where)
+})
+
+test('only groups get in, and only so many', async () => {
+    const token = await logIn('33')
+    const refused: [string, unknown][] = [
+        ['a list', []], ['another file', { breezy: 'replay' }], ['a newer format', group({ version: 2 })], ['no ID', group({ id: '' })], ['a path', group({ id: '../x' })],
+        ['no name', group({ name: ' ' })], ['a long name', group({ name: 'é'.repeat(17) })], ['a turned name', group({ name: 'a\u202eb' })], ['empty', group({ members: [] })],
+        ['too many', group({ members: Array(201).fill({ builtin: 'a', name: 'A' }) })], ['nameless', group({ members: [{ scenario: {} }] })], ['nothing', group({ members: [null] })],
+    ]
+    for (const [name, file] of refused) assert.equal((await call('POST', '/api/groups', token, file as object)).status, 400, name)
+    assert.equal((await call('POST', '/api/groups', token, Buffer.from('{'))).status, 400)
+    assert.equal((await call('POST', '/api/groups', token, Buffer.alloc(513 * 1024, 32))).status, 413)
+    // Refused files count towards the hour's limit, so this takes another player.
+    const eager = await logIn('34')
+    for (let i = 0; i < 50; i++) assert.equal((await call('POST', '/api/groups', eager, group({ id: `g-${i}` }))).status, 200)
+    assert.equal((await call('POST', '/api/groups', eager, group({ id: 'one-more' }))).status, 409)
+    assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
+})
+
 test('only finished replays get in', async () => {
     const token = await logIn('4')
     await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)

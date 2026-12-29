@@ -77,10 +77,19 @@ fn library(home: str) -> Vec<Scenario> needs { std.sys.Fs } fails { Problem, std
     all
 }
 
+/// A scenario by its ID or its name.
 fn lookup(home: str, name: str) -> Scenario needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let want = std.text.lower(name)
-    for s in library(home)? { if std.text.lower(s.name) == want { return s.clone() } }
-    fail Problem { message: "Unknown scenario '$name'. Use list or import first." }
+    let all = library(home)?
+    if all.find_index({ s => s.id == .Some(name.clone()) }) is .Some(i) { return all[i].clone() }
+    let found = all.filter { s => std.text.lower(s.name) == want }
+    if found.is_empty() { refuse("Unknown scenario '$name'. Use list or import first.")? }
+    if found.len() > 1 {
+        let ids: Vec<str> = []
+        for s in found { ids.push(s.id.clone() ?? s.name.clone()) }
+        refuse("Several scenarios are called ${found[0].name}. Use an ID: ${std.text.join(ids, ", ")}")?
+    }
+    found[0].clone()
 }
 
 /// Group profiles that simulate alike apart from pace and target size. Names,
@@ -232,18 +241,18 @@ fn import_scenario(home: str, path: str) -> Scenario needs { std.sys.Fs, std.sys
     }
     let raw = read_outside(path, MOST_SCENE, "scenario")?
     let own = read_sheet(raw)?
-    // The same name means a newer version of it. Otherwise the ID ends at random, so that two players' never clash.
+    // Without an ID, the same name means a newer version of it. Otherwise the ID ends at random, so that two players' never clash.
+    let named = own.id.is_none()
+    let twins: u64 = 0
     for other in library(home)? {
         let same = std.text.lower(other.name) == std.text.lower(own.name)
         if other.builtin() && (same || (own.id.is_some() && other.id == own.id)) { refuse("That name or ID belongs to a built-in scenario")? }
-        if own.id.is_none() && same { own.id = other.id.clone() }
+        if named && same { own.id = other.id.clone(); twins += 1 }
     }
+    if twins > 1 { refuse("You have several scenarios called ${own.name}. Add the ID of the one to update to the file")? }
     if own.id.is_none() {
         let end = std.sys.Random.bytes(4) ?? { fail Problem { message: "No random bytes available" } }
         own.id = .Some("${file_name(own.name)}-${hex(end)}")
-    }
-    for other in library(home)? {
-        if std.text.lower(other.name) == std.text.lower(own.name) && other.id != own.id { refuse("You already have a scenario called ${other.name}")? }
     }
     keep_scenario(home, own)?
     own

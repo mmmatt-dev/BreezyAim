@@ -4,8 +4,8 @@
 /// It is JSON, so a website can read it and no file unpacks to more than its size. It ends in `.breezy` like a shared replay, and
 /// what is inside says which of the two it is.
 ///
-/// A group is a collection and never a playlist. The order of `members` means nothing, and there is nowhere to put an order, a number
-/// of runs or what comes next. The player decides those.
+/// `members` is in the order that the player gave the group. That is only for reading: a group is still not a playlist, so there is no
+/// number of runs, and nothing starts the next scenario. Don't add either. `docs/scenario-groups.md#no-playlists` says why.
 ///
 /// These come from strangers. All of a file is checked before any of it is saved, and it never replaces a scenario unless asked.
 namespace aim
@@ -37,10 +37,8 @@ fn check_sendable(s: Scenario) fails { Problem } {
 
 /// The file for a group. `all` is the player's library.
 fn write_group(all: Vec<Scenario>, group: Collection, id: str) -> Vec<u8> fails { Problem } {
-    let some = all.filter { s => group.members.contains(s.member_key()) }
+    let some = group.scenarios(all)
     if some.is_empty() { refuse("There are no scenarios in this group")? }
-    // Always the same file for the same group, however it came together.
-    some.sort_by { a, b => std.text.cmp(a.member_key(), b.member_key()) }
     let members: Vec<str> = []
     for s in some {
         if s.verified ?? false { members.push("{\"builtin\":${std.json.encode(s.id ?? "")},\"name\":${std.json.encode(s.name)}}") }
@@ -116,9 +114,6 @@ fn read_group(path: str) -> GroupFile needs { std.sys.Fs } fails { Problem } {
     linked_group(path)? ?? { fail Problem { message: "This is a replay, not a group. Use watch to open it" } }
 }
 
-@derive(std.Json, Eq)
-struct Renamed { from: str, to: str }
-
 /// What importing a group does, or would do.
 @derive(std.Json, Eq)
 struct GroupReport {
@@ -130,8 +125,8 @@ struct GroupReport {
     added: Vec<str> = [], already_had: Vec<str> = []
     /// The player's own scenarios that differ from the ones in the file. They only change if `updated`.
     changed: Vec<str> = [], updated: bool = false
-    /// New scenarios whose names were taken.
-    renamed: Vec<Renamed> = []
+    /// New scenarios with the name of another one. Their IDs tell them apart.
+    same_name: Vec<str> = []
     /// Built-in scenarios that only a newer version of the game has. They show up in the group once it is updated.
     missing: Vec<str> = []
     /// How many scenarios the group itself gains.
@@ -163,7 +158,8 @@ priv fn counterpart(groups: Vec<Collection>, file: GroupFile) -> Option<u64> {
 @derive(Copy, Eq) enum Taking { Look, Keep, Replace }
 
 /// Add a group and the scenarios it needs. The player's own things stay: a scenario with the same ID only changes with `Replace`,
-/// a taken name gets a number, and nothing leaves a group.
+/// and nothing leaves a group or moves in it. Scenarios can share a name, because the ID is what counts. Groups are found by name, so
+/// a second one with the same name gets a number.
 fn take_group(home: str, file: GroupFile, how: Taking) -> GroupReport needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let all = library(home)?
     let groups = collections(home)?
@@ -184,11 +180,10 @@ fn take_group(home: str, file: GroupFile, how: Taking) -> GroupReport needs { st
             keep.push(Scenario { name: all[i].name.clone(), ..own.clone() })
             continue
         }
-        let name = free_name(own.name, names, MOST_NAME)
-        if name != own.name { r.renamed.push(Renamed { from: own.name.clone(), to: name.clone() }) }
-        names.push(name.clone())
-        r.added.push(name.clone())
-        if save { keep_scenario(home, Scenario { name: name, ..own.clone() })? }
+        if names.any({ n => std.text.lower(n) == std.text.lower(own.name) }) { r.same_name.push(own.name.clone()) }
+        names.push(own.name.clone())
+        r.added.push(own.name.clone())
+        if save { keep_scenario(home, own)? }
     }
     r.updated = how == .Replace && !keep.is_empty()
     if r.updated { for s in keep { keep_scenario(home, s)? } }
@@ -213,47 +208,56 @@ struct SentGroup {
     tuning_left_out: Vec<str> = []
 }
 
-fn export_group(home: str, name: str, path: Option<str>) -> SentGroup needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
-    if path is .Some(to) && !is_shared(to) { refuse("Give the file a name that ends in $SHARED")? }
+/// A group ready to send.
+struct PackedGroup { id: str, name: str, raw: Vec<u8>, tuning_left_out: Vec<str> = [] }
+
+fn pack_group(home: str, name: str) -> PackedGroup needs { std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
     let groups = collections(home)?
     let at = groups.find_index({ g => std.text.lower(g.name) == std.text.lower(name) }) ?? { fail Problem { message: "Unknown group" } }
     let all = library(home)?
     let fresh = groups[at].id.is_none()
     let id = groups[at].id.clone() ?? "${file_name(groups[at].name)}-${random_hex(8)?}"
-    let raw = write_group(all, groups[at], id)?
+    let out = PackedGroup { id: id.clone(), name: groups[at].name.clone(), raw: write_group(all, groups[at], id)? }
     // Its ID stays, so that whoever has it can get a later version of it.
-    if fresh { groups[at].id = .Some(id.clone()); store_groups(home, groups)? }
-    let out = SentGroup { path: "" }
-    for s in all {
-        if groups[at].members.contains(s.member_key()) && read_tuning(home, s)? != s.defaults() { out.tuning_left_out.push(s.name.clone()) }
-    }
-    out.path = if path is .Some(to) { std.sys.Fs.write_atomic(to, raw)?; std.path.resolve(to)? }
-        else { put_shared(share_folder(home, SCENARIO_FOLDER), file_name(groups[at].name), SHARED, raw)? }
+    if fresh { groups[at].id = .Some(id); store_groups(home, groups)? }
+    for s in groups[at].scenarios(all) { if read_tuning(home, s)? != s.defaults() { out.tuning_left_out.push(s.name.clone()) } }
     out
+}
+
+fn export_group(home: str, name: str, path: Option<str>) -> SentGroup needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if path is .Some(to) && !is_shared(to) { refuse("Give the file a name that ends in $SHARED")? }
+    let packed = pack_group(home, name)?
+    let at = if path is .Some(to) { std.sys.Fs.write_atomic(to, packed.raw)?; std.path.resolve(to)? }
+        else { put_shared(share_folder(home, SCENARIO_FOLDER), file_name(packed.name), SHARED, packed.raw)? }
+    SentGroup { path: at, tuning_left_out: packed.tuning_left_out.clone() }
 }
 
 fn random_hex(n: u64) -> str needs { std.sys.Random } fails { Problem } {
     hex(std.sys.Random.bytes(n) ?? { fail Problem { message: "No random bytes available" } })
 }
 
-/// Write one of the player's scenarios or groups for others and show it in its folder. `tuned` says that
-/// the browser has other settings for the scenario than its own. Returns what to say.
-fn Game.send_file(mut g: Game, group: Option<str>, scenario: str, tuned: bool) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
-    let home = g.shelf.home.clone()
-    let left = group.is_none() && tuned
-    let path = if group is .Some(name) {
-        let sent = export_group(home, name, .None)?
-        left = !sent.tuning_left_out.is_empty()
-        sent.path
-    } else {
-        let s = lookup(home, scenario)?
-        put_shared(share_folder(home, SCENARIO_FOLDER), file_name(s.name), ".json", scenario_file(s)?)?
+/// Write one of the player's groups for others. Returns what to say.
+fn Game.send_group(mut g: Game, name: str) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let packed = pack_group(g.shelf.home, name)?
+    g.send_file(file_name(packed.name), SHARED, packed.raw, !packed.tuning_left_out.is_empty())?
+}
+
+/// The same for one scenario. `tuned` says that the browser has other settings for it than its own.
+fn Game.send_scenario(mut g: Game, s: Scenario, tuned: bool) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    g.send_file(file_name(s.name), ".json", scenario_file(s)?, tuned)?
+}
+
+/// Show the file in its folder, or in a browser tab download it.
+priv fn Game.send_file(mut g: Game, stem: str, end: str, raw: [u8], tuned: bool) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let without = if tuned { " without your unsaved tuning" } else { "" }
+    if std.os.target() is .Wasm {
+        if !g.desk.is_empty() { g.desk[0].window.download("$stem$end", raw) }
+        return "Downloaded$without"
     }
-    let folder = std.path.parent(path) ?? ""
+    let folder = std.path.parent(put_shared(share_folder(g.shelf.home, SCENARIO_FOLDER), stem, end, raw)?) ?? ""
     // Without a file manager the note still says where it is.
     if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
-    let place = if folder.ends_with(SCENARIO_FOLDER) { "Downloads/$SCENARIO_FOLDER" } else { folder }
-    if left && group.is_none() { "Saved without your unsaved tuning" } else if left { "Saved in $place without your unsaved tuning" } else { "Saved in $place" }
+    "Saved in ${if folder.ends_with(SCENARIO_FOLDER) { "Downloads/$SCENARIO_FOLDER" } else { folder }}$without"
 }
 
 fn named_list(names: Vec<str>) -> str {
@@ -273,7 +277,7 @@ fn GroupReport.lines(r: GroupReport, file: GroupFile) -> Vec<str> {
     if !r.new_group { out.push("Adds ${r.joined} to your group ${ascii(r.group)}.") }
     else if r.group != file.name { out.push("You have another group with that name, so this one will be ${ascii(r.group)}.") }
     if !r.added.is_empty() { out.push("New: ${named_list(r.added)}") }
-    if !r.renamed.is_empty() { out.push("You have others called ${named_list([x.from.clone() for x in r.renamed])}, so theirs get a number.") }
+    if !r.same_name.is_empty() { out.push("Same name as another: ${named_list(r.same_name)}. The list shows part of each ID.") }
     if !r.already_had.is_empty() { out.push("You have: ${named_list(r.already_had)}") }
     if !r.missing.is_empty() { out.push("Needs a newer version of the game: ${named_list(r.missing)}") }
     let lines: Vec<str> = []

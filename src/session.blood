@@ -160,13 +160,14 @@ fn Runs.technique(runs: Runs, id: str) -> Option<Technique> needs { std.sys.Fs }
 /// The browser's rows, with each scenario's remembered setup.
 struct Catalogue { setups: Vec<Setup>, entries: Vec<Entry> }
 
+/// A launch names its scenario by key.
 fn catalogue(home: str, launch: Option<(str, Setup)>) -> Catalogue needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let out = Catalogue { setups: [], entries: [] }
     let defaults = Look.defaults()
     for group in families(home)? {
         let first = out.entries.len()
         for base in group {
-            let setup = if launch is .Some(l) && l.0 == base.name { l.1.clone() } else { read_tuning(home, base)? }
+            let setup = if launch is .Some(l) && l.0 == base.member_key() { l.1.clone() } else { read_tuning(home, base)? }
             let entry = Entry { base: base.clone(), key: base.member_key(), name: ascii(base.name), first: first, shape: option_index(SHAPES, setup.shape) ?? 0, speed: setup.speed, size: setup.size,
                 wall: setup.wall, elevation: setup.elevation ?? 0.0, acceleration: setup.acceleration, distance: setup.distance, duration: setup.duration ?? base.seconds.value, accel: base.sharpness() }
             let rung = base.rung()
@@ -179,6 +180,13 @@ fn catalogue(home: str, launch: Option<(str, Setup)>) -> Catalogue needs { std.s
         }
     }
     for i in 0..out.entries.len() { if out.entries[i].level == OWN_LEVEL { out.entries[i].kind = parent_kind(out.entries, i) } }
+    // Two can share a name. The end of the ID, which is random, tells them apart.
+    for i in 0..out.entries.len() {
+        let name = std.text.lower(out.entries[i].base.name)
+        if out.entries[i].base.id is .Some(id) && out.entries.any({ e => e.key != out.entries[i].key && std.text.lower(e.base.name) == name }) {
+            out.entries[i].name = "${cut(out.entries[i].name, 30)} #${ascii(id[id.floor_char_boundary(id.len().saturating_sub(4))..])}"
+        }
+    }
     out
 }
 
@@ -189,10 +197,30 @@ fn results(runs: Runs, row: Row, run: Run, entry: Entry) -> Results {
     Results { id: row.run.clone(), entry: setup, run: run.clone(), best: earlier.best, history: earlier.history }
 }
 
+/// Make or update the link to a group and copy it, or stop it. Returns what to say.
+fn Game.change_link(mut g: Game, name: str, wanted: bool) -> str
+        needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
+    let o = Online.open(g.shelf.home)?
+    if !std.sys.Fs.exists(o.token_path())? {
+        g.sign_in(o, "Log in to share a link?")?
+        if g.closed || !std.sys.Fs.exists(o.token_path())? { return "" }
+    }
+    if !wanted {
+        g.request(o, .StopGroup { name: name.clone() }, "Stopping the link")?
+        return "The link no longer works"
+    }
+    let left = !pack_group(g.shelf.home, name)?.tuning_left_out.is_empty()
+    let .Message { text } = g.request(o, .ShareGroup { name: name.clone() }, "Making a link")? else { return "" }
+    g.share(text)?
+    "Copied $text${if left { ", without your unsaved tuning" } else { "" }}"
+}
+
 /// What a named launch overrides for the whole session.
 struct Launch { name: Option<str> = .None, setup: Setup, seed: Option<u64> = .None, look: Look
     /// Groups from files that the player opened the game with.
     groups: Vec<GroupFile> = []
+    /// A link to a group, to fetch once the window is open.
+    links: Vec<str> = []
 }
 
 /// Enter follows the launch options. Explicit restarts override them for one attempt.
@@ -235,7 +263,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     if launch.name is .Some(name) {
         let base = lookup(home, name)?
         make_rules(base, launch.setup, 0, look)?
-        start = .Some((base.name.clone(), launch.setup.clone()))
+        start = .Some((base.member_key(), launch.setup.clone()))
     }
     let list = catalogue(home, start)?
     g.shelf = Shelf { home: home.clone(), groups: collections(home)? }
@@ -248,7 +276,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let selected: u64 = 0
     let ready = false
     if start is .Some(s) {
-        selected = list.entries.find_index({ b => b.base.name == s.0 }) ?? 0
+        selected = list.entries.find_index({ b => b.key == s.0 }) ?? 0
         ready = true
     }
     let fixed = selected
@@ -257,12 +285,17 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let error = ""
     let paused: Option<PausedRun> = .None
     let incoming = launch.groups.clone()
+    let links = launch.links.clone()
     while !g.closed {
         let resume = false
         let trial: Option<Reading> = .None
         if !ready {
             // The scorecard has settings of its own.
             save_changes(home, mut look, g.look)?
+            if (try links.pop()).ok() is .Some(link) {
+                try { if g.group_from(home, link)? is .Some(file) { incoming.push(file) } } catch { Problem { message } => { error = message.clone() } }
+                continue
+            }
             if (try incoming.pop()).ok() is .Some(file) {
                 try {
                     let .Some(r) = g.add_group_file(home, file)? else { continue }
@@ -271,7 +304,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     g.shelf.select((g.shelf.groups.find_index({ c => c.name == r.group }) ?? { continue }) + 1)
                     let visible = g.shelf.visible(list.entries)
                     selected = if visible.is_empty() { 0 } else { visible[0] }
-                    if launch.name is .Some(kept) { fixed = list.entries.find_index({ b => std.text.lower(b.base.name) == std.text.lower(kept) }) ?? 0 }
+                    if start is .Some(kept) { fixed = list.entries.find_index({ b => b.key == kept.0 }) ?? 0 }
                     g.shelf.note = if r.idle() { "You already have ${r.group}" } else { "Added ${r.group}" }
                 } catch {
                     Problem { message } => { error = message.clone() }
@@ -316,10 +349,10 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                                 error = "Saved scenario, but could not add to group"
                             }
                         }
-                        let previous = list.entries[fixed].base.name.clone()
+                        let previous = list.entries[fixed].key.clone()
                         list = catalogue(home, start)?
-                        selected = list.entries.find_index({ b => b.base.name == copy.name }) ?? 0
-                        fixed = list.entries.find_index({ b => b.base.name == previous }) ?? 0
+                        selected = list.entries.find_index({ b => b.key == copy.member_key() }) ?? 0
+                        fixed = list.entries.find_index({ b => b.key == previous }) ?? 0
                     } catch {
                         Problem { message } => { error = message.clone() }
                         std.sys.IoError { kind, .. } => { error = "Could not save scenario: ${kind.message()}" }
@@ -341,11 +374,11 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     try {
                         if linked_group(path)? is .Some(file) { incoming.push(file); continue }
                         if is_shared(path) { g.watch_online(read_shared(path)?)?; continue }
-                        let name = import_scenario(home, path)?.name.clone()
+                        let added = import_scenario(home, path)?.member_key()
                         g.shelf.select(0)
                         list = catalogue(home, start)?
-                        selected = list.entries.find_index({ b => b.base.name == name }) ?? 0
-                        if launch.name is .Some(kept) { fixed = list.entries.find_index({ b => std.text.lower(b.base.name) == std.text.lower(kept) }) ?? 0 }
+                        selected = list.entries.find_index({ b => b.key == added }) ?? 0
+                        if start is .Some(kept) { fixed = list.entries.find_index({ b => b.key == kept.0 }) ?? 0 }
                     } catch {
                         Problem { message } => { error = message.clone() }
                         std.sys.IoError { kind, .. } => { error = "Could not read file: ${kind.message()}" }
@@ -356,17 +389,24 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     selected = at
                     let link = g.desk[0].window.take_link()
                     try {
-                        if linked_group(link)? is .Some(file) { incoming.push(file); continue }
+                        if g.group_from(home, link)? is .Some(file) { incoming.push(file); continue }
                         g.watch_from(home, link)?
                     } catch {
                         Problem { message } => { error = message.clone() }
                     }
                     continue
                 }
-                .ExportGroup { at, .. } | .ExportScenario { at } => {
+                .Send { at, act } => {
                     selected = at
-                    let group: Option<str> = if pick is .ExportGroup { n, .. } { .Some(g.shelf.groups[n].name.clone()) } else { .None }
-                    try { g.shelf.note = g.send_file(group, list.entries[at].base.name, list.entries[at].setup() != list.entries[at].base.defaults())? } catch {
+                    try {
+                        if g.shelf.overlay is .Share { n } {
+                            let name = g.shelf.groups[n].name.clone()
+                            let before = g.shelf.board.logged_in
+                            g.shelf.note = if act == .SaveFile { g.send_group(name)? } else { g.change_link(name, act == .CopyLink)? }
+                            g.shelf.reload(name)?
+                            if !before && g.shelf.board.logged_in { q.sync_bests(Online.open(home)?, runs) }
+                        } else { g.shelf.note = g.send_scenario(list.entries[at].base, list.entries[at].setup() != list.entries[at].base.defaults())? }
+                    } catch {
                         Problem { message } => { error = message.clone() }
                         std.sys.IoError { kind, .. } => { error = "Could not save it: ${kind.message()}" }
                     }

@@ -28,7 +28,7 @@ struct Entry {
 }
 
 /// `Changed` is back from the settings, for them to be saved.
-@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Preview { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 }, ExportGroup { at: u64, n: u64 }, ExportScenario { at: u64 } }
+@derive(Copy) enum Pick { Resume, Update { at: u64 }, Online { at: u64, act: Act }, Save { at: u64 }, Recent { at: u64, n: u64 }, Performance { at: u64 }, Leave, Changed { at: u64 }, Play { at: u64 }, Preview { at: u64 }, Info { at: u64 }, Import { at: u64 }, Link { at: u64 }, Send { at: u64, act: Act } }
 
 fn page_place(c: Canvas) -> Place {
     let s = menu_scale(c, PAGE_W + 12.0, PAGE_H + 12.0)
@@ -122,7 +122,15 @@ fn area(act: Act, x: f64, y: f64, w: f64, h: f64) -> Button {
 
 fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
     if s.overlay != .List {
-        let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else { "Cancel" } }]
+        let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else if s.overlay is .Share { "Back" } else { "Cancel" } }]
+        if s.overlay is .Share { n } {
+            if !(std.os.target() is .Wasm) {
+                out.push(Button { act: .CopyLink, x: 155.0, y: 110.0, w: 118.0, label: "Copy link" })
+                if s.groups[n].link.is_some() { out.push(Button { act: .StopLink, x: 279.0, y: 110.0, w: 141.0, label: "Stop sharing link" }) }
+            }
+            out.push(Button { act: .SaveFile, x: 155.0, y: 182.0, w: 118.0, label: "Save file" })
+            return out
+        }
         if s.overlay == .Groups {
             out.push(Button { act: .NewGroup, x: 315.0, y: 255.0, w: 105.0, label: "New group" })
             if s.groups.len() > GROUP_PAGE {
@@ -130,14 +138,14 @@ fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> V
             }
             for i in s.page * GROUP_PAGE..std.num.min(s.groups.len(), (s.page + 1) * GROUP_PAGE) {
                 let y = 89.0 + (i % GROUP_PAGE).to_f64() * 23.0
-                let shares = !(std.os.target() is .Wasm)
-                out.push(area(.Filter { n: i + 1 }, 155.0, y, if shares { 116.0 } else { 166.0 }, 20.0))
-                if shares { out.push(area(.ExportGroup { n: i }, 274.0, y, 47.0, 20.0)) }
+                out.push(area(.Filter { n: i + 1 }, 155.0, y, 116.0, 20.0))
+                out.push(area(.ShareGroup { n: i }, 274.0, y, 47.0, 20.0))
                 out.push(area(.Member { n: i }, 324.0, y, 68.0, 20.0))
                 out.push(area(.RemoveGroup { n: i }, 395.0, y, 25.0, 20.0))
             }
         } else {
             out.push(Button { act: .Confirm, x: 290.0, y: 255.0, w: 130.0, label: if s.overlay is .Delete { "Delete group" } else if s.overlay == .Save { "Save and select" } else { "Create group" } })
+            if s.overlay == .Save && !entries[at].base.builtin() { out.push(Button { act: .SaveFile, x: 155.0, y: 208.0, w: 130.0, label: "Save file to send" }) }
         }
         return out
     }
@@ -151,11 +159,10 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
         area(.Filter { n: 0 }, 7.0, 73.0, 28.0, 15.0)
         area(.Groups, 132.0, 73.0, 49.0, 15.0)
         area(.Reset, 530.0, 90.0, 39.0, 18.0)
-        Button { act: .SaveAs, x: 397.0, y: 261.0, w: if entries[at].sendable() { 112.0 } else { 170.0 }, label: "Save as scenario" }
+        Button { act: .SaveAs, x: 397.0, y: 261.0, w: 170.0, label: if entries[at].base.builtin() { "Save as scenario" } else { "Save or share" } }
         Button { act: .Preview, x: 397.0, y: 287.0, w: 58.0, label: "Preview" }
         Button { act: .Apply, x: 461.0, y: 287.0, w: 106.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
     ]
-    if entries[at].sendable() { out.push(Button { act: .ExportScenario, x: 513.0, y: 261.0, w: 54.0, label: "Export" }) }
     if !s.paused.is_empty() { out.push(Button { act: .Resume, x: 365.0, y: 2.0, w: 101.0, label: if s.paused_key == entries[at].key { "Resume  [Esc]" } else { "Resume" } }) }
     for i in 0..std.num.min(2, s.groups.len()) {
         out.push(area(.Filter { n: if i == 1 && s.group > 2 { s.group } else { i + 1 } }, 38.0 + 47.0 * i.to_f64(), 73.0, 44.0, 15.0))
@@ -198,7 +205,8 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
         }
         out.push(Button { act: .Size { up: up }, x: x, y: setup_top(1), w: 21.0, h: SETUP_STEP, label: label.clone() })
         out.push(Button { act: .Duration { up: up }, x: x, y: setup_top(SETUP_DURATION), w: 21.0, h: SETUP_STEP, label: label.clone() })
-        out.push(area(.ListBy { level: up }, if up { 53.0 } else { 7.0 }, 91.0, if up { 54.0 } else { 43.0 }, 12.0))
+        // A group has its own order, so there it has buttons to change that instead.
+        out.push(area(if s.group == 0 { Act.ListBy { level: up } } else { Act.MoveMember { up: !up } }, if up { 53.0 } else { 7.0 }, 91.0, if up { 54.0 } else { 43.0 }, 12.0))
     }
     let lines = s.lines(entries, visible)
     let y = LIST_TOP
@@ -213,9 +221,6 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     }
     out
 }
-
-/// Everyone has the built-in ones. A browser tab has nowhere to put a file.
-fn Entry.sendable(e: Entry) -> bool { !e.base.builtin() && !(std.os.target() is .Wasm) }
 
 fn Canvas.fit_note(mut c: Canvas, x: f64, y: f64, w: f64, text: str, rgb: u32) {
     let size = std.f64.min(NOTE, w / std.f64.max(1.0, width(BODY, text, 1.0)))
@@ -312,6 +317,7 @@ fn Canvas.library_list(mut c: Canvas, s: Shelf, entries: Vec<Entry>, at: u64, vi
         if b.act is .Filter { n } { c.chip(b, if n == 0 { "All" } else { cut(ascii(s.groups[n - 1].name), 13) }, hot, s.group == n) }
         if b.act == .Groups && b.y == 73.0 { c.chip(b, "Groups >", hot, false) }
         if b.act is .ListBy { level } { c.chip(b, if level { "By difficulty" } else { "By type" }, hot, s.by_level == level) }
+        if b.act is .MoveMember { up } { c.chip(b, if up { "Move up" } else { "Move down" }, hot, false) }
     }
     let lines = s.lines(entries, visible)
     let y = LIST_TOP
@@ -350,7 +356,7 @@ fn Canvas.scenario_line(mut c: Canvas, s: Shelf, e: Entry, n: u64, y: f64, activ
         c.glyphs(14.0 - width(BODY, "i", 0.75) / 2.0, y + 3.3, BODY, "i", 0.75, ink(if over { DARK } else { t.second }, GLYPH))
     }
     let verified = e.base.verified ?? false
-    c.fit_note(22.0, y + 3.0, if verified { 80.0 } else { 118.0 }, cut(e.label(s.by_level), 36), rgb)
+    c.fit_note(22.0, y + 3.0, if verified { 80.0 } else { 118.0 }, cut(if s.group == 0 { e.label(s.by_level) } else { e.name.clone() }, 36), rgb)
     if verified { c.note_to(136.0, y + 3.0, "Breezy", if active { DARK } else { t.main }) }
     let best = if s.index.lookup(e.variant) is .Some(k) { s.records[k].show(s.records[k].best) } else { "-" }
     c.note_to(177.0, y + 3.0, best, rgb)
@@ -441,7 +447,7 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
     let t = c.t
     c.pane(0.0, 0.0, PAGE_W, PAGE_H, 7.0, ink(DARK, see_through(65)))
     c.card(142.0, 37.0, 292.0, 254.0, t.panel)
-    let title = match s.overlay { .Groups => "Scenario groups", .Delete => "Delete group?", .Save => "Save as scenario", _ => "New group" }
+    let title = match s.overlay { .Groups => "Scenario groups", .Delete => "Delete group?", .Save => if e.base.builtin() { "Save as scenario" } else { "Save or share" }, .Share => "Share group", _ => "New group" }
     c.heading(155.0, 51.0, title, 1.3, WHITE)
     if s.overlay == .Groups {
         c.fit_note(155.0, 72.0, 265.0, "Choose a group or change membership for ${cut(e.name, 25)}", t.muted)
@@ -453,9 +459,19 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
                 let member = s.groups[n].members.contains(e.key)
                 c.chip(b, if member { "Remove" } else { "+ Add" }, hot, member)
             }
-            if b.act is .ExportGroup { .. } { c.chip(b, "Export", hot, false) }
+            if b.act is .ShareGroup { .. } { c.chip(b, "Share", hot, false) }
             if b.act is .RemoveGroup { .. } { c.chip(b, "X", hot, false) }
         }
+    } else if s.overlay is .Share { n } {
+        c.fit_note(155.0, 78.0, 263.0, ascii(s.groups[n].name), t.main)
+        if std.os.target() is .Wasm { c.note(155.0, 116.0, "The desktop game can also make a link.", t.muted) }
+        else {
+            c.note(155.0, 96.0, "Copying the link again puts your latest changes behind it.", WHITE)
+            c.note(155.0, 138.0, "Anyone with it can add the group. It shows your Discord name.", t.muted)
+        }
+        c.note(155.0, 168.0, "Or send it yourself. A friend can drop the file on their game.", WHITE)
+        c.note(155.0, 210.0, "Your own scenarios are included. Scores and settings aren't.", t.muted)
+        if error.is_empty() { c.fit_note(155.0, 242.0, 264.0, ascii(s.note), t.main) }
     } else if s.overlay is .Delete { n } {
         c.fit_note(155.0, 101.0, 263.0, ascii(s.groups[n].name), t.main)
         c.text(155.0, 140.0, "Scenarios and scores will stay.", WHITE)
@@ -464,7 +480,11 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
         c.note(155.0, 116.0, "Name", t.second)
         c.box(155.0, 130.0, 265.0, 28.0, 5.0, t.well)
         c.fit_note(162.0, 141.0, 250.0, "${s.typed}_", WHITE)
-        c.note(155.0, 175.0, if s.overlay == .Save { "Separate scores. The original stays as it was." } else { "Play any member as often as you like." }, WHITE)
+        if s.overlay == .Save && !e.base.builtin() {
+            c.fit_note(155.0, 196.0, 264.0, "Or send ${e.name} to a friend as it is.", WHITE)
+            if error.is_empty() { c.fit_note(155.0, 242.0, 264.0, ascii(s.note), t.main) }
+        }
+        c.note(155.0, 172.0, if s.overlay == .Save { "Separate scores. The original stays as it was." } else { "Play any member as often as you like." }, WHITE)
     }
     c.fit_note(155.0, 242.0, 264.0, ascii(error), ALARM)
 }
@@ -549,6 +569,30 @@ fn Shelf.change(mut s: Shelf, act: Act, key: str) needs { std.sys.Fs } fails { P
     s.groups = move groups
     if act is .Member { .. } { s.group = selected; return }
     s.select(selected)
+}
+
+/// The groups as they are now, with the one called `name` still in its dialog.
+fn Shelf.reload(mut s: Shelf, name: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let groups = collections(s.home)?
+    s.group = place_now(groups, s.groups, s.group)
+    s.groups = move groups
+    s.overlay = if s.groups.find_index({ g => g.name == name }) is .Some(n) { Overlay.Share { n: n } } else { Overlay.Groups }
+}
+
+/// Swap a member with the one before or after it in view.
+fn Shelf.move_member(mut s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>, up: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let i = visible.find_index({ n => n == at }) ?? { return }
+    if up && i == 0 || !up && i + 1 >= visible.len() { return }
+    let other = entries[visible[if up { i - 1 } else { i + 1 }]].key.clone()
+    let groups = collections(s.home)?
+    let place = place_now(groups, s.groups, s.group)
+    if place == 0 { refuse("That group is gone")? }
+    let from = groups[place - 1].members.find_index({ k => k == entries[at].key }) ?? { return }
+    let to = groups[place - 1].members.find_index({ k => k == other }) ?? { return }
+    groups[place - 1].move_to(from, to)
+    store_groups(s.home, groups)?
+    s.groups = move groups
+    s.group = place
 }
 
 fn Game.empty_library(mut g: Game, error: str) -> Pick needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
@@ -747,13 +791,14 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
         hot = .None
         if g.shelf.overlay != .List {
             match act {
-                .Back => { g.shelf.overlay = .List }
+                .Back => { g.shelf.overlay = if g.shelf.overlay is .Share { Overlay.Groups } else { Overlay.List } }
                 .Page { up } => {
                     let count = (g.shelf.groups.len() + GROUP_PAGE - 1) / GROUP_PAGE
                     g.shelf.page = (g.shelf.page + (if up { 1 } else { count - 1 })) % count
                 }
                 .NewGroup => { g.shelf.overlay = .Create; g.shelf.typed = "" }
-                .ExportGroup { n } => { return .ExportGroup { at: at, n: n } }
+                .ShareGroup { n } => { g.shelf.overlay = .Share { n: n } }
+                .CopyLink | .StopLink | .SaveFile => { return .Send { at: at, act: act } }
                 .RemoveGroup { n } => { g.shelf.overlay = .Delete { n: n } }
                 .Confirm if g.shelf.overlay == .Save => { return .Save { at: at } }
                 .Member | .Confirm => {
@@ -788,7 +833,6 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Search => { g.shelf.searching = true }
             .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = "" }
-            .ExportScenario => { return .ExportScenario { at: at } }
             .Recent { n } => { return .Recent { at: at, n: n } }
             .Apply if visible.is_empty() => { said = "No scenarios match this filter" }
             .Apply => { return .Play { at: at } }
@@ -798,6 +842,12 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                 g.shelf.by_level = level
                 g.shelf.open = entries[at].section(level)
                 g.look.choices[LIST_BY] = if level { 1 } else { 0 }
+            }
+            .MoveMember { up } => {
+                try { g.shelf.move_member(entries, at, visible, up)? } catch {
+                    Problem { message } => { said = message.clone() }
+                    std.sys.IoError { kind, .. } => { said = "Could not save groups: ${kind.message()}" }
+                }
             }
             .Preview => { return .Preview { at: at } }
             .Open => {

@@ -268,6 +268,7 @@ fn run_cli(home: str, given: Vec<str>) -> str
         if words.len() != 2 { fail Problem { message: "Use aim open LINK, or a $SHARED file" } }
         // A damaged group gets the same page as a damaged replay.
         if (try linked_group(words[1])).ok() is .Some(.Some(file)) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, groups: [file] })? }
+        else if linked_group_id(words[1], "").is_some() { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, links: [words[1].clone()] })? }
         else { open_link(home, words[1])? }
         return ""
     }
