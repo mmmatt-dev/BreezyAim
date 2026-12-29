@@ -187,7 +187,9 @@ Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with not
 
 - It has the game's playback speeds, slow motion, zoom and mouse path, and the same shortcuts: **Space** plays, the arrows step, and holding **F** or **G** slows down or zooms in.
 - The timeline is blue where the player was on target and pink where they weren't. **Graphs** shows the score pace and the distance off target. Click either one to go to that moment.
-- For a run from the leaderboards, **Copy link** makes a link to the moment you're at, and **Open in app** shows it in the desktop game. To link to a moment yourself, add `&t=83.5` or `&t=1m23s`.
+- For a run from the leaderboards, **Copy link** makes a link to the moment you're at, and **Open in app** shows it in the desktop game. To link to a moment yourself, add `?t=83.5` or `?t=1m23s`. On a phone it opens the share menu.
+- **Play in app** and **Play in browser** open the same scenario with the same tuning. Tick **Same seed** to have the target make the same moves. Your own tuning isn't changed.
+- If the player has beaten that run since, the page links to their best one.
 - **Download** saves the replay as a `.breezy` file.
 - To link to a file that you host yourself, use `https://breezyaim.com/replay/?src=ADDRESS`. The address has to start with `https://`, and its site has to let other sites read the file (CORS), as raw files on GitHub do. The viewer shows which site it came from.
 - Links to leaderboard runs show the player, score and rank when you paste them in Discord and other chats.
@@ -211,6 +213,6 @@ Hold the aimbot key (**B** unless you change it) to keep the crosshair on the ce
 
 ## Your own scenarios
 
-You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one of yours, select it and click **Save/share** and choose **Save file to send**, which saves it in **BreezyAim scenarios** in your downloads. You can also [send a whole group](scenario-groups.md#sharing-a-group).
+You can write a scenario as a list of moves, such as strafes, stops, dashes and blinks, with rules for what comes next. They can also have several targets, health and different guns. See [making your own scenario](agents.md#making-your-own-scenario). To add one that somebody sent you, drop the file on the scenario list. To send one, built-in or your own, select it and click **Share**. That copies a [link](scenario-groups.md#sharing-a-scenario) with your tuning. For your own it can also save a file in **BreezyAim scenarios** in your downloads. **Copy link** on a scorecard includes the seed. You can also [send a whole group](scenario-groups.md#sharing-a-group).
 
 See the [command reference](agents.md) for launch options, settings examples and replay analysis.

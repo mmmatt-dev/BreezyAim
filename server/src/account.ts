@@ -56,6 +56,7 @@ export async function deleteScores(request: Request, env: Env, board = '') {
             ON CONFLICT (player, board) DO UPDATE SET score = max(score, excluded.score), deleted = excluded.deleted`).bind(id, board, now),
         env.DB.prepare(`INSERT OR IGNORE INTO refused_runs (id) SELECT id FROM runs WHERE ${mine} AND hidden = 1`).bind(id, board),
         env.DB.prepare(`INSERT OR REPLACE INTO trash (key, after) SELECT replay_key, ?3 FROM runs WHERE ${mine} AND replay_key IS NOT NULL`).bind(id, board, now),
+        env.DB.prepare(`DELETE FROM replaced_runs WHERE ${mine}`).bind(id, board),
         env.DB.prepare(`DELETE FROM runs WHERE ${mine} RETURNING board`).bind(id, board),
     ])
     const gone = (done.at(-1)!.results as { board: string }[]).map(row => row.board)
@@ -75,7 +76,7 @@ export async function restoreScore(request: Request, env: Env, board: string) {
 /** Everything the server knows about the player. The game fetches the replays one at a time with `ownReplay`. */
 export async function exportAccount(request: Request, env: Env) {
     const { id } = await whoSent(request, env, true)
-    const [player, identities, tokens, logins, runs, deleted, groups] = await env.DB.batch([
+    const [player, identities, tokens, logins, runs, deleted, groups, replaced] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, name_from, created, leaderboards, chosen, anonymous, profile, banned, hour AS upload_hour, uploads AS uploads_in_hour FROM players WHERE id = ?').bind(id),
         env.DB.prepare('SELECT provider, account, name FROM identities WHERE player = ?').bind(id),
         env.DB.prepare('SELECT created FROM tokens WHERE player = ? ORDER BY created').bind(id),
@@ -84,11 +85,15 @@ export async function exportAccount(request: Request, env: Env) {
             WHERE r.player = ? ORDER BY r.created`).bind(id),
         env.DB.prepare('SELECT board, score, deleted FROM deleted_scores WHERE player = ?').bind(id),
         env.DB.prepare('SELECT id AS "group", source, name, created, updated, hidden FROM shared_groups WHERE player = ? ORDER BY created').bind(id),
+        env.DB.prepare('SELECT id AS run, board FROM replaced_runs WHERE player = ? ORDER BY board, id').bind(id),
     ])
+    // Games from before scenarios had links only know about groups.
+    const links = groups!.results as { group: string, source: string }[], isScenario = (link: { source: string }) => link.source.startsWith('scenario:')
     return json({
-        exported: Date.now(), about: 'Everything the BreezyAim server has about you. Times are in milliseconds since 1970. Each run has its replay in the replays folder, and each shared group its file in the groups folder.',
+        exported: Date.now(), about: 'Everything the BreezyAim server has about you. Times are in milliseconds since 1970. Each run has its replay in the replays folder, and each shared group and scenario its file in the groups and scenarios folders.',
         player: player!.results[0], login_accounts: identities!.results, logged_in_since: tokens!.results, unfinished_logins: logins!.results,
-        runs: runs!.results, deleted_scores: deleted!.results, shared_groups: groups!.results,
+        runs: runs!.results, deleted_scores: deleted!.results, replaced_runs: replaced!.results,
+        shared_groups: links.filter(link => !isScenario(link)), shared_scenarios: links.filter(isScenario).map(({ group, ...link }) => ({ scenario: group, ...link })),
     })
 }
 
@@ -123,7 +128,7 @@ export async function deleteAccount(request: Request, env: Env) {
         env.DB.prepare('INSERT OR IGNORE INTO refused_runs (id) SELECT id FROM runs WHERE player = ? AND hidden = 1').bind(id),
         env.DB.prepare('INSERT OR REPLACE INTO trash (key, after) SELECT replay_key, ? FROM runs WHERE player = ? AND replay_key IS NOT NULL').bind(now, id),
         env.DB.prepare('INSERT OR REPLACE INTO trash (key, after) SELECT file_key, ? FROM shared_groups WHERE player = ?').bind(now, id),
-        ...['runs', 'shared_groups', 'deleted_scores', 'tokens', 'logins', 'identities'].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE player = ?`).bind(id)),
+        ...['runs', 'replaced_runs', 'shared_groups', 'deleted_scores', 'tokens', 'logins', 'identities'].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE player = ?`).bind(id)),
         env.DB.prepare('DELETE FROM players WHERE id = ?').bind(id),
     ])
     await emptyTrash(env)

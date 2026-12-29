@@ -30,7 +30,7 @@ For example, replace the command below with the absolute path to your build in a
 ./aim compare FIRST_RUN_ID SECOND_RUN_ID
 ```
 
-`watch`, `summary`, `moments`, `turns`, `technique`, `window` and `compare` also take the path of a [shared replay](#sharing-a-replay) in place of a run ID.
+`watch`, `summary`, `moments`, `turns`, `technique`, `window` and `compare` also take the path of a [shared replay](#sharing-a-replay) in place of a run ID, or the [address of a replay](leaderboards.md#links-to-replays) on the leaderboards, such as `https://breezyaim.com/replay/RUN_ID?t=12.5`. `watch` starts at that moment. Only addresses on the leaderboard server work. `play-online` takes one instead of a scenario, with `--same-seed` for the same movements. `leaderboard` gives the `url` of each run.
 
 `summary` verifies the input checksum and re-simulates the run. A scenario scored in points also has `points`, `kills` and `shots`, and there `points` is the score. With several targets, errors and angles are for the one closest to the crosshair. `moments` ranks off-target stretches at 1 ms resolution. `turns` measures tracking in 150 ms windows around horizontal reversals using end-of-tick samples. It also counts how often the crosshair is past the horizontal edge in the original travel direction 100 ms after a turn. Turns without a full window or with another reversal inside the window are excluded. Windows use milliseconds with an exclusive end and return angles in degrees. For a non-spherical target, the sample radius is the distance to its edge in the direction of the crosshair. Raw queries are limited to 100 ms. Use `./aim runs --variant ID` to filter scores. Compare complete player runs separately from simulations.
 
@@ -233,7 +233,9 @@ For one target with `delay` or `lifetime`, the scorecard and `./aim summary ID` 
 
 ### Sharing a scenario
 
-`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Save/share** in the scenario browser makes the same file. To send several at once, [share a group](scenario-groups.md#sharing-a-group).
+`./aim export "My scenario"` writes `my-scenario.json`. Whoever gets it can drop the file on their scenario list, or use `./aim import`. It keeps its ID, so both of you have the same challenge, and importing a newer version replaces the old one. Scores stay on each computer. **Share** in the scenario browser makes the same file.
+
+`./aim share-scenario "NAME"` (`share_scenario`) prints a link instead, with your saved tuning unless you give other values. Add `--seed` for the same target movements. Built-in scenarios need no login and upload nothing. For your own, the link puts the scenario and your name online, so agents should ask first. `./aim import LINK --check` says what a link would add, and `./aim my-links --stop LINK` takes one down. See [sharing a scenario](scenario-groups.md#sharing-a-scenario). To send several at once, [share a group](scenario-groups.md#sharing-a-group).
 
 ## Settings
 

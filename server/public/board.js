@@ -2,7 +2,7 @@ import { scoreText, sort } from '/boards.js'
 
 const by = id => document.getElementById(id)
 const types = by('types'), levels = by('levels'), name = by('name'), status = by('status'), empty = by('empty'), table = by('table'), entries = by('entries'), help = by('help')
-const search = by('search'), find = by('find'), none = by('none')
+const search = by('search'), find = by('find'), none = by('none'), copied = by('copied')
 
 /** Our own scenarios come first, in the game's order. Any others follow by name. */
 const ABOUT = {
@@ -64,8 +64,17 @@ function row(entry, unit) {
         make('td', {}, rank), make('td', {}, player), make('td', { className: 'score' }, scoreText(entry.score, unit)),
         make('td', { className: 'date' }, new Date(entry.at).toLocaleDateString(undefined, { dateStyle: 'medium' })),
         make('td', {},
-            make('a', { className: 'button', href: `/replay/?run=${entry.run}`, ariaLabel: `Watch ${entry.player}’s replay in the browser` }, 'Watch'),
-            make('a', { className: 'button plain', href: `breezyaim://replay/${entry.run}`, ariaLabel: `Open ${entry.player}’s replay in the app` }, 'Open in app')))
+            make('a', { className: 'button', href: `/replay/${entry.run}`, ariaLabel: `Watch ${entry.player}’s replay in the browser` }, 'Watch'),
+            make('a', { className: 'button plain', href: `breezyaim://replay/${entry.run}`, ariaLabel: `Open ${entry.player}’s replay in the app` }, 'Open in app'),
+            make('button', { className: 'plain', type: 'button', onclick: event => copy(event.target, entry), ariaLabel: `Copy a link to ${entry.player}’s replay` }, 'Copy link')))
+}
+
+async function copy(button, entry) {
+    const link = `${location.origin}/replay/${entry.run}`
+    try { await navigator.clipboard.writeText(link) } catch { return void prompt('Copy this link', link) }
+    button.textContent = 'Copied'
+    copied.textContent = `Copied a link to ${entry.player}’s replay`
+    setTimeout(() => { button.textContent = 'Copy link'; copied.textContent = '' }, 2000)
 }
 
 async function show(board) {

@@ -13,9 +13,11 @@ Select **Account** at the top of the scenario browser to log in, join or leave t
 | Joined | Also your best three runs on each leaderboard, with their replays | Name or number, best score, when it was uploaded, and full replays with every input, the seed, sensitivity and FOV |
 | Made the profile public | Also that choice | One page with the same scores, ranks and replays |
 | Left | The same, kept for if you return | Nothing |
-| Shared a group | Also the group, with your own scenarios in it | The group and your name or number, for anyone with the link |
+| Shared a group or a scenario of your own | Also the group or scenario | The same and your name or number, for anyone with the link |
 
 The second and third best runs aren't listed, but anyone with a link to one can watch it. Settings, details of the computer and when the run was played are removed from a replay before it is sent.
+
+A better run can push out the third best. The server then deletes that replay, but remembers its ID and leaderboard so that an old link can lead to your best run there. Others only see that while you take part. It goes when you delete that score or the account, and an export has it.
 
 **Hide name** shows `Player` and a number. The number stays the same, so someone who saw it beside your name can still recognise you.
 
@@ -37,16 +39,16 @@ Under **Account > Public profile**, or with `./aim account --profile`, a player 
 - When two accounts merge, the profile of the one that stays keeps its address. The other address stops working. If the other account had scores but no public profile, the profile is turned off, so that its scores don't appear there unasked.
 - Search engines are asked not to list profiles. Chat apps can keep a preview they already made.
 
-## Shared groups
+## Shared scenarios and groups
 
-A [link to a scenario group](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Deleting the account deletes its groups. An export has them, and merging two accounts keeps every link working.
+A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [group with one in it](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Links to built-in scenarios need no account and store nothing. `./aim my-links` lists the rest. Deleting the account deletes them. An export has them, and merging two accounts keeps every link working.
 
 ## Leaving, deleting and exporting
 
 - **Turn off** stops uploads at once, even offline. The server hides your scores and replays but keeps them. If it can't be reached, the page says that they are still public, and the game tries again the next time it opens.
 - **Delete** removes all your runs and replays on that leaderboard, so that an older score doesn't take the place of the one you deleted. The server remembers the score to beat. No computer or version of the game can upload the same or a lower one, but a better one goes up as usual if you still take part. **Restore** forgets it, and your saved best can go up again.
-- **Export** saves `account.json`, your replays and your shared groups in a new folder in your downloads. If any part fails, it leaves nothing behind.
-- **Delete account** removes the player, logins, scores, choices, replays and shared groups. Logging in the same way later starts a new, empty one that hasn't joined.
+- **Export** saves `account.json`, your replays and your shared groups and scenarios in a new folder in your downloads. If any part fails, it leaves nothing behind.
+- **Delete account** removes the player, logins, scores, choices, replays, shared groups and shared scenarios. Logging in the same way later starts a new, empty one that hasn't joined.
 - An upload that is still arriving when you do any of these is refused.
 
 Copies that others have downloaded can't be taken back, and someone could upload such a copy as their own. Cloudflare can keep deleted database records in backups for up to 30 days. If a moderator hid a run or banned an account, deleting it leaves only a hash, so that it can't come straight back. Banned players can still export and delete everything.

@@ -55,7 +55,7 @@ fn Results.grade(r: Results, n: u64) -> str {
     else { "F" }
 }
 
-@derive(Copy) enum After { Online { act: Act }, Share, Exit, Library, Retry { next: SeedChoice }, Technique, Select { previous: Option<u64> }, Watch { previous: Option<u64>, ms: u64 } }
+@derive(Copy) enum After { Online { act: Act }, Share, Link, Exit, Library, Retry { next: SeedChoice }, Technique, Select { previous: Option<u64> }, Watch { previous: Option<u64>, ms: u64 } }
 
 const THIS_RUN: u64 = 0
 const HISTORY: u64 = 1
@@ -489,6 +489,7 @@ fn result_buttons() -> Vec<Button> {
         Button { act: .Apply, x: 496.0, y: 310.5, w: 112.0, label: "Retry  [Enter]" }]
     // A browser would have to download the file.
     if !(std.os.target() is .Wasm) { out.push(Button { act: .Share, x: 273.0, y: 313.0, w: 64.0, h: 17.0, label: "Share replay" }) }
+    out.push(Button { act: .CopyLink, x: 343.0, y: 313.0, w: 47.0, h: 17.0, label: "Copy link" })
     out
 }
 
@@ -722,7 +723,7 @@ fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Op
     for b in chart.buttons(r, g.shelf.board) {
         if b.act is .LocalScores | .Rankings {
             g.canvas.chip(b, if b.act == .Rankings { "Leaderboard" } else { "Your runs" }, hot, chart.online == (b.act == .Rankings))
-        } else if b.act is .SameSeed | .Share {
+        } else if b.act is .SameSeed | .Share | .CopyLink {
             g.canvas.chip(b, b.label, hot, false)
         } else if b.act is .Pick { n } {
             if n == 0 {
@@ -831,8 +832,9 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
                         g.shelf.board.fetch(q, r.entry.variant, false)
                     }
                     .RefreshBoard => { g.shelf.board.fetch(q, r.entry.variant, true) }
-                    .WatchOnline | .Account | .LogIn | .Join => { return .Online { act: hot } }
+                    .WatchOnline | .CopyReplay | .Account | .LogIn | .Join => { return .Online { act: hot } }
                     .Share => { return .Share }
+                    .CopyLink => { return .Link }
                     .ToList => { return .Library }
                     .Open => { return .Watch { previous: r.previous(), ms: 0 } }
                     .PlayRow { n } => { return .Watch { previous: previous_row(n), ms: 0 } }

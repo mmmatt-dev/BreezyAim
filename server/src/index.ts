@@ -1,20 +1,24 @@
 /**
  * BreezyAim's leaderboards. The server never simulates a run: anyone can watch a replay, and the game works out its score again
- * when they do. It only stores finished replays of scenarios that an admin has published, and scenario groups that a player made a
- * link to, which is what keeps it from being used as storage for anything else.
+ * when they do. It only stores finished replays of scenarios that an admin has published, and scenarios and groups that a player
+ * made a link to, which is what keeps it from being used as storage for anything else.
  */
-import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores, sendReplay, type StoredReplay } from './account'
-import { groupFile, groupPage, hideGroup, isGroup, ownGroup, share, unshare } from './groups'
+import { change, deleteAccount, deleteScores, exportAccount, logoutEverywhere, me, ownReplay, restoreScore, scores } from './account'
+import { groupPage, hideGroup, isGroup, ownFile, share, shared, sharedFile, unshare } from './groups'
 import { json, readBody, readJson, Refused } from './http'
 import { login, logout, whoSent, type Player } from './login'
 import { beginLink, finishLink, unlink } from './links'
 import { profile, profilePage } from './profile'
 import { MOST_BYTES, readReplay } from './replay'
-import { emptyTrash, KEPT, pickBest } from './runs'
+import { aboutRun, dropRuns, emptyTrash, KEPT, pickBest, replay, runDetails } from './runs'
+import { postScenario, scenarioPage } from './scenarios'
 
 const MOST_SCENE = 512 * 1024
 const UPLOADS_AN_HOUR = 60
 const HOUR = 3_600_000
+
+/** The page of a run, for people to share. */
+const replayLink = (url: URL, run: string) => `${url.origin}/replay/${run}`
 
 async function boards(env: Env) {
     // A new version of a scenario keeps its name. The website shows the newest first.
@@ -22,17 +26,17 @@ async function boards(env: Env) {
     return json(results, { 'cache-control': 'public, max-age=60' })
 }
 
-async function board(id: string, env: Env) {
+async function board(id: string, url: URL, env: Env) {
     const [about, entries] = await env.DB.batch([
         env.DB.prepare('SELECT id, name, unit, duration AS duration_ms FROM boards WHERE id = ?').bind(id),
         env.DB.prepare(`SELECT r.id AS run, p.id AS player_id, CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, p.profile, r.score, r.created AS at FROM runs r JOIN players p ON p.id = r.player
             WHERE r.board = ? AND r.best = 1 ORDER BY r.score DESC, r.created LIMIT 100`).bind(id),
     ])
     if (!about?.results[0]) throw new Refused(404, 'There is no leaderboard for this scenario')
-    const runs = entries!.results as { score: number, profile: number }[]
+    const runs = entries!.results as { run: string, score: number, profile: number }[]
     // Equal scores share a rank.
     let rank = 0
-    return json({ ...about.results[0], entries: runs.map((r, i) => ({ rank: rank = i && runs[i - 1]!.score === r.score ? rank : i + 1, ...r, profile: !!r.profile })) }, { 'cache-control': 'public, max-age=15' })
+    return json({ ...about.results[0], entries: runs.map((r, i) => ({ rank: rank = i && runs[i - 1]!.score === r.score ? rank : i + 1, ...r, profile: !!r.profile, url: replayLink(url, r.run) })) }, { 'cache-control': 'public, max-age=15' })
 }
 
 async function scene(id: string, env: Env) {
@@ -41,20 +45,13 @@ async function scene(id: string, env: Env) {
     return new Response(text, { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' } })
 }
 
-async function replay(id: string, env: Env) {
-    // Players who left the leaderboards took their replays with them.
-    const row = await env.DB.prepare('SELECT r.replay_key, r.replay FROM runs r JOIN players p ON p.id = r.player WHERE r.id = ? AND r.hidden = 0 AND p.leaderboards IS NOT 0').bind(id).first<StoredReplay>()
-    if (!row) throw new Refused(404, 'There is no such run')
-    return sendReplay(env, id, row)
-}
-
 /** The game shows the first sentence. Versions from before this choice existed get these too. */
 function needToTakePart(player: Pick<Player, 'leaderboards'>) {
     if (player.leaderboards === null) throw new Refused(403, 'Not sent. Choose Account in BreezyAim to join the leaderboards, or update the game if it has no Account button')
     if (!player.leaderboards) throw new Refused(403, 'Leaderboards are off. Choose Account in BreezyAim to join them')
 }
 
-/** Replays and groups count towards the same limit. Past it, a request only reads. */
+/** Replays, groups and scenarios count towards the same limit. Past it, a request only reads. */
 async function countUpload(player: Player, env: Env) {
     const hour = Math.floor(Date.now() / HOUR)
     const uploads = await env.DB.prepare('UPDATE players SET uploads = CASE WHEN hour = ?1 THEN uploads + 1 ELSE 1 END, hour = ?1 WHERE id = ?2 AND (hour <> ?1 OR uploads < ?3) RETURNING uploads').bind(hour, player.id, UPLOADS_AN_HOUR).first<number>('uploads')
@@ -103,8 +100,7 @@ async function submit(request: Request, url: URL, env: Env) {
         env.DB.prepare('DELETE FROM trash WHERE key = ?2 AND EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND replay_key = ?2)').bind(read.id, key),
         env.DB.prepare('UPDATE trash SET after = 0 WHERE key = ?').bind(key),
         ...pickBest(env, player.id, read.board),
-        env.DB.prepare(`INSERT OR REPLACE INTO trash (key, after) SELECT replay_key, 0 FROM runs WHERE ${beyond} AND replay_key IS NOT NULL`).bind(player.id, read.board),
-        env.DB.prepare(`DELETE FROM runs WHERE ${beyond}`).bind(player.id, read.board),
+        ...dropRuns(env, beyond, player.id, read.board),
         env.DB.prepare('SELECT count(*) + 1 AS rank FROM runs WHERE board = ? AND best = 1 AND score > ?').bind(read.board, score),
     ])
     await emptyTrash(env)
@@ -114,7 +110,7 @@ async function submit(request: Request, url: URL, env: Env) {
         if (floor !== null && score <= floor) return json({ ...answer, accepted: false, best: floor, deleted: true })
         throw new Refused(409, 'This run was already submitted')
     }
-    return json({ ...answer, accepted: true, run: read.id, rank: (done.at(-1)!.results[0] as { rank: number }).rank })
+    return json({ ...answer, accepted: true, run: read.id, url: replayLink(url, read.id), rank: (done.at(-1)!.results[0] as { rank: number }).rank })
 }
 
 const needAdmin = (player: Player) => { if (!player.admin) throw new Refused(403, 'Only an admin can do this') }
@@ -197,28 +193,31 @@ async function built(folder: string, name: string, request: Request, env: Env) {
     return 'body' in file ? new Response(file.body, { headers }) : new Response(null, { status: 304, headers })
 }
 
-/** What a link to a run says about it in a chat, such as Discord. */
-async function describe(run: string, env: Env) {
-    const row = await env.DB.prepare(`SELECT CASE WHEN p.anonymous THEN 'Player ' || p.id ELSE p.name END AS player, b.name AS scenario, b.unit, r.score, r.best,
-        (SELECT count(*) + 1 FROM runs o WHERE o.board = r.board AND o.best = 1 AND o.score > r.score) AS rank
-        FROM runs r JOIN players p ON p.id = r.player JOIN boards b ON b.id = r.board WHERE r.id = ? AND r.hidden = 0 AND p.banned = 0 AND p.leaderboards IS NOT 0`)
-        .bind(run).first<{ player: string, scenario: string, unit: string, score: number, best: number, rank: number }>()
-    if (!row) return null
-    const score = row.unit === 'percent' ? `${row.score.toFixed(2)}%` : `${row.score.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} points`
-    return { title: `${row.player}: ${score} on ${row.scenario}`, text: `${row.best ? `#${row.rank} on the leaderboard. ` : ''}Watch the replay in your browser.` }
+const shown = (score: number, unit: string) => unit === 'percent' ? `${score.toFixed(2)}%` : `${score.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} points`
+
+/** Seconds from `83.5`, `83.5s`, `1m23s` or `1:23.5`, as in replay/viewer.js. */
+function seconds(text: string | null) {
+    const m = /^(?:(\d{1,4})(?:m|:))?(\d{1,6}(?:\.\d+)?)?s?$/.exec(text?.trim() ?? '')
+    return m ? Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0) : 0
 }
 
-/** The replay viewer's page for one run. */
-async function watchPage(run: string, env: Env) {
+/** The replay viewer's page for one run. What it says about the run is for chats, such as Discord, which don't run the page's code. */
+async function watchPage(run: string, url: URL, env: Env) {
     // The preview is only an extra, so the page works without it.
-    const [file, about] = await Promise.all([env.RELEASES.get('replay/index.html'), describe(run, env).catch(error => { console.error('No preview', run, error); return null })])
+    const [file, about] = await Promise.all([env.RELEASES.get('replay/index.html'), /^[0-9a-f]{32}$/.test(run) ? aboutRun(run, env).catch(error => { console.error('No preview', run, error); return undefined }) : null])
     if (!file) throw new Refused(404, 'Not found')
-    const page = new Response(file.body, { headers: { 'content-type': TYPES.html!, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' } })
-    if (!about) return page
+    // Asked for again every time, and kept out of searches, so that a run taken down is gone from here at once.
+    const page = new Response(file.body, { status: about === null ? 404 : 200, headers: { 'content-type': TYPES.html!, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex' } })
+    const start = Math.floor(seconds(url.searchParams.get('t')))
+    const title = about ? `${about.player}: ${shown(about.score, about.unit)} on ${about.scenario}` : about === null ? 'Replay not available' : ''
+    if (!title) return page
+    const text = !about ? 'It may have been taken down, or replaced by a better run.' : [about.rank ? `#${about.rank} on the leaderboard.` : 'Since beaten by the same player.',
+        start > 0 && start * 1000 < about.duration_ms ? `Watch from ${Math.floor(start / 60)}:${String(start % 60).padStart(2, '0')} in your browser.` : 'Watch the replay in your browser.'].join(' ')
     // Players choose their names. The rewriter escapes what goes in here.
     const say = (content: string) => ({ element(meta: Element) { meta.setAttribute('content', content) } })
-    return new HTMLRewriter().on('title', { element(title) { title.setInnerContent(`${about.title} | BreezyAim`) } })
-        .on('meta[property="og:title"]', say(about.title)).on('meta[property="og:description"]', say(about.text)).on('meta[name="description"]', say(about.text)).transform(page)
+    return new HTMLRewriter().on('title', { element(element) { element.setInnerContent(`${title} | BreezyAim`) } })
+        .on('meta[property="og:title"]', say(title)).on('meta[property="og:description"]', say(text)).on('meta[name="description"]', say(text))
+        .on('meta[property="og:url"]', say(replayLink(url, run))).transform(page)
 }
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -228,13 +227,18 @@ async function route(request: Request, env: Env): Promise<Response> {
     // The page finds its files beside it, so its address has to end in a slash.
     if (folder && !slash) return Response.redirect(`${url.origin}/${folder}/${url.search}`, 301)
     if (folder && (!file || file === 'index.html')) {
-        // The game used to show these itself.
-        const old = folder === 'play' ? url.searchParams.get('replay') : null, run = url.searchParams.get('run') ?? ''
-        if (old !== null) return Response.redirect(`${url.origin}/replay/?run=${encodeURIComponent(old)}`, 301)
-        if (folder === 'replay' && /^[0-9a-f]{32}$/.test(run)) return watchPage(run, env)
+        // Runs had these addresses before each got a page of its own.
+        const old = url.searchParams.get(folder === 'play' ? 'replay' : 'run'), start = url.searchParams.get('t')
+        if (old !== null) return Response.redirect(`${replayLink(url, encodeURIComponent(old) || 'none')}${start ? `?t=${encodeURIComponent(start)}` : ''}`, 301)
+    }
+    // Anything that isn't a file. A link that was cut short gets the page too, which says so.
+    if (folder === 'replay' && file && !file.includes('.')) {
+        if (file.endsWith('/')) return Response.redirect(`${replayLink(url, file.replace(/\/.*$/, ''))}${url.search}`, 301)
+        if (!file.includes('/')) return watchPage(file, url, env)
     }
     if (folder) return built(folder, file || 'index.html', request, env)
-    if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), env)
+    if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), url, env)
+    if (request.method === 'GET' && url.pathname.startsWith('/s/')) return scenarioPage(url.pathname.slice('/s/'.length), url, env)
     if (request.method === 'GET' && url.pathname.startsWith('/players/')) return profilePage(url, env)
     const answered = await login(request, url, env)
     if (answered) return answered
@@ -263,24 +267,33 @@ async function route(request: Request, env: Env): Promise<Response> {
         case 'DELETE scores/id': if (isBoard) return deleteScores(request, env, id); break
         case 'POST scores/id/restore': if (isBoard) return restoreScore(request, env, id); break
         case 'GET account': return exportAccount(request, env)
-        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownGroup(request, env, id); break
+        case 'GET account/id': if (isRun) return ownReplay(request, env, id); if (isGroup(id)) return ownFile(request, env, id); break
         case 'DELETE account': return deleteAccount(request, env)
         case 'GET boards': return boards(env)
-        case 'GET boards/id': if (isBoard) return board(id, env); break
+        case 'GET boards/id': if (isBoard) return board(id, url, env); break
         case 'GET boards/id/scene': if (isBoard) return scene(id, env); break
         case 'PUT boards/id': if (isBoard) return publish(id, request, url, env); break
         case 'POST runs': return submit(request, url, env)
         case 'GET runs/id': if (isRun) return replay(id, env); break
+        case 'GET runs/id/about': if (isRun) return runDetails(id, env); break
         case 'POST runs/id/hide': if (isRun) return hide(id, request, env); break
         case 'POST groups': {
             const player = await whoSent(request, env)
             await countUpload(player, env)
             return share(request, player, env)
         }
-        case 'GET groups/id': return groupFile(id, env)
+        case 'POST scenarios': {
+            const player = await whoSent(request, env)
+            await countUpload(player, env)
+            return postScenario(request, player, env)
+        }
+        case 'GET shared': return shared(request, env)
+        case 'GET groups/id': return sharedFile(id, 'group', env)
+        case 'GET scenarios/id': return sharedFile(id, 'scenario', env)
+        // Both kinds share their IDs, so these two work for scenarios too.
         case 'DELETE groups/id': if (isGroup(id)) return unshare(id, await whoSent(request, env, true), env); break
         case 'POST groups/id/hide': if (isGroup(id)) return hide(id, request, env, true); break
-        case 'GET players/id': return profile(id, env)
+        case 'GET players/id': return profile(id, url, env)
         case 'POST players/id/ban': if (isPlayer) return ban(Number(id), request, env); break
     }
     throw new Refused(404, 'Not found')

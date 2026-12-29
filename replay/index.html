@@ -10,6 +10,8 @@
 <meta property="og:title" content="Watch a BreezyAim replay">
 <meta property="og:description" content="Slow it down, zoom in and see where the player was on target. Nothing to install.">
 <meta property="og:site_name" content="BreezyAim">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://breezyaim.com/replay/">
 <!-- The server puts the run in these for a link to one. Without a Twitter card for large images, chats keep the picture small. -->
 <meta property="og:image" content="https://breezyaim.com/img/icon.png">
 <meta name="twitter:card" content="summary">
@@ -32,7 +34,12 @@
 <p id="problem" role="alert" hidden></p>
 <p class="small">To get a file, choose <strong>Share replay</strong> in the game after a run.</p>
 </section>
-<breezy-replay id="viewer" keys="page" autoplay fill hidden><p slot="problem"><button id="other">Open a file</button> <a class="button plain" href="/leaderboards">Leaderboards</a></p></breezy-replay>
+<breezy-replay id="viewer" keys="page" autoplay fill hidden><p slot="problem"><a id="instead" class="button" hidden></a> <button id="retry" hidden>Try again</button> <button id="other" class="plain">Open a file</button> <a id="boards" class="button plain" href="/leaderboards">Leaderboards</a></p></breezy-replay>
+<section id="run" aria-label="About this run" hidden>
+<p id="about"><strong id="final"></strong> <a id="board"></a> <span id="place"></span> <time id="when"></time> <span id="beaten" hidden>Since beaten: <a id="best"></a></span></p>
+<p id="again"><span id="ask">Play this scenario</span> <label title="The target makes the same moves as in this replay"><input id="same" type="checkbox"> Same seed</label> <a id="play-app" class="button">Play in app</a> <a id="play-web" class="button plain">Play in browser</a></p>
+<p id="hint" role="status"></p>
+</section>
 </main>
 <input id="file" type="file" accept=".breezy" hidden>
 <div id="drop" hidden><strong>Drop it to watch</strong></div>

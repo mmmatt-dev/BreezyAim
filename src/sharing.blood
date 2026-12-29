@@ -123,11 +123,18 @@ fn read_shared(path: str) -> Saved needs { std.sys.Fs } fails { Problem } {
     open_shared(path, raw)?
 }
 
-/// A run by its ID, `latest`, or a file that someone shared. Only for looking at it: whatever submits, publishes or compares with
-/// the player's own scores takes saved runs alone.
-fn load_any(home: str, run: str) -> Saved needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+/// A run by its ID, `latest`, a file that someone shared, or a link to a replay on the leaderboards. Only for looking at it: whatever
+/// submits, publishes or compares with the player's own scores takes saved runs alone.
+fn load_any(home: str, run: str) -> Saved needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Problem, std.sys.IoError } {
+    if is_link(run) {
+        let o = Online.open(home)?
+        return o.load(o.named(run)?.run)?
+    }
     if is_shared(run) { read_shared(run)? } else { Runs.open(home)?.load(run)? }
 }
+
+/// An address on the web, and not of a file.
+fn is_link(run: str) -> bool { run.contains("://") && !run.starts_with("file:") }
 
 /// Where the game's own buttons put files for others, as easy to find as a download. A library of its own keeps them to itself.
 fn share_folder(home: str, name: str) -> str needs { std.sys.Env, std.sys.Fs } { download_folder(home, name, "shared") }

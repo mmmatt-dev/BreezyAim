@@ -124,11 +124,12 @@ fn area(act: Act, x: f64, y: f64, w: f64, h: f64) -> Button {
 
 fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
     if s.overlay != .List {
-        let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else if s.overlay is .Share { "Back" } else { "Cancel" } }]
-        if s.overlay is .Share { n } {
-            if !(std.os.target() is .Wasm) {
+        let out: Vec<Button> = [Button { act: .Back, x: 155.0, y: 255.0, w: 80.0, label: if s.overlay == .Groups { "Done" } else if s.overlay is .Share | .ShareScenario { "Back" } else { "Cancel" } }]
+        if s.overlay is .Share | .ShareScenario {
+            let linked = if s.overlay is .Share { n } { s.groups[n].link.is_some() } else { !s.link.is_empty() }
+            if s.can_link() {
                 out.push(Button { act: .CopyLink, x: 155.0, y: 110.0, w: 118.0, label: "Copy link" })
-                if s.groups[n].link.is_some() { out.push(Button { act: .StopLink, x: 279.0, y: 110.0, w: 141.0, label: "Stop sharing link" }) }
+                if linked { out.push(Button { act: .StopLink, x: 279.0, y: 110.0, w: 141.0, label: "Stop sharing link" }) }
             }
             out.push(Button { act: .SaveFile, x: 155.0, y: 182.0, w: 118.0, label: "Save file" })
             return out
@@ -147,23 +148,25 @@ fn Shelf.buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> V
             }
         } else {
             out.push(Button { act: .Confirm, x: 290.0, y: 255.0, w: 130.0, label: if s.overlay is .Delete { "Delete group" } else if s.overlay == .Save { "Save and select" } else { "Create group" } })
-            if s.overlay == .Save && !entries[at].base.builtin() { out.push(Button { act: .SaveFile, x: 155.0, y: 208.0, w: 130.0, label: "Save file to send" }) }
         }
         return out
     }
     s.list_buttons(entries, at, visible)
 }
 
+/// Whether the dialog can make a link. A browser tab has no login, and only a player's own things need one.
+fn Shelf.can_link(s: Shelf) -> bool { !(std.os.target() is .Wasm) || s.overlay is .Share { n } && builtin_group_link("", s.groups[n]).is_some() }
+
 fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>) -> Vec<Button> {
-    let own = !entries[at].base.builtin()
     let out: Vec<Button> = [
         settings_button(MODE_LIST)
         area(.Search, 7.0, 53.0, 174.0, 17.0)
         area(.Filter { n: 0 }, 7.0, 73.0, 28.0, 15.0)
         area(.Groups, 132.0, 73.0, 49.0, 15.0)
         area(.Reset, 530.0, 90.0, 39.0, 18.0)
-        Button { act: .SaveAs, x: 397.0, y: 287.0, w: if own { 70.0 } else { 58.0 }, label: if own { "Save/share" } else { "Save as" } }
-        Button { act: .Apply, x: if own { 473.0 } else { 461.0 }, y: 287.0, w: if own { 94.0 } else { 106.0 }, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run  [Enter]" } }
+        Button { act: .SaveAs, x: 397.0, y: 287.0, w: 46.0, label: "Save as" }
+        Button { act: .ShareScenario, x: 447.0, y: 287.0, w: 36.0, label: "Share" }
+        Button { act: .Apply, x: 487.0, y: 287.0, w: 80.0, label: if s.paused.is_empty() { "Play  [Enter]" } else { "New run" } }
     ]
     if !s.paused.is_empty() { out.push(Button { act: .Resume, x: 365.0, y: 2.0, w: 101.0, label: if s.paused_key == entries[at].key { "Resume  [Esc]" } else { "Resume" } }) }
     for i in 0..std.num.min(2, s.groups.len()) {
@@ -457,7 +460,7 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
     let t = c.t
     c.pane(0.0, 0.0, PAGE_W, PAGE_H, 7.0, ink(DARK, see_through(65)))
     c.card(142.0, 37.0, 292.0, 254.0, t.panel)
-    let title = match s.overlay { .Groups => "Scenario groups", .Delete => "Delete group?", .Save => if e.base.builtin() { "Save as scenario" } else { "Save or share" }, .Share => "Share group", _ => "New group" }
+    let title = match s.overlay { .Groups => "Scenario groups", .Delete => "Delete group?", .Save => "Save as scenario", .Share => "Share group", .ShareScenario => "Share scenario", _ => "New group" }
     c.heading(155.0, 51.0, title, 1.3, WHITE)
     if s.overlay == .Groups {
         c.fit_note(155.0, 72.0, 265.0, "Choose a group or change membership for ${cut(e.name, 25)}", t.muted)
@@ -472,15 +475,18 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
             if b.act is .ShareGroup { .. } { c.chip(b, "Share", hot, false) }
             if b.act is .RemoveGroup { .. } { c.chip(b, "X", hot, false) }
         }
-    } else if s.overlay is .Share { n } {
-        c.fit_note(155.0, 78.0, 263.0, ascii(s.groups[n].name), t.main)
-        if std.os.target() is .Wasm { c.note(155.0, 116.0, "The desktop game can also make a link.", t.muted) }
+    } else if s.overlay is .Share | .ShareScenario {
+        let group = s.overlay is .Share
+        c.fit_note(155.0, 78.0, 263.0, if s.overlay is .Share { n } { ascii(s.groups[n].name) } else { e.name.clone() }, t.main)
+        // Without a player's own scenarios nothing goes online.
+        let free = s.overlay is .Share { n } && s.groups[n].link.is_none() && builtin_group_link("", s.groups[n]).is_some()
+        if !s.can_link() { c.note(155.0, 116.0, "The desktop game can also make a link.", t.muted) }
         else {
-            c.note(155.0, 96.0, "Copying the link again puts your latest changes behind it.", WHITE)
-            c.note(155.0, 138.0, "Anyone with it can add the group. It shows your name.", t.muted)
+            c.note(155.0, 96.0, if free { "The link lists the scenarios. Nothing is uploaded." } else if group { "Copying the link again puts your latest changes behind it." } else { "The link has your tuning too, and always leads to this version." }, WHITE)
+            c.note(155.0, 138.0, if free { "Anyone with it can add the group." } else if group { "Anyone with it can add the group. It shows your name." } else { "Anyone with it can add the scenario. It shows your name." }, t.muted)
         }
         c.note(155.0, 168.0, "Or send it yourself. A friend can drop the file on their game.", WHITE)
-        c.note(155.0, 210.0, "Your own scenarios are included. Scores and settings aren't.", t.muted)
+        c.note(155.0, 210.0, if group { "Your own scenarios are included. Scores and settings aren't." } else { "Your tuning, scores and settings aren't in the file." }, t.muted)
         if error.is_empty() { c.fit_note(155.0, 242.0, 264.0, ascii(s.note), t.main) }
     } else if s.overlay is .Delete { n } {
         c.fit_note(155.0, 101.0, 263.0, ascii(s.groups[n].name), t.main)
@@ -490,10 +496,6 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
         c.note(155.0, 116.0, "Name", t.second)
         c.box(155.0, 130.0, 265.0, 28.0, 5.0, t.well)
         c.fit_note(162.0, 141.0, 250.0, "${s.typed}_", WHITE)
-        if s.overlay == .Save && !e.base.builtin() {
-            c.fit_note(155.0, 196.0, 264.0, "Or send ${e.name} to a friend as it is.", WHITE)
-            if error.is_empty() { c.fit_note(155.0, 242.0, 264.0, ascii(s.note), t.main) }
-        }
         c.note(155.0, 172.0, if s.overlay == .Save { "Separate scores. The original stays as it was." } else { "Play any member as often as you like." }, WHITE)
     }
     c.fit_note(155.0, 242.0, 264.0, ascii(error), ALARM)
@@ -522,7 +524,7 @@ fn Game.paint_browser(mut g: Game, entries: Vec<Entry>, at: u64, hot: Act, ed: E
     }
     g.canvas.browser_scores(g.shelf, e, hot)
     g.canvas.setup_panel(e, hot, if g.shelf.overlay == .List { error } else { "" })
-    if g.shelf.overlay == .List && error.is_empty() && !g.shelf.note.is_empty() { g.canvas.fit_note(397.0, 253.0, 170.0, ascii(g.shelf.note), g.canvas.t.main) }
+    if g.shelf.overlay == .List && error.is_empty() && !g.shelf.note.is_empty() { g.canvas.fit_note(397.0, 277.0, 170.0, ascii(g.shelf.note), g.canvas.t.main) }
     if g.shelf.overlay != .List { g.canvas.group_dialog(g.shelf, e, buttons, hot, error) }
     g.canvas.buttons(buttons, hot, .None)
     if hot is .Info { n } && buttons.find_index({ b => b.act == hot }) is .Some(i) { g.canvas.info_tip(entries[n], buttons[i]) }
@@ -808,7 +810,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                     g.shelf.page = (g.shelf.page + (if up { 1 } else { count - 1 })) % count
                 }
                 .NewGroup => { g.shelf.overlay = .Create; g.shelf.typed = "" }
-                .ShareGroup { n } => { g.shelf.overlay = .Share { n: n } }
+                .ShareGroup { n } => { g.shelf.overlay = .Share { n: n }; return .Send { at: at, act: act } }
                 .CopyLink | .StopLink | .SaveFile => { return .Send { at: at, act: act } }
                 .RemoveGroup { n } => { g.shelf.overlay = .Delete { n: n } }
                 .Confirm if g.shelf.overlay == .Save => { return .Save { at: at } }
@@ -835,7 +837,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Update => { return .Update { at: at } }
             .Performance => { return .Performance { at: at } }
-            .Account | .LogIn | .Join | .WatchOnline => { return .Online { at: at, act: act } }
+            .Account | .LogIn | .Join | .WatchOnline | .CopyReplay => { return .Online { at: at, act: act } }
             .Groups => { g.shelf.overlay = .Groups; g.shelf.page = g.shelf.group.saturating_sub(1) / GROUP_PAGE }
             .Filter { n } => {
                 g.shelf.select(n)
@@ -844,6 +846,11 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             }
             .Search => { g.shelf.searching = true }
             .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = "" }
+            // One of ours is a link at once. The player's own has more to say, so the dialog opens with its link copied.
+            .ShareScenario => {
+                if !entries[at].base.ours() { g.shelf.overlay = .ShareScenario; g.shelf.link = "" }
+                return .Send { at: at, act: act }
+            }
             .Recent { n } => { return .Recent { at: at, n: n } }
             .Apply if visible.is_empty() => { said = "No scenarios match this filter" }
             .Apply => { return .Play { at: at } }

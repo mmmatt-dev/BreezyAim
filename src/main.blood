@@ -131,9 +131,11 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
             if play_window(home, launch)? is .Some(row) { std.json.encode(row) } else { cancelled }
         }
         "watch" => {
-            let s = load_any(home, need_arg(args, "run")?)?
+            let run = need_arg(args, "run")?
+            let s = load_any(home, run)?
             s.replay(0, 0)?
-            if watch(home, s)? { std.json.encode(s.verified()) } else { cancelled }
+            let from = if is_link(run) { Online.open(home)?.named(run)?.ms } else { 0 }
+            if watch(home, s, from)? { std.json.encode(s.verified()) } else { cancelled }
         }
         "preview-sound" => {
             let look = read_settings(home)?
@@ -277,8 +279,10 @@ fn run_cli(first: str, given: Vec<str>) -> str
         if is_backup(words[1]) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, backup: .Some(screen.path_at(words[1]) ?? words[1].clone()) })?; return "" }
         // A damaged group gets the same page as a damaged replay.
         if (try linked_group(words[1])).ok() is .Some(.Some(file)) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, groups: [file] })? }
-        else if linked_group_id(words[1], "").is_some() { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, links: [words[1].clone()] })? }
-        else { open_link(home, words[1])? }
+        else {
+            let next = if for_browser(words[1]) { Option.Some(words[1].clone()) } else { open_link(home, words[1])? }
+            if next is .Some(link) { play_window(home, Launch { setup: Setup {}, look: read_settings(home)?, links: [link] })? }
+        }
         return ""
     }
     if name == "mcp" {

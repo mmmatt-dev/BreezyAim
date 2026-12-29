@@ -2,8 +2,8 @@ export class Refused extends Error {
     constructor(readonly status: number, message: string) { super(message) }
 }
 
-export const json = (value: unknown, headers: Record<string, string> = {}) =>
-    Response.json(value, { headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } })
+export const json = (value: unknown, headers: Record<string, string> = {}, status = 200) =>
+    Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } })
 
 /** The body, read only as far as it is allowed to go. */
 export async function readBody(request: Request, most: number): Promise<Uint8Array> {

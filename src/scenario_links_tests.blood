@@ -1,0 +1,273 @@
+/// Links to scenarios and to groups of built-in ones: making them, opening them, and what a stranger could put in one.
+namespace aim
+
+priv const SITE: str = "https://breezy.test"
+
+priv fn opened(link: str) -> SharedScenario fails { Problem } { (scenario_link(link, SITE)? ?? { fail damaged_link() }).open(.None)? }
+priv fn refused_link(link: str) -> bool { let got: Option<Option<ScenarioLink>> = try scenario_link(link, SITE); got.is_none() }
+
+test "a link to a built-in scenario carries its exact tuning and seed" {
+    let o = Online { home: "/nowhere", server: SITE.clone() }
+    provide { std.sys.Host } {
+        let setups = [Setup {}, Setup { speed: 87.5, size: 112.25, shape: "pill" }, Setup { acceleration: INSTANT, distance: 99.0001, size: 0.01, elevation: .Some(-20.5), duration: .Some(45.125) }
+            Setup { racing_line: .Some(true), speed: 33.333333333333336 }]
+        for base in breezy_bench() {
+            for setup in setups {
+                for seed in [Option<u64>.None, Option<u64>.Some(0), Option<u64>.Some(std.u64.MAX)] {
+                    let link = o.share_scenario(base, setup, seed)?
+                    for from in [link.clone(), link.replace("$SITE/s/", SCENARIO_LINK)] {
+                        let got = opened(from)?
+                        assert !got.own && got.seed == seed && got.base.id == base.id
+                        let one = make_rules(base, setup, 5, Look.defaults())?
+                        let two = make_rules(got.base, got.setup, 5, Look.defaults())?
+                        assert one.variant == two.variant && one.duration == two.duration
+                    }
+                }
+            }
+        }
+        // Only what differs is in it. Going back to the original's own numbers differs for a level that has others.
+        let hard = lookup("/nowhere", "Snapglide Hard")?
+        assert o.share_scenario(hard, hard.defaults(), .None)? == "$SITE/s/snapglide-hard"
+        assert o.share_scenario(hard, Setup { speed: 100.0, ..hard.defaults() }, .Some(42))? == "$SITE/s/snapglide-hard?speed=100&seed=42"
+        let still: Option<str> = try o.share_scenario(hard, Setup { speed: 0.0 }, .None)
+        assert still.is_none()
+    }
+}
+
+test "every setting of a wall survives a link" {
+    let base = wall_fixture()
+    for w in [Wall {}, Wall { targets: 12 }, Wall { hits: 100, switching: true }, Wall { targets: 1, wobble: true }] {
+        let setup = Setup { wall: .Some(w), size: 80.0 }
+        let l = scenario_link("$SITE/s/0123456789abcdef${link_query(base, setup, .None)}", SITE)? ?? { fail damaged_link() }
+        let got = l.open(.Some(base.clone()))?
+        assert got.own && got.setup.wall == .Some(w) && got.setup.size == 80.0
+    }
+    // Ours has no wall to change.
+    assert (try opened("$SITE/s/snapglide?targets=3")).is_err()
+}
+
+test "a link can't say anything but a scenario of ours, one on our server and sensible numbers" {
+    let app = SCENARIO_LINK
+    for bad in ["", "/", "../me", "snapglide/", "Snapglide", "snapglide?speed", "snapglide?speed=", "snapglide?speed=80%25", "snapglide?speed=nan", "snapglide?speed=inf", "snapglide?speed=1 0", "snapglide?speed=80&speed=90"
+        "snapglide?seed=-1", "snapglide?seed=1.5", "snapglide?seed=18446744073709551616", "snapglide?shape=star", "snapglide?racing_line=1", "snapglide?racing_line=2", "snapglide?path=x", "snapglide?scenario=x", "snapglide?stop=true"
+        "snapglide?sensitivity=1", "--help", "snapglide?-speed=80", "snapglide?speed=80&next=slowglide", "snapglide?${"seed=1&".repeat(300)}"] {
+        assert refused_link("$app$bad")
+        assert !opens_browser("$app$bad")
+    }
+    for odd in ["snapglide?speed=0", "snapglide?speed=1001", "snapglide?duration=0.5", "snapglide?duration=601", "snapglide?elevation=31", "moonglide"] { assert (try opened("$app$odd")).is_err() }
+    for other in ["https://other/s/snapglide", "https://breezy.test.other/s/snapglide", "$SITE/g/snapglide", "breezyaim://replay/snapglide", "snapglide"] { assert scenario_link(other, SITE)?.is_none() }
+    // What the system hands over never counts as an address.
+    assert scenario_link("$SITE/s/snapglide", "")?.is_none()
+    for host in [SERVER, OLD_SERVER] { assert scenario_link("$host/s/snapglide", SERVER)?.is_some() && scenario_link("$host/s/snapglide", SITE)?.is_none() }
+    assert opens_browser("${app}snapglide?seed=1") && opens_browser("${app}0123456789abcdef") && !opens_browser("breezyaim://replay/${"a".repeat(32)}")
+}
+
+test "a group of built-in scenarios is a link by itself, and any other needs the server" {
+    provide { std.sys.Host } {
+        let home = fresh("listed group")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let o = Online { home: home.clone(), server: SITE.clone() }
+        let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+        store_groups(home, [Collection { name: "Warm & up/é", members: ["id swiftglide", "id snapglide"] }, Collection { name: "Own", members: ["id snapglide", own.member_key()] }
+            Collection { name: "Linked", link: .Some("0123456789abcdef"), members: ["id snapglide"] }, Collection { name: "Empty" }])?
+        let link = o.free_link("warm & UP/é")? ?? ""
+        assert link == "$SITE/g/swiftglide,snapglide?name=Warm%20%26%20up%2F%C3%A9" && o.share_group("Warm & up/é")? == link
+        // One with a link keeps it, so that whoever has it gets the changes.
+        for name in ["Own", "Linked", "Empty"] { assert o.free_link(name)?.is_none() }
+
+        let friend = "$home/friend"
+        let file = builtin_group(link.replace("$SITE/g/", GROUP_LINK), "")? ?? { fail damaged_link() }
+        let r = take_group(friend, file, .Keep)?
+        assert r.new_group && r.joined == 2 && r.group == "Warm & up/é" && r.already_had == ["Swiftglide", "Snapglide"]
+        let mine = collections(friend)?
+        assert mine[mine.len() - 1].id.is_none() && mine[mine.len() - 1].members == ["id swiftglide", "id snapglide"]
+        assert take_group(friend, file, .Keep)?.idle()
+        // An empty ID never makes two groups the same.
+        let other = builtin_group("${GROUP_LINK}slowglide?name=Slow", "")? ?? { fail damaged_link() }
+        assert take_group(friend, other, .Keep)?.group == "Slow" && collections(friend)?.len() == mine.len() + 1
+
+        assert builtin_group("${GROUP_LINK}0123456789abcdef", "")?.is_none() && builtin_group("https://other/g/snapglide", SITE)?.is_none()
+        assert (builtin_group("${GROUP_LINK}moonglide", "")? ?? file).members[0].name == "moonglide"
+        for bad in ["", ",", "snapglide,", "snapglide,snapglide", "../me", "snapglide?name=", "snapglide?name=%00", "snapglide?name=%E2%80%AEx", "snapglide?name=%zz", "snapglide?name=a&repeat=3", "snapglide?repeat=3", "snapglide?name=${"a".repeat(33)}"] {
+            let got: Option<Option<GroupFile>> = try builtin_group("$GROUP_LINK$bad", "")
+            assert got.is_none()
+        }
+    }
+}
+
+test "a scenario from a link joins the library once, and never replaces the player's own unasked" {
+    provide { std.sys.Host } {
+        let home = fresh("linked scenario")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let friend = "$home/friend"
+        let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+        let raw = scenario_file(own)?
+        let sent = SharedScenario { base: read_own(raw, breezy_bench())?, own: true, setup: Setup { speed: 80.0 }, seed: .Some(7) }
+        assert sent.base.text() == own.text()
+        let looked = take_scenario(friend, sent, .Look)?
+        assert looked.state == "added" && !looked.saved && !std.sys.Fs.exists(friend)?
+        assert take_scenario(friend, sent, .Keep)?.saved && lookup(friend, "Mine")?.text() == own.text()
+        // The link's tuning is only in the answer.
+        assert read_tuning(friend, own)? == own.defaults()
+        assert take_scenario(friend, sent, .Replace)?.state == "already_had"
+
+        keep_scenario(friend, Scenario { name: "My name", radius: whole(44), ..own.clone() })?
+        let kept = take_scenario(friend, sent, .Keep)?
+        assert kept.state == "changed" && !kept.saved && !kept.updated && lookup(friend, "My name")?.radius.value == 44.0
+        let taken = take_scenario(friend, sent, .Replace)?
+        assert taken.saved && taken.updated && taken.scenario == "My name" && lookup(friend, "My name")?.text() == own.text()
+
+        let twin = SharedScenario { base: Scenario { id: .Some("mine-2"), name: "MY NAME", ..own.clone() }, own: true, setup: own.defaults() }
+        assert take_scenario(friend, twin, .Look)?.same_name
+        let ours = SharedScenario { base: lookup(home, "Snapglide")?, own: false, setup: Setup {} }
+        assert take_scenario("$home/nobody", ours, .Replace)?.state == "builtin" && !std.sys.Fs.exists("$home/nobody")?
+        // A file from the server can't pass for one of ours, or come without an ID.
+        for bad in [definition(own).replace(own.id ?? "", "snapglide"), definition(own).replace("\"id\"", "\"name\""), "{}", "[]", ""] { assert (try read_own(std.bytes.of_str(bad), breezy_bench())).is_err() }
+    }
+}
+
+test "scenarios go up once, keep their link and come back the same" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("scenario server")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+        let server = listen_here()?
+        defer std.sys.Net.close_quiet(move server)
+        let port = std.sys.Net.local_port(server)?
+        let site = "http://127.0.0.1:$port"
+        let o = Online { home: home.clone(), server: site.clone() }
+        let id = "0123456789abcdef"
+        let file = std.text.from_utf8_lossy(scenario_file(own)?)
+        let p = Pretend { board: "", asked: std.sync.Mutex.new([]), answers: std.sync.Mutex.new(["{\"scenario\":\"$id\"}", file.clone(), file.clone(), "[]", "{\"shared\":false}", "{\"scenario\":\"../me\"}"]) }
+        defer { Pretend.close(move p) }
+        scope {
+            let worker = fork { p.serve(server) }
+            defer { stop_serving(port); std.tasks.Task.join_ok(move worker) }
+            // Without a login nothing is sent.
+            let early: Option<str> = try o.share_scenario(own, own.defaults(), .None)
+            assert early.is_none()
+            write_private(o.token_path(), std.bytes.of_str("Authorization: Bearer ${sha("token")}\n"))?
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("AIM_SERVER", site.clone()), ("AIM_HEADLESS", "1"), ("PATH", std.sys.Env.var("PATH") ?? "")]) ?? std.sys.EnvMap.empty()), screen.System, speaker.System, updater.System } {
+                let said = call_online(home, "share-scenario", json("{\"scenario\":\"Mine\",\"size\":120,\"seed\":3}"))? ?? ""
+                assert said.contains("\"$site/s/$id?size=120&seed=3\"") && said.contains("\"uploaded\":true")
+                let friend = "$home/friend"
+                let link = std.json.encode("$site/s/$id?size=120&seed=3")
+                let looked = call_online(friend, "import", json("{\"path\":$link,\"check\":true}"))? ?? ""
+                assert looked.contains("\"state\":\"added\"") && looked.contains("\"saved\":false") && looked.contains("\"seed\":3") && looked.contains("\"size\":120.0")
+                assert (call_online(friend, "import", json("{\"path\":$link}"))? ?? "").contains("\"saved\":true") && lookup(friend, "Mine")?.text() == own.text()
+                assert call_online(home, "my-links", json("{}"))? == .Some("[]")
+                assert (call_online(home, "my-links", json("{\"stop\":\"$site/s/$id?seed=3\"}"))? ?? "").contains(id)
+                // Whatever the server says, only an ID gets into a link.
+                let odd: Option<str> = try o.share_scenario(own, own.defaults(), .None)
+                assert odd.is_none()
+                // Ours never ask it anything.
+                assert (call_online(home, "share-scenario", json("{\"scenario\":\"Snapglide\"}"))? ?? "").contains("\"uploaded\":false")
+                assert (call_online(friend, "import", json("{\"path\":\"$site/s/snapglide?speed=80\"}"))? ?? "").contains("\"state\":\"builtin\"")
+            }
+        }
+        let asked = p.asked.with { mut list => list.clone() }
+        assert asked == ["POST /api/scenarios logged in", "GET /api/scenarios/$id", "GET /api/scenarios/$id", "GET /api/shared logged in", "DELETE /api/groups/$id logged in", "POST /api/scenarios logged in"]
+    } }
+}
+
+test "agents can share and import links too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("link tools")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        for name in ["share_scenario", "my_links"] { assert std.slice.find_index(TOOLS) { t => t.mcp == name }.is_some() }
+        // Every key of a link is an argument of the command, which is what reads it.
+        let at = std.slice.find_index(TOOLS) { t => t.cli == "share-scenario" } ?? 0
+        let fields = [f.name.clone() for f in TOOLS[at].fields()]
+        assert fields.len() == LINK_KEYS.split(" ").len() + 1 && LINK_KEYS.split(" ").all({ k => fields.contains(k) })
+        std.sys.Fs.write_atomic("$home/mine.json", definition(fixture("Two Tap Draft")?))?
+        assert tool(home, "import_scenario", "{\"path\":\"$home/mine.json\",\"check\":true}").contains("are for links")
+    }
+}
+
+/// Which built-in scenarios there are, for the website. `server/src/builtin.json` is a copy.
+priv fn website_list() -> str {
+    let out: Vec<str> = []
+    for s in breezy_bench() {
+        out.push("{\"id\":${std.json.encode(s.id ?? "")},\"name\":${std.json.encode(s.name)},\"about\":${std.json.encode(s.about ?? About {})},\"seconds\":${s.seconds.text()},\"setup\":${std.json.encode(s.defaults())}}")
+    }
+    "[\n${std.text.join(out, ",\n")}\n]\n"
+}
+
+test "the website lists the scenarios that the game has" {
+    provide { std.sys.Host } {
+        // AIM_SITE_LIST=1 blood test -k "the website lists" brings the copy up to date.
+        let path = "server/src/builtin.json"
+        if std.sys.Env.var("AIM_SITE_LIST").is_some() { std.sys.Fs.write_atomic(path, website_list())? }
+        assert std.sys.Fs.read_text(path)? == website_list()
+    }
+}
+
+test "Share copies a link at once, and a link opens where the player can look first" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
+        let home = fresh("link clicks")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let env = [("AIM_HEADLESS", "1"), ("AIM_SOUND", "null"), ("AIM_HOME", home.clone()), ("AIM_SERVER", "http://127.0.0.1:9")]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(env) ?? std.sys.EnvMap.empty()) } {
+            let site = "http://127.0.0.1:9"
+            let g = Game.open(plain_look())?
+            let launch = Launch { setup: Setup {}, look: plain_look() }
+            let first = catalogue(home, .None)?.entries[0].base.id ?? ""
+            write_tuning(home, lookup(home, first)?, Setup { speed: 85.0 })?
+            g.typed = [on_page(465.0, 298.0), .Close]
+            assert play_session(mut g, home, launch)?.is_none() && g.clip == "$site/s/$first?speed=85" && g.shelf.note == "Copied a link with your tuning"
+            // A group of ours needs no login either. Its dialog opens with the link copied.
+            g.closed = false
+            g.typed = [on_page(150.0, 80.0), on_page(297.0, 98.0), .Close]
+            assert play_session(mut g, home, launch)?.is_none() && g.clip.starts_with("$site/g/snapglide-novice,") && g.shelf.overlay is .Share
+
+            // The player's own opens a dialog, which only asks for a login once they want the link.
+            let own = save_copy(home, lookup(home, "Snapglide")?, Setup { speed: 90.0 }, "Mine")?
+            g.closed = false
+            g.clip = ""
+            g.typed = [tap(150.0, 165.0)]
+            type_in(mut g, "mine")
+            keys(mut g, [RETURN])
+            for e in [on_page(465.0, 298.0), on_page(214.0, 193.0), on_page(214.0, 121.0), key(ESCAPE), key(ESCAPE), .Close] { g.typed.push(e) }
+            assert play_session(mut g, home, launch)?.is_none() && g.typed.is_empty() && g.clip.is_empty()
+            assert read_sheet(std.sys.Fs.read("$home/shared/mine.json")?)?.text() == own.text()
+
+            // Escape leaves a link alone. Show in list selects it with the link's tuning, and the player's own tuning stays saved.
+            let friend = "$home/friend"
+            let sent = SharedScenario { base: own.clone(), own: true, setup: Setup { speed: 70.0 }, seed: .Some(4242) }
+            g.closed = false
+            g.typed = [key(ESCAPE), .Close]
+            assert play_session(mut g, friend, Launch { scenarios: [sent.clone()], ..launch.clone() })?.is_none() && library(friend)?.len() == breezy_bench().len()
+            g.closed = false
+            g.typed = [on_page(266.0, 296.0), on_page(465.0, 298.0), .Close]
+            assert play_session(mut g, friend, Launch { scenarios: [sent.clone()], ..launch.clone() })?.is_none() && lookup(friend, "Mine")?.text() == own.text()
+            assert g.shelf.overlay is .ShareScenario && read_tuning(friend, own)? == own.defaults()
+
+            // Play uses the sender's seed for the first run, from a real link, and another for the next one from the list.
+            g.closed = false
+            g.typed = []
+            keys(mut g, [RETURN, SPACE, ESCAPE, RETURN, SPACE])
+            g.typed.push(.Close)
+            let asked = Launch { links: ["${SCENARIO_LINK}snapglide?speed=70&seed=4242&duration=1"], ..launch.clone() }
+            assert play_session(mut g, friend, asked)?.is_some() && g.typed.is_empty()
+            let rows = Runs.open(friend)?.rows
+            assert rows.len() == 2 && rows[0].seed == 4242 && rows[1].seed != 4242 && rows.all({ r => r.speed == 70.0 && r.complete })
+            assert read_tuning(friend, lookup(friend, "snapglide")?)? == Setup {}
+            // A damaged one leaves the list as it was.
+            g.closed = false
+            g.typed = [.Close]
+            assert play_session(mut g, friend, Launch { links: ["${SCENARIO_LINK}snapglide?speed=0"], ..launch.clone() })?.is_none() && g.typed.is_empty()
+
+            // One that differs from the player's takes a click to replace it.
+            keep_scenario(friend, Scenario { radius: whole(44), ..own.clone() })?
+            for take in [false, true] {
+                g.closed = false
+                g.typed = if take { [on_page(266.0, 296.0), .Close] } else { [key(RETURN), key(ESCAPE), .Close] }
+                assert play_session(mut g, friend, Launch { scenarios: [sent.clone()], ..launch.clone() })?.is_none() && g.typed.is_empty()
+                assert (lookup(friend, "Mine")?.radius.value == 44.0) != take
+            }
+        }
+    } }
+}
+
+/// Click on the scenario browser or a page, in its own units, at 1280x720.
+priv fn on_page(x: f64, y: f64) -> screen.Event { tap(64.0 + 2.0 * x, 40.0 + 2.0 * y) }

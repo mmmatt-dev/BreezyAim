@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKED = ROOT / 'build/package'
 RUNS = ROOT / 'tests/runs'
 ON_GITHUB = bool(os.environ.get('GITHUB_ACTIONS'))
-GOOD, MISSING, GROUP = 'a' * 32, 'b' * 32, 'c' * 16
+GOOD, MISSING, GROUP, SCENARIO = 'a' * 32, 'b' * 32, 'c' * 16, 'd' * 16
 
 
 def check(name, right, seen=''):
@@ -30,7 +30,8 @@ def website():
     # The run that was played on that scenario.
     run = next(p for p in RUNS.glob('*.aat') if bytes.fromhex(scene.stem) in p.read_bytes()[:200] or scene.stem.encode() in p.read_bytes()[:200])
     pages = {f'/api/runs/{GOOD}': run.read_bytes(), f'/api/boards/{scene.stem}/scene': scene.read_bytes(),
-             f'/api/groups/{GROUP}': b'{"breezy":"group","version":1,"id":"linked-1","name":"From a link","members":[{"builtin":"snapglide"}]}'}
+             f'/api/groups/{GROUP}': b'{"breezy":"group","version":1,"id":"linked-1","name":"From a link","members":[{"builtin":"snapglide"}]}',
+             f'/api/scenarios/{SCENARIO}': b'{"id":"linked-2","name":"Linked scenario","pattern":[{"way":"sideways","limit":600,"moves":[{"name":"slide","speed":400,"seconds":1,"accel":1200,"turn":1}]}]}'}
     if sys.platform == 'linux':
         game = packed('*.tar.gz')
         payload = json.dumps({'system': 'linux-x64', 'version': '0.0.0', 'file': game.name, 'size': game.stat().st_size, 'sha256': hashlib.sha256(game.read_bytes()).hexdigest()})
@@ -107,12 +108,34 @@ def try_game(game, folder, site, asked):
     check('a linked group is added', json.loads(play(game, 'import-group', f'{site}/g/{GROUP}', home=friend, AIM_SERVER=site))['group'] == 'From a link')
     play(game, 'import-group', f'https://example.com/g/{GROUP}', home=friend, right=False, AIM_SERVER=site)
     asked.clear()
+    play(game, 'open', f'breezyaim://scenario/{SCENARIO}?size=150&seed=42', home=friend, AIM_SERVER=site)
+    check('it asked the server for the scenario', asked == [f'/api/scenarios/{SCENARIO}'], asked)
+    check('a scenario is not added without asking', not list((friend / 'scenarios').glob('linked-2*')))
+    said = json.loads(play(game, 'import', f'{site}/s/{SCENARIO}?size=150&seed=42', home=friend, AIM_SERVER=site))
+    check('a linked scenario is added', said['saved'] and said['seed'] == 42 and said['setup']['size'] == 150, said)
+    asked.clear()
+    for link in ('scenario/snapglide?speed=80&seed=42', 'group/swiftglide,snapglide?name=Warm%20up'): play(game, 'open', f'breezyaim://{link}', home=friend, AIM_SERVER=site)
+    said = json.loads(play(game, 'share-scenario', 'snapglide', '--speed=80', '--seed=42', home=friend, AIM_SERVER=site))
+    check('built-in scenarios need no server', said['link'] == f'{site}/s/snapglide?speed=80&seed=42' and not asked, [said, asked])
     play(game, 'open', f'breezyaim://replay/{GOOD}', home=folder / 'new home', AIM_SERVER=site)
     check('the link fetched the run and its scenario', len(asked) == 2 and asked[0] == f'/api/runs/{GOOD}', asked)
+    # At a moment, and to play the same scenario.
+    play(game, 'open', f'breezyaim://replay/{GOOD}?t=12.5', home=folder / 'new home', AIM_SERVER=site)
+    for link in (f'breezyaim://play/{GOOD}', f'breezyaim://play/{GOOD}/same-seed'):
+        asked.clear()
+        play(game, 'open', link, home=folder / 'new home', AIM_SERVER=site)
+        check('the game asked for the run to play', f'/api/runs/{GOOD}' in asked, asked)
+    # Commands that look at a run take its page.
+    for page in (f'{site}/replay/{GOOD}?t=12.5', f'breezyaim://replay/{GOOD}'):
+        for command in ('summary', 'moments', 'turns', 'technique'): json.loads(play(game, command, page, home=friend, AIM_SERVER=site))
+        json.loads(play(game, 'window', page, '1000', '1050', home=friend, AIM_SERVER=site))
+        json.loads(play(game, 'watch', page, home=friend, AIM_SERVER=site))
+    check('a linked run is not one of the runs here', json.loads(play(game, 'runs', home=friend)) == [])
+    play(game, 'summary', f'https://example.com/replay/{GOOD}', home=friend, right=False, AIM_SERVER=site)
     said = play(game, 'open', f'breezyaim://replay/{MISSING}', home=folder / 'new home', right=False, AIM_SERVER=site)
     check('a missing run is explained', 'There is no such run' in said, said)
     asked.clear()
-    for bad in (['breezyaim://replay/../../me'], ['breezyaim://replay/', '--help'], ['--help']): play(game, 'open', *bad, home=folder / 'new home', right=False, AIM_SERVER=site)
+    for bad in (['breezyaim://replay/../../me'], ['breezyaim://play/../me'], [f'breezyaim://play/{GOOD}/x'], ['breezyaim://scenario/../me'], ['breezyaim://scenario/snapglide?speed=80&open=true'], ['breezyaim://group/snapglide,../me'], ['breezyaim://replay/', '--help'], ['--help']): play(game, 'open', *bad, home=folder / 'new home', right=False, AIM_SERVER=site)
     check('bad links ask for nothing', not asked, asked)
 
 
