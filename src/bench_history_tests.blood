@@ -1,0 +1,238 @@
+/// The benchmark history, comparing results and passing them on.
+namespace aim
+
+struct Sent { fps: f64 = 40000.0, repeats: Vec<f64> = [], when: str = "2026-12-28T10:00:00Z", suite: str = "play", gpu: str = "RTX 3080", build: str = "aaaaaaaaaaaa", run: str = "sample", vsync: str = "off" }
+
+/// What a benchmark would save.
+fn Sent.fields(s: Sent) -> Vec<(str, str)> {
+    let numbers = "{\"fps\":${plain(s.fps)},\"frames\":${plain(s.fps * 5.0)},\"frame_ms\":{\"p50\":0.02,\"p99\":0.05,\"p99.9\":null},\"presents\":\"shared\"}"
+    let result = if s.suite == "modes" { "{\"modes\":{\"Uncapped\":$numbers}}" } else { "{\"play\":$numbers,\"use\":{\"browser\":{\"cpu_pct\":0.1,\"pc\":{\"cpu_pct\":4.0}}}}" }
+    let out: Vec<(str, str)> = [("when", std.json.encode(s.when)), ("suite", std.json.encode(s.suite)), ("rig", "{\"build\":${std.json.encode(s.build)},\"system\":\"linux\",\"driver\":\"1\",\"desktop\":\"\",\"display_mode\":\"windowed\"}")
+        ("machine", "{\"cpu\":\"Ryzen\",\"threads\":16,\"ram_gb\":16.0,\"gpu\":${std.json.encode(s.gpu)},\"kernel\":\"Linux\"}")
+        ("conditions", "{\"run\":${std.json.encode(s.run)},\"scenario\":\"Orbit\",\"start_s\":10.0,\"seconds\":5.0,\"repeat\":${std.num.max(1u64, s.repeats.len())},\"fps_limit\":0,\"enhanced_vsync\":${std.json.encode(s.vsync)},\"renderer\":\"vulkan\",\"width\":1920,\"height\":1080,\"refresh_hz\":240.0,\"version\":\"0.2.1\"}")
+        ("result", result)]
+    if !s.repeats.is_empty() { out.push(("repeats", "{\"play.fps\":${std.json.encode(s.repeats)}}")) }
+    out
+}
+
+fn Sent.keep(s: Sent, home: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let record = make_record(s.fields())
+    let id = benchmark_id(s.when, s.suite, record)
+    keep_benchmark(home, id, record)?
+    id
+}
+
+fn BenchComparison.of(c: BenchComparison, path: str) -> Measured { c.measurements[c.measurements.find_index({ m => m.path == path }).unwrap_or(999)].clone() }
+
+fn why_failed(home: str, line: str) -> str needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } { told(home, line).1 }
+
+/// The answer of a command, or why there is none.
+fn told(home: str, line: str) -> (std.json.Value, str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let words = line.split(" ")
+    try {
+        let at = std.slice.find_index(TOOLS) { t => t.cli == words[0] } ?? 0
+        (json(call(home, words[0], read_cli(TOOLS[at], words.view_of()[1..])?)? ?? ""), "")
+    } catch { Problem { message } => (std.json.Value.Null, message.clone()), std.sys.IoError { kind, .. } => (std.json.Value.Null, kind.message()) }
+}
+
+test "gathering plays sorts each once and keeps what varies" {
+    assert merged([1, 4, 9], [2, 4, 10, 11]) == [1, 2, 4, 4, 9, 10, 11] && merged([], [3]) == [3]
+    let a = Shot.none()
+    a.frames = [3 * MS, MS, 2 * MS]
+    a.ready = [5 * MS, 4 * MS]
+    a.handed = 3
+    let b = Shot.none()
+    b.frames = [MS, MS, MS, MS]
+    b.handed = 2
+    let g = gather([a.clone(), b], [])
+    assert g.frames == [MS, MS, MS, MS, MS, 2 * MS, 3 * MS] && g.ready == [4 * MS, 5 * MS] && a.frames[0] == 3 * MS
+    let at = g.repeats.find_index({ r => r.0 == "fps" }) ?? 99
+    assert g.repeats[at].1 == [500.0, 1000.0]
+    // Only one of them had enough movements for a percentile.
+    assert g.repeats.all({ r => !r.0.starts_with("input_to_frame") })
+    let p = played([a.clone()], [], gather([a.clone()], []))
+    assert p.fps == 500 && p.handed_fps == 500 && p.frame_ms.max == .Some(3.0) && p.within_1ms_pct == 33.333 && gather([a], []).repeats.is_empty()
+}
+
+test "an interval says when a change is more than noise" {
+    let .Some(same) = change_interval([100.0, 102.0, 98.0], [101.0, 99.0, 100.0]) else { assert false; return }
+    assert same.0 < 0.0 && same.1 > 0.0
+    let .Some(more) = change_interval([100.0, 101.0, 99.0], [120.0, 121.0, 119.0]) else { assert false; return }
+    assert more.0 > 15.0 && more.0 < 20.0 && more.1 > 20.0 && more.1 < 25.0
+    // The other way round it is the same interval, seen from the other side.
+    let .Some(less) = change_interval([120.0, 121.0, 119.0], [100.0, 101.0, 99.0]) else { assert false; return }
+    assert std.f64.abs((1.0 + less.0 / 100.0) * (1.0 + more.1 / 100.0) - 1.0) < 0.000001
+    // With two of each and one degree of freedom, little is certain.
+    let .Some(few) = change_interval([100.0, 101.0], [110.0, 120.0]) else { assert false; return }
+    assert few.0 < 0.0
+    assert change_interval([100.0], [120.0, 121.0]).is_none() && change_interval([0.0, 1.0], [1.0, 1.0]).is_none()
+    let .Some(flat) = change_interval([5.0, 5.0], [5.0, 5.0]) else { assert false; return }
+    assert flat == (0.0, 0.0)
+}
+
+test "paths of measurements have names" {
+    assert meaning("play.frame_ms.p99.9").name == "p99.9 frame time" && meaning("play.handed_fps").better.is_empty() && meaning("play.fps").better == "higher"
+    assert meaning("modes.Enhanced VSync.input_to_screen_ms.p50").name == "Enhanced VSync: median mouse to screen"
+    assert meaning("use.browser.cpu_pct").name == "scenario list: CPU" && meaning("tools_ms.open_library_1000_saved.median").unit == " ms"
+    assert meaning("arenas.grid fine.p50").name == "grid fine: median frame time" && meaning("arenas.grid fine.max").name == "grid fine: slowest frame time" && meaning("modes.240 FPS limit.fps").name == "240 FPS limit: FPS"
+}
+
+test "results stay in the history, and any two that fit can be compared" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("history")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let old = Sent { repeats: [40000.0, 40400.0, 39600.0] }.keep(home)?
+        let new = Sent { fps: 48000.0, repeats: [48000.0, 48300.0, 47700.0], when: "2026-12-29T10:00:00Z", gpu: "RX 9070", build: "bbbbbbbbbbbb", vsync: "on" }.keep(home)?
+        let other = Sent { when: "2026-12-29T11:00:00Z", run: "another" }.keep(home)?
+        let modes = Sent { when: "2026-12-29T12:00:00Z", suite: "modes" }.keep(home)?
+        assert benchmark_ids(home)? == [modes.clone(), other.clone(), new.clone(), old.clone()]
+        let listed = told(home, "bench-history --suite play --limit 2").0
+        assert whole_arg(listed, "total") == .Some(3) && listed.get("results")?.len() == 2 && text_arg(listed.get("results")?.at(0)?, "id") == .Some(other.clone())
+        let c = compare_named(home, old, new, false)?
+        assert std.text.join([d.what.clone() for d in c.differences], ",") == "gpu,build,enhanced vsync" && std.text.join([d.kind.clone() for d in c.differences], ",") == "computer,build,settings"
+        let fps = c.of("play.fps")
+        assert fps.verdict == "better" && fps.change_pct == .Some(20.0) && (fps.low_pct ?? 0.0) > 15.0 && fps.samples == [3u64, 3] && c.samples_from == "repeats"
+        // Without repeats there is a change and no verdict.
+        assert c.of("play.frame_ms.p50").verdict == "unknown" && c.of("play.frame_ms.p50").low_pct.is_none()
+        assert c.notes.any({ n => n.contains("computer, build, settings differ") }) && c.measurements.all({ m => !m.path.contains(".pc.") && !m.path.ends_with("frames") })
+        assert compare_named(home, new, old, false)?.of("play.fps").verdict == "worse"
+        // Another run was played, so only the menus are left.
+        let part = compare_named(home, old, other, false)?
+        assert part.measurements.len() == 1 && part.measurements[0].path == "use.browser.cpu_pct" && part.left_out.len() == 1 && part.left_out[0].starts_with("play: ") && part.samples_from == "none"
+        assert why_failed(home, "bench-compare ${old} ${modes}").contains("measured different things") && why_failed(home, "bench-compare ${old} ${old}").contains("two different") && why_failed(home, "bench-compare ${old} ../x").contains("No benchmark")
+        assert text_arg(told(home, "bench-show ${old}").0, "id") == .Some(old.clone()) && told(home, "bench-show ${old}").0.get_view("charts").is_none()
+        // The page takes one from the history too, and `latest` is what was measured here last.
+        assert std.sys.Fs.read_text(write_past_report(home, old)?)?.contains("RTX 3080")
+        std.sys.Fs.write_atomic("$home/bench/latest.json", "{\"id\":\"$new\"}")?
+        assert named_benchmark(home, "latest")? == new
+        // Only a whole ID can delete, and the rest stays.
+        assert !why_failed(home, "bench-delete latest").is_empty() && why_failed(home, "bench-delete ${new}").is_empty()
+        assert benchmark_ids(home)?.len() == 3 && std.sys.Fs.exists("$home/bench/latest.json")? && named_benchmark(home, "latest")? == modes
+        // Damage shows, and doesn't hide the others.
+        std.sys.Fs.write_atomic(history_path(home, old), (std.sys.Fs.read_text(history_path(home, old))?).replace("40000", "90000"))?
+        assert list_benchmarks(home, .None, 20)?.damaged == [old.clone()] && list_benchmarks(home, .None, 20)?.results.len() == 2 && why_failed(home, "bench-show ${old}").contains("damaged")
+    }
+}
+
+test "similar benchmarks give an interval without repeats" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("history-similar")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let ids: Vec<str> = []
+        for i in 0..6u64 { ids.push(Sent { suite: "modes", when: "2026-12-2${i}T10:00:00Z", fps: [40000.0f64, 40100.0, 39900.0, 44000.0, 44100.0, 43900.0][i], build: if i < 3 { "aaaaaaaaaaaa" } else { "bbbbbbbbbbbb" }, vsync: if i == 1 { "on" } else { "off" } }.keep(home)?) }
+        assert compare_named(home, ids[0], ids[3], false)?.of("modes.Uncapped.fps").verdict == "unknown"
+        let c = compare_named(home, ids[0], ids[3], true)?
+        // The modes set VSync themselves, so the player's own setting makes no difference.
+        assert c.differences.len() == 1 && c.samples_from == "benchmarks" && c.of("modes.Uncapped.fps").samples == [3u64, 3] && c.of("modes.Uncapped.fps").verdict == "better"
+        assert why_failed(home, "bench-compare ${ids[0]} ${ids[1]} --similar").contains("same setup")
+        delete_benchmark(home, ids[4])?
+        delete_benchmark(home, ids[5])?
+        assert why_failed(home, "bench-compare ${ids[0]} ${ids[3]} --similar").contains("2 for the first and 0 for the second")
+    }
+}
+
+test "exported results are the same on another computer, and bad files add nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("history-export")?
+        let new = fresh("history-import")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        let a = Sent {}.keep(home)?
+        let b = Sent { when: "2026-12-29T10:00:00Z", repeats: [1.0, 2.0] }.keep(home)?
+        let file = "$home/all$BENCH_FILE"
+        assert whole_arg(told(home, "bench-export --path ${file}").0, "results") == .Some(2) && why_failed(home, "bench-export --path ${file}").contains("already exists") && !why_failed(home, "bench-export --path $home/x.txt").is_empty()
+        assert import_benchmarks(new, file, true)?.added.len() == 2 && !std.sys.Fs.exists("$new/bench")?
+        assert import_benchmarks(new, file, false)?.added.len() == 2 && import_benchmarks(new, file, false)?.already_had == 2
+        for id in [a, b] { assert std.sys.Fs.read(history_path(new, id))? == std.sys.Fs.read(history_path(home, id))? }
+        // Windows line ends, an empty line and a bad one.
+        let one = Sent { when: "2026-12-30T10:00:00Z" }
+        std.sys.Fs.write_atomic(file, "\r\n${make_record(one.fields())}\r\nnonsense\r\n")?
+        let r = import_benchmarks(new, file, false)?
+        assert r.added.len() == 1 && r.skipped_count == 1 && r.skipped[0].starts_with("Line 3")
+        // What Copy results gives, spread over lines, with parts that have no place in the history.
+        let copied = Sent { when: "2026-12-31T10:00:00Z", suite: "modes" }.fields()
+        copied.push(("baseline", "{\"when\":\"<script>\"}"))
+        std.sys.Fs.write_atomic("$home/copied.json", std.json.format_pretty(object_json(copied))?)?
+        let c = import_benchmarks(new, "$home/copied.json", false)?
+        assert c.added.len() == 1 && !std.sys.Fs.read_text(history_path(new, c.added[0]))?.contains("script") && import_benchmarks(new, "$home/copied.json", false)?.already_had == 1
+        let whole = make_record(Sent {}.fields())
+        for bad in ["", "{}", "[]", "nonsense", whole.replace("2026-12-28T10", "../../../x"), whole.replace("\"play\",", "\"plays\","), whole.replace("40000,", "\"<img src=x>\","), whole.replace("\"start_s\":10.0", "\"start_s\":\"<img>\""), whole.replace("\"cpu\":\"Ryzen\"", "\"cpu\":{\"a\":1}")
+            whole.replace("\"cpu\":\"Ryzen\"", "\"cpu\":\"\\u202e\""), whole.replace("0.02", "1e999"), whole.replace("0.02", "true"), whole.replace("\"version\": 1", "\"version\": 2")] {
+            std.sys.Fs.write_atomic(file, bad)?
+            assert !why_failed(new, "bench-import ${file}").is_empty()
+        }
+        assert benchmark_ids(new)?.len() == 4
+    }
+}
+
+test "results from before the history are its first ones" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("history-old")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        std.sys.Fs.make_dir_all("$home/bench")?
+        let old = Sent { suite: "modes" }.fields().filter { f => f.0 != "rig" }
+        let latest = old.clone()
+        latest.push(("charts", "{\"modes\":{\"Uncapped\":{\"frame_tail\":[0.1,0.2],\"screen_tail\":[]}}}"))
+        std.sys.Fs.write_atomic("$home/bench/latest.json", object_json(latest))?
+        std.sys.Fs.write_atomic("$home/bench/modes.json", std.json.format_pretty(object_json(old))?)?
+        std.sys.Fs.write_atomic("$home/bench/baseline-play.json", object_json(Sent { when: "2026-12-27T10:00:00Z" }.fields()))?
+        std.sys.Fs.write_atomic("$home/bench/baseline-idle.json", "damaged")?
+        let before = std.sys.Fs.read("$home/bench/latest.json")?
+        assert whole_arg(told(home, "bench-history").0, "total") == .Some(2) && std.sys.Fs.read("$home/bench/latest.json")? == before
+        let ids = benchmark_ids(home)?
+        assert load_benchmark(home, ids[0])?.v.get_view("charts").is_some()
+        // Deleting one doesn't bring it back.
+        for id in ids { delete_benchmark(home, id)? }
+        assert whole_arg(told(home, "bench-history").0, "total") == .Some(0)
+    }
+}
+
+test "a backup has the history, and restoring adds to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("history-backup")?
+        let new = fresh("history-restore")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(new)) } {
+            let a = Sent {}.keep(home)?
+            std.sys.Fs.write_atomic("$home/bench/history/notes.json", "{}")?
+            let mine = Sent { when: "2026-12-29T10:00:00Z" }.keep(new)?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            assert o.files.len() == 1 && restore(new, o, Chosen.portable(), .Keep)?.parts.is_empty()
+            assert restore(new, o, Chosen.all(), .Look)?.part("benchmarks").added == 1 && benchmark_ids(new)?.len() == 1
+            assert restore(new, o, Chosen.all(), .Keep)?.part("benchmarks").added == 1 && restore(new, o, Chosen.all(), .Replace)?.idle()
+            assert benchmark_ids(new)? == [mine, a.clone()] && own_files(new)?.contains("bench/history/$a.json")
+            std.sys.Fs.write_atomic(history_path(new, a), "damaged")?
+            assert restore(new, o, Chosen.all(), .Keep)?.part("benchmarks").repaired == .Some(1) && load_benchmark(new, a)?.id == a
+            // One that isn't what its name says stays out.
+            let forged_ = backup_from("$home/forged", forged([("bench/history/$a.json", std.bytes.of_str(make_record(Sent { fps: 9.0 }.fields())))], BACKUP_FORMAT))?
+            assert restore(home, forged_, Chosen.all(), .Keep)?.skipped_count == 1
+        }
+        assert valid_benchmark_id("20261228T100000Z-play-0123456789ab")
+        for bad in ["20261228T100000Z-play-0123456789aB", "20261228T100000Z-x-0123456789ab", "20261228T100000Z--0123456789ab", "2026122/T100000Z-play-0123456789ab", "20261228T100000Z-play-../../../../x"] { assert !valid_benchmark_id(bad) }
+    }
+}
+
+test "the Performance Lab shows, compares, exports, imports and deletes results" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
+        let home = fresh("history-page")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            Sent { repeats: [40000.0, 40400.0, 39600.0] }.keep(home)?
+            let new = Sent { fps: 48000.0, repeats: [48000.0, 48300.0, 47700.0], when: "2026-12-29T10:00:00Z", build: "bbbbbbbbbbbb" }.keep(home)?
+            let g = Game.open(plain_look())?
+            let p = page_place(g.canvas)
+            let row = p.press(480.0, FORM_TOP + 12.0)
+            let back = key(ESCAPE)
+            // From the lab, open the newest, compare it with the only other one and copy that.
+            g.typed = [key('h'), row, p.press(170.0, 295.0), row, p.press(160.0, 295.0), back, back, back, back, back]
+            assert g.performance(home)?.is_none() && g.clip.contains("\"verdict\": \"better\"") && g.typed.is_empty()
+            // Export it, then delete it, first having second thoughts.
+            g.typed = [row, p.press(400.0, 295.0), p.press(500.0, 295.0), p.press(60.0, 190.0), p.press(500.0, 295.0), p.press(200.0, 190.0), back]
+            g.history_page(home)?
+            assert g.typed.is_empty() && benchmark_ids(home)?.len() == 1
+            g.clip = "$home/shared/benchmark-$new$BENCH_FILE"
+            g.typed = [.Drop { x: 100.0, y: 100.0 }, back]
+            g.history_page(home)?
+            assert benchmark_ids(home)?.len() == 2 && benchmark_ids(home)?[0] == new
+        }
+    } }
+}

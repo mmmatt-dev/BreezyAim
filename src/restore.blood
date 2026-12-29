@@ -152,7 +152,7 @@ fn restore(home: str, o: Opened, chosen: Chosen, how: Taking) -> RestoreReport
 /// Remove what a restore was writing when it was cut short. Only halves of files that are in this backup, so nothing that the game itself
 /// is saving.
 priv fn Opened.sweep(o: Opened, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for folder in ["runs", "runs/scenarios", "scenarios", "tuning"] {
+    for folder in ["runs", "runs/scenarios", "scenarios", "tuning", "bench/history"] {
         if !std.sys.Fs.exists("$home/$folder")? { continue }
         for file in std.sys.Fs.list("$home/$folder")? {
             let pair = std.text.split_once(file.name, ".blood-tmp-") ?? { continue }
@@ -536,10 +536,24 @@ fn Opened.restore_computer(o: Opened, home: str, how: Taking, mut t: PartReport,
 }
 
 fn Opened.restore_benchmarks(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The player's own come first, or an older version's results would never get in beside the backup's.
+    if how != .Look { adopt_benchmarks(home) }
     for f in o.files {
         if f.part != PART_BENCHMARKS { continue }
         try {
             let raw = o.read(f)?
+            if f.path.starts_with("bench/history/") {
+                let id = f.path["bench/history/".len()..f.path.len() - 5]
+                let v = read_benchmark(raw)?
+                if benchmark_id(text_arg(v, "when") ?? "", text_arg(v, "suite") ?? "", std.text.from_utf8_lossy(raw)) != id { refuse("It isn't the benchmark that its file is named after")? }
+                // The name has the hash, so one that differs here is damaged.
+                if std.sys.Fs.exists("$home/${f.path}")? {
+                    if std.sys.Fs.read("$home/${f.path}")?.view_of() == raw.view_of() { t.already_had += 1; continue }
+                    t.repaired = .Some((t.repaired ?? 0) + 1)
+                } else { t.added += 1 }
+                if how != .Look { keep_file(home, f.path, raw)? }
+                continue
+            }
             if f.path == "freezes.jsonl" {
                 let mine = read_freezes(home)?
                 let before = mine.len()

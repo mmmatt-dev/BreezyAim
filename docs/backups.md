@@ -19,7 +19,7 @@ Choose **Restore a backup** and pick one, or drop the file on the page. You can 
 
 - **Runs** add up. One that you already have is skipped, so restoring twice changes nothing. A saved run is never replaced by a different one. If yours is damaged and the backup's is good, the damaged file is kept beside it with a name that ends in `.damaged`.
 - **Everything else** that you don't have is added. Where the two differ, choose **Keep mine** or **Use backup's**. Before using the backup's, the game saves a backup of yours, without the runs, in the `backups` folder of your data.
-- **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one.
+- **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one. Results in the benchmark history add up like runs, and none is ever replaced by a different one.
 
 Settings count as one thing, so you get either all of yours or all of the backup's. Your sensitivity, DPI, keys and colours go with you.
 
@@ -58,7 +58,7 @@ A scenario that you added on the Files page is only in a backup once you have pr
 | `groups` | Your scenario groups and their order | Yes |
 | `settings` | Aim, keys, colours, sounds, replay shortcuts and presets | Yes |
 | `computer` | Display mode, monitor, FPS limit and presets, VSync, tearing and the paths of wall pictures | No |
-| `benchmarks` | Performance results, baselines and logged freezes | No |
+| `benchmarks` | Performance results with their [history](benchmarks.md#history), baselines and logged freezes | No |
 
 These are never in one: logins, account choices, uploads on their way, downloaded updates, temporary files, shared replays, damaged runs that were moved aside, other backups and the pictures themselves. The game only takes files that it knows, so anything else in the folder stays out too.
 

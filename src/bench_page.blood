@@ -1,0 +1,171 @@
+/// The Performance Lab's history: earlier results, one of them, and two compared.
+namespace aim
+
+const LAB: str = "Performance Lab"
+
+fn when_text(when: str) -> str { if when.len() < 16 { when.clone() } else { "${when[..10]} ${when[11..16]}" } }
+
+fn suite_name(suite: str) -> str {
+    match suite { "modes" => "Video modes", "all" => "Full benchmark", "play" => "Play", "idle" => "Idle use", "arenas" => "Arena styles", "tools" => "Tools", _ => suite.clone() }
+}
+
+fn amount(value: f64, unit: str) -> str {
+    let text = if std.f64.abs(value) >= 1000.0 { grouped(std.f64.abs(value).to_u64()) } else { digits(value, 3) }
+    if unit.is_empty() { text } else if unit == "%" { "$text%" } else { "$text $unit" }
+}
+
+fn signed(value: f64) -> str { "${if value > 0.0 { "+" } else { "" }}${plain(value)}%" }
+
+fn Brief.title(b: Brief) -> str { "${when_text(b.when)} UTC  ${suite_name(b.suite)}" }
+
+fn Brief.about(b: Brief) -> str {
+    let out: Vec<str> = []
+    if !b.figures.is_empty() { out.push("${b.figures[0].name} ${amount(b.figures[0].value, b.figures[0].unit)}") }
+    out.push(b.gpu.clone())
+    if b.width > 0 { out.push("${b.width} x ${b.height}") }
+    out.push("version ${b.version}")
+    std.text.join(out, ", ")
+}
+
+/// The list. `label` is what picking one does.
+fn history_form(list: BriefList, label: str, title: str, note: str) -> Form {
+    let rows: Vec<FormRow> = []
+    for i in 0..list.results.len() { rows.push(FormRow { title: list.results[i].title(), about: list.results[i].about(), label: label.clone(), act: .Pick { n: i } }) }
+    Form { heading: LAB.clone(), title: title.clone(), rows: rows, buttons: [back_button("Back")], note: note.clone(), drops: true }
+}
+
+fn BenchResult.form(p: BenchResult, note: str) -> Form {
+    let b = p.brief()
+    let c = p.part("conditions")
+    let rig = p.part("rig")
+    let lines: Vec<str> = [b.cpu.clone(), "${b.gpu}${if (text_arg(rig, "driver") ?? "").is_empty() { "" } else { ", driver ${text_arg(rig, "driver") ?? ""}" }}, ${b.system}"]
+    lines.push("BreezyAim ${b.version}${if b.build.is_empty() { "" } else { ", build ${b.build}" }}")
+    if b.suite != "idle" && b.suite != "tools" { lines.push("${plain(b.seconds)} s of ${b.scenario}, ${if b.repeat == 1 { "played once" } else { "played ${b.repeat} times" }}${if b.width > 0 { ", at ${b.width} x ${b.height}" } else { "" }}${if b.refresh_hz > 0.0 { " and ${plain(b.refresh_hz)} Hz" } else { "" }}") }
+    if b.suite == "play" || b.suite == "all" { lines.push("Enhanced VSync ${text_arg(c, "enhanced_vsync") ?? "?"}, tearing ${text_arg(c, "allow_tearing") ?? "?"}, FPS limit ${whole_arg(c, "fps_limit") ?? 0}") }
+    lines.push("")
+    for f in b.figures { lines.push("${capital(f.name)}: ${amount(f.value, f.unit)}") }
+    Form { heading: LAB.clone(), title: b.title(), about: lines, note: note.clone(), chosen: .CompareResult, buttons: [back_button("Back")
+        Button { act: .CompareResult, x: 124.0, y: 287.0, w: 106.0, label: "Compare" }, Button { act: .Open, x: 238.0, y: 287.0, w: 106.0, label: "Open report" }
+        Button { act: .Export, x: 352.0, y: 287.0, w: 96.0, label: "Export" }, Button { act: .DeleteResult, x: 456.0, y: 287.0, w: 96.0, label: "Delete" }] }
+}
+
+fn Measured.line(m: Measured) -> str {
+    let out = "${amount(m.before, m.unit)} to ${amount(m.after, m.unit)}"
+    if m.change_pct is .Some(by) { out.push(", ${signed(by)}") }
+    if m.low_pct is .Some(low) && m.high_pct is .Some(high) { "$out. 95% interval ${signed(low)} to ${signed(high)}" } else { "$out. Measured too few times to be sure" }
+}
+
+/// What differs first, then the main numbers. The rest is in what **Copy** gives. `group` is the button that adds similar results or takes them away again, if there are any.
+fn BenchComparison.form(c: BenchComparison, group: str, note: str) -> Form {
+    let rows: Vec<FormRow> = []
+    for d in c.differences { rows.push(FormRow { title: "Differs: ${d.what}", about: "${d.before} to ${d.after}" }) }
+    if c.differences.is_empty() { rows.push(FormRow { title: "Same setup", about: if c.not_recorded.is_empty() { "Any change shows how much results vary by themselves." } else { "As far as both say. The older one leaves some of it out." } }) }
+    for m in c.measurements { if headline(m.path) && !m.path.ends_with("handed_fps") { rows.push(FormRow { title: "${capital(m.name)}: ${if m.verdict == "unknown" { "can't tell" } else { m.verdict }}", about: m.line() }) } }
+    for why in c.left_out { rows.push(FormRow { title: "Not compared", about: why.clone() }) }
+    for n in c.notes {
+        let lines = broken(n, 48)
+        for i in 0..(lines.len() + 1) / 2 { rows.push(FormRow { title: lines[2 * i].clone(), about: lines.get_cloned(2 * i + 1) ?? "" }) }
+    }
+    let s = Form { heading: LAB.clone(), title: "${when_text(c.before.when)} to ${when_text(c.after.when)}, ${suite_name(c.after.suite)}", rows: rows, note: note.clone()
+        buttons: [back_button("Back"), Button { act: .CopyResults, x: 124.0, y: 287.0, w: 96.0, label: "Copy" }] }
+    if !group.is_empty() { s.buttons.push(Button { act: .Confirm, x: 228.0, y: 287.0, w: 200.0, label: group.clone() }) }
+    s
+}
+
+/// Ones on the page. The commands reach any others.
+const MOST_PAST: u64 = 200
+
+fn Game.history_page(mut g: Game, home: str) needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
+    adopt_benchmarks(home)
+    let note = ""
+    let at = 0.0
+    while !g.closed {
+        let list = try { list_benchmarks(home, .None, MOST_PAST)? } catch { std.sys.IoError { kind, .. } => { fail Problem { message: "Could not read the history: ${kind.message()}" } } }
+        let title = if list.total == 0 { "No results yet. Run a benchmark, or drop a $BENCH_FILE file here" } else { "${count_of(list.total, "result")}${if list.total > MOST_PAST { ", the newest $MOST_PAST shown" } else { "" }}. Drop a $BENCH_FILE file to add more" }
+        if !list.damaged.is_empty() && note.is_empty() { note = "${count_of(list.damaged.len(), "result")} can't be read" }
+        let s = history_form(list, "Open", title, note)
+        s.scroll = at
+        if list.total > 0 { s.buttons.push(Button { act: .Export, x: 456.0, y: 287.0, w: 96.0, label: "Export all" }) }
+        let act = g.form(mut s)?
+        at = s.scroll
+        note = ""
+        try {
+            match act {
+                .Pick { n } => { note = g.result_page(home, list.results[n].id)? }
+                .Export => { note = g.exported(export_benchmarks(home, benchmark_ids(home)?, .None)?) }
+                .Import => {
+                    let r = import_benchmarks(home, g.dropped(), false)?
+                    note = "Added ${count_of(r.added.len(), "result")}${if r.already_had > 0 { ", had ${r.already_had} already" } else { "" }}${if r.skipped_count > 0 { ", left out ${r.skipped_count}" } else { "" }}"
+                }
+                _ => { return }
+            }
+        } catch {
+            Problem { message } => { note = message.clone() }
+            std.sys.IoError { kind, .. } => { note = kind.message() }
+        }
+    }
+}
+
+fn Game.exported(mut g: Game, e: BenchExport) -> str needs { Stage, std.sys.Process } {
+    let folder = folder_of(e.path) ?? ""
+    if !g.desk.is_empty() { let _ = (try open_folder(folder)).ok() }
+    "Saved ${count_of(e.results, "result")} in $folder"
+}
+
+/// One result, until the player goes back. Returns what to say on the list.
+fn Game.result_page(mut g: Game, home: str, id: str) -> str needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let p = load_benchmark(home, id)?
+    let note = ""
+    while !g.closed {
+        match g.form(mut p.form(note))? {
+            .CompareResult => { note = g.pick_page(home, p)? }
+            .Open => { let page = write_past_report(home, id)?; note = "The report is in $page"; if !g.desk.is_empty() { open_page(page)? } }
+            .Export => { note = g.exported(export_benchmarks(home, [id.clone()], .None)?) }
+            .DeleteResult => {
+                let about: Vec<str> = ["It can't be brought back, unless it is in a backup or in a file that you exported.", "The page before this one and your baselines keep their own results."]
+                if g.form(mut question("Delete the result from ${when_text(p.brief().when)} UTC?", about, "Delete", .Confirm, true).headed(LAB))? != .Confirm { continue }
+                delete_benchmark(home, id)?
+                return "Deleted"
+            }
+            _ => { return "" }
+        }
+    }
+    ""
+}
+
+/// Choose what to compare `p` with. The older of the two comes first.
+fn Game.pick_page(mut g: Game, home: str, p: BenchResult) -> str needs { Stage, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let list = BriefList { total: 0, results: [] }
+    for id in benchmark_ids(home)? {
+        if list.results.len() == MOST_PAST { break }
+        if id == p.id { continue }
+        let other: Option<BenchResult> = try load_benchmark(home, id)
+        if other is .Some(o) && can_compare(p, o) { list.results.push(o.brief()) }
+    }
+    if list.results.is_empty() { return "Nothing to compare it with. It takes another result with the same replay and suite" }
+    while !g.closed {
+        let s = history_form(list, "Compare", "Compare ${when_text(p.brief().when)} with", "")
+        s.drops = false
+        let .Pick { n } = g.form(mut s)? else { return "" }
+        let other = load_benchmark(home, list.results[n].id)?
+        if std.text.cmp(other.id, p.id) is .Less { g.compare_page(home, other, p)? } else { g.compare_page(home, p, other)? }
+    }
+    ""
+}
+
+fn Game.compare_page(mut g: Game, home: str, a: BenchResult, b: BenchResult) needs { Stage, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let x: Vec<BenchResult> = []
+    let y: Vec<BenchResult> = []
+    if !same_setup(a, b) { x = similar_benchmarks(home, a)?; y = similar_benchmarks(home, b)? }
+    let can_group = !x.is_empty() && !y.is_empty()
+    let similar = false
+    let note = ""
+    while !g.closed {
+        let c = if similar { compare_benchmarks(a, b, x, y)? } else { compare_benchmarks(a, b, [], [])? }
+        match g.form(mut c.form(if !can_group { "" } else if similar { "Only these two" } else { "Add matching results" }, note))? {
+            .Confirm => { similar = !similar; note = "" }
+            .CopyResults => { let text = std.json.encode(c); g.share(std.json.format_pretty(text) ?? text)?; note = "Copied every measurement" }
+            _ => { return }
+        }
+    }
+}

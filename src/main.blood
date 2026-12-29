@@ -170,7 +170,7 @@ fn call_window(home: str, name: str, args: std.json.Value, once: bool) -> str
             std.json.encode(measure_moves(rules, look).preview)
         }
         "report" => {
-            let page = write_report(home)?
+            let page = if text_arg(args, "result") is .Some(asked) { adopt_benchmarks(home); write_past_report(home, named_benchmark(home, asked)?)? } else { write_report(home)? }
             open_page(page)?
             "{\"report\":${std.json.encode(page)}}"
         }

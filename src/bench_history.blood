@@ -1,0 +1,601 @@
+/// Every benchmark that was run or imported, one file each in `bench/history`, and how two of them compare. `docs/benchmarks.md` has the format.
+///
+/// A result never changes. Its name says when it was measured, which suite, and the hash of its bytes, so results from any number of computers
+/// add up and a damaged or edited one is noticed. `latest.json` and the baselines beside the folder work as they did before there was a history.
+///
+/// Nothing here runs unless somebody runs a benchmark or asks for its results.
+namespace aim
+
+const BENCH_FILE: str = ".breezybench"
+const BENCH_FOLDER: str = "BreezyAim benchmarks"
+/// Change this only if older versions could no longer read the rest.
+const BENCH_FORMAT: u64 = 1
+/// Real ones are 5 to 20 KB.
+const MOST_BENCH: u64 = 1048576
+const MOST_BENCH_FILE: u64 = 67108864
+
+/// The program and the system around it. Older results don't have one.
+@derive(std.Json)
+struct Rig {
+    /// The start of the program's own hash, because builds from the same version can differ.
+    build: str = "", system: str = "", driver: str = "", desktop: str = "", display_mode: str = ""
+}
+
+fn build_id() -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = own_program() ?? { return "" }
+    let raw = std.sys.Fs.read(path) ?? { return "" }
+    hex(std.crypto.sha256(raw))[..12].clone()
+}
+
+/// Something that another program says about itself, or "" if it says nothing.
+fn tidy_word(text: str) -> str { if text.trim().is_empty() { "" } else { tidy_name(text) } }
+
+/// What a result has, in this order. Anything else in a file from outside is left out.
+const BENCH_FIELDS: [str; 8] = ["when", "suite", "rig", "machine", "conditions", "result", "repeats", "charts"]
+
+/// One line, so that a file can have many.
+fn make_record(fields: Vec<(str, str)>) -> str {
+    let all: Vec<(str, str)> = [("breezyaim", "\"benchmark\""), ("version", "$BENCH_FORMAT")]
+    for f in fields { all.push((f.0.clone(), f.1.clone())) }
+    object_json(all)
+}
+
+/// Such as `20261229T152505Z-modes-1a2b3c4d5e6f`. They sort by time.
+fn benchmark_id(when: str, suite: str, record: str) -> str {
+    "${when.replace("-", "").replace(":", "")}-$suite-${hex(std.crypto.sha256(std.bytes.of_str(record)))[..12]}"
+}
+
+fn is_digits(text: str) -> bool { for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }; !text.is_empty() }
+
+fn suite_of(id: str) -> str { let parts = id.split("-"); if parts.len() == 3 { parts[1].clone() } else { "" } }
+
+fn valid_benchmark_id(id: str) -> bool {
+    let parts = id.split("-")
+    parts.len() == 3 && parts[0].len() == 16 && parts[0].byte(8) == 'T' && parts[0].byte(15) == 'Z' && is_digits(parts[0].replace("T", "").replace("Z", "")) && parts[0].replace("T", "").replace("Z", "").len() == 14
+        && !parts[1].is_empty() && option_index(SUITES, parts[1]).is_some() && lower_hex(parts[2], 12)
+}
+
+fn valid_when(when: str) -> bool {
+    if when.len() != 20 { return false }
+    let mask = "0000-00-00T00:00:00Z"
+    for i in 0u64..20 {
+        let c = when.byte(i)
+        if mask.byte(i) == '0' { if c < '0' || c > '9' { return false } } else if c != mask.byte(i) { return false }
+    }
+    true
+}
+
+priv fn bad_benchmark() -> Problem { Problem { message: "Not a benchmark result, or a damaged one" } }
+
+/// Numbers, and names short enough to show. `words` allows text. The page and the menus trust this, so nothing in a stranger's file can be more.
+priv fn check_numbers(v: std.json.Value, words: bool, depth: u64) fails { Problem } {
+    if depth > 8 { fail bad_benchmark() }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i].len() > MOST_NAME || !printable(keys[i]) { fail bad_benchmark() }
+            // The only text among the numbers is how the driver shows frames.
+            check_numbers(values[i], words || keys[i] == "presents", depth + 1)?
+        }
+        return
+    }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { check_numbers(x, words, depth + 1)? } }; return }
+    if v.is_null() { return }
+    if v.as_f64() is .Some(n) { if std.f64.is_finite(n) { return }; fail bad_benchmark() }
+    let text = v.as_str() ?? { fail bad_benchmark() }
+    if !words || text.len() > MOST_NAME || !printable(text) { fail bad_benchmark() }
+}
+
+const BENCH_NUMBERS: str = "threads ram_gb start_s seconds repeat fps_limit width height refresh_hz"
+
+/// A flat object where the numbers are numbers and the rest is text.
+priv fn check_about(v: std.json.Value) fails { Problem } {
+    let .Object { keys, values } = v else { fail bad_benchmark() }
+    check_numbers(v, true, 7)?
+    for i in 0..keys.len() { if values[i].is_number() != option_index(BENCH_NUMBERS, keys[i]).is_some() || !(values[i].is_number() || values[i].is_str()) { fail bad_benchmark() } }
+}
+
+/// The fields of a result, checked, wherever it is from.
+fn check_benchmark(v: std.json.Value) fails { Problem } {
+    let suite = text_arg(v, "suite") ?? ""
+    if !valid_when(text_arg(v, "when") ?? "") || suite.is_empty() || option_index(SUITES, suite).is_none() { fail bad_benchmark() }
+    for key in ["machine", "conditions", "rig"] {
+        if v.get_view(key) is .Some(x) { check_about(x)? } else if key != "rig" { fail bad_benchmark() }
+    }
+    let conditions = (try v.get("conditions")).ok() ?? std.json.Value.Null
+    for key in ["run", "scenario"] { if text_arg(conditions, key).is_none() { fail bad_benchmark() } }
+    for key in ["start_s", "seconds", "repeat"] { if number_arg(conditions, key).is_none() { fail bad_benchmark() } }
+    for key in ["result", "repeats", "charts"] {
+        if v.get_view(key) is .Some(x) { if !x.is_object() { fail bad_benchmark() }; check_numbers(x, false, 0)? } else if key == "result" { fail bad_benchmark() }
+    }
+}
+
+/// A result from the history or from a `.breezybench` file.
+fn read_benchmark(raw: [u8]) -> std.json.Value fails { Problem } {
+    if raw.len() > MOST_BENCH { fail bad_benchmark() }
+    let v = std.json.Value.parse_bytes(raw) ?? { fail bad_benchmark() }
+    if text_arg(v, "breezyaim") != .Some("benchmark") { fail bad_benchmark() }
+    if (whole_arg(v, "version") ?? 0) > BENCH_FORMAT { refuse("This benchmark is from a newer version of BreezyAim. Update the game first")? }
+    check_benchmark(v)?
+    v
+}
+
+/// The same measurements as a result of today, from `latest.json`, a baseline or what **Copy results** and `aim bench --json` give.
+fn adopt_result(v: std.json.Value) -> (str, str) fails { Problem } {
+    check_benchmark(v)?
+    let fields: Vec<(str, str)> = []
+    for key in BENCH_FIELDS { if v.get_view(key) is .Some(x) { fields.push((key.clone(), x.encode())) } }
+    let record = make_record(fields)
+    (benchmark_id(text_arg(v, "when") ?? "", text_arg(v, "suite") ?? "", record), record)
+}
+
+fn history_folder(home: str) -> str { "$home/bench/history" }
+fn history_path(home: str, id: str) -> str { "${history_folder(home)}/$id.json" }
+
+/// Newest first, without opening any.
+fn benchmark_ids(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for path in files_in(home, "bench/history")? { out.push(path["bench/history/".len()..path.len() - 5].clone()) }
+    out.reverse()
+    out
+}
+
+/// All of it or none of it.
+fn keep_benchmark(home: str, id: str, record: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(history_folder(home))?
+    std.sys.Fs.write_atomic(history_path(home, id), record)?
+}
+
+/// Whether the history has these measurements, maybe with other details, as when somebody copied them.
+priv fn has_measured(home: str, v: std.json.Value, id: str, ids: Vec<str>) -> bool needs { std.sys.Fs } {
+    let start = id[..id.len() - 12]
+    let result = (v.get_view("result") ?? { return false }).encode()
+    let machine = (v.get_view("machine") ?? { return false }).encode()
+    ids.any { other =>
+        if !other.starts_with(start) { false } else {
+            let there: Option<BenchResult> = try load_benchmark(home, other)
+            if there is .Some(p) { p.v.get_view("result") is .Some(r) && r.encode() == result && p.v.get_view("machine") is .Some(m) && m.encode() == machine } else { false }
+        }
+    }
+}
+
+/// Results from versions without a history become its first ones. It never fails, because a benchmark or a list is what was asked for.
+fn adopt_benchmarks(home: str) needs { std.sys.Fs } {
+    if std.sys.Fs.exists(history_folder(home)) ?? true { return }
+    let files: Vec<str> = ["latest.json", "modes.json"]
+    for suite in SUITES.split(" ") { files.push("baseline-$suite.json") }
+    for name in files {
+        let raw = std.sys.Fs.read_regular_bounded("$home/bench/$name", MOST_BENCH) ?? { continue }
+        let v = std.json.Value.parse_bytes(raw) ?? { continue }
+        let (id, record) = adopt_result(v) ?? { continue }
+        if has_measured(home, v, id, benchmark_ids(home) ?? []) { continue }
+        let _ = (try keep_benchmark(home, id, record)).ok()
+    }
+}
+
+/// A result from the history.
+struct BenchResult { id: str, v: std.json.Value }
+
+fn load_benchmark(home: str, id: str) -> BenchResult needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let raw = std.sys.Fs.read_regular_bounded(history_path(home, id), MOST_BENCH)?
+    if !id.ends_with(hex(std.crypto.sha256(raw))[..12]) { refuse("The benchmark $id is damaged")? }
+    BenchResult { id: id.clone(), v: read_benchmark(raw)? }
+}
+
+/// An ID from the list, or `latest` for the last one that this computer measured.
+fn named_benchmark(home: str, name: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let ids = benchmark_ids(home)?
+    if name == "latest" {
+        let last = std.json.Value.parse_bytes(std.sys.Fs.read("$home/bench/latest.json") ?? []) ?? std.json.Value.Null
+        let id = text_arg(last, "id") ?? ""
+        if ids.contains(id) { return id }
+        return ids.get_cloned(0) ?? { fail Problem { message: "No benchmarks yet. Run aim bench first" } }
+    }
+    if !ids.contains(name) { refuse("No benchmark '${tidy_name(name)}'. See aim bench-history")? }
+    name.clone()
+}
+
+fn BenchResult.part(p: BenchResult, key: str) -> std.json.Value { (try p.v.get(key)).ok() ?? std.json.Value.Null }
+fn BenchResult.suite(p: BenchResult) -> str { text_arg(p.v, "suite") ?? "" }
+
+/// Every number that was measured, by its path.
+fn BenchResult.numbers(p: BenchResult) -> Vec<(str, f64)> { let out: Vec<(str, f64)> = []; flatten(p.part("result"), "", mut out); out }
+
+// What the numbers mean.
+
+/// The end of a path, what it is, its unit, and which way is better if there is one.
+const MEASURES: [(str, str, str, str); 21] = [
+    ("handed_fps", "frames handed over", "", ""), ("fps", "FPS", "", "higher"), ("within_1ms_pct", "frames within 1 ms", "%", "higher")
+    ("input_to_frame_ms", "mouse to frame", " ms", "lower"), ("input_to_present_ms", "mouse to desktop", " ms", "lower"), ("input_to_screen_ms", "mouse to screen", " ms", "lower")
+    ("uneven_ms", "unevenness", " ms", "lower"), ("frame_ms", "frame time", " ms", "lower"), ("wait_ms", "wait", " ms", ""), ("cpu_pct", "CPU", "%", "lower"), ("wakeups_per_s", "wakeups a second", "", "lower")
+    ("rss_mb", "memory", " MB", "lower"), ("pss_mb", "memory of its own", " MB", "lower"), ("gpu_pct", "GPU", "%", "lower"), ("gpu_mb", "GPU memory", " MB", "lower"), ("memory_growth_kb", "memory growth", " KB", "lower")
+    ("page_faults", "page faults", "", "lower"), ("preemptions", "preemptions", "", "lower"), ("median", "time", " ms", "lower")
+    // `--suite arenas` has these without a name.
+    ("p50", "frame time", " ms", "lower"), ("p99", "frame time", " ms", "lower")
+]
+
+/// Percentiles, with the longest first since one ends like another.
+const RANKS: [(str, str); 5] = [("p99.99", "p99.99"), ("p99.9", "p99.9"), ("p99", "p99"), ("p50", "median"), ("max", "slowest")]
+
+struct Meaning { name: str, unit: str = "", better: str = "" }
+
+fn meaning(path: str) -> Meaning {
+    let place = path.clone()
+    let rank = ""
+    for r in RANKS { if rank.is_empty() && place.ends_with(".${r.0}") { rank = r.1.clone(); place = place[..place.len() - r.0.len() - 1].clone() } }
+    let out = Meaning { name: "" }
+    for m in MEASURES { if out.name.is_empty() && (place == m.0 || place.ends_with(".${m.0}")) { out = Meaning { name: m.1.clone(), unit: m.2.clone(), better: m.3.clone() }; place = place[..place.len() - m.0.len()].clone() } }
+    if out.name.is_empty() { if path.starts_with("arenas.") { out = Meaning { name: "frame time", unit: " ms", better: "lower" }; place = "$place." } else { return Meaning { name: path.replace("_", " ") } } }
+    if !rank.is_empty() { out.name = "$rank ${out.name}" }
+    let whose = place.replace("play.", "").replace("modes.", "").replace("arenas.", "").replace("tools_ms.", "").replace("use.browser", "scenario list").replace("use.ready", "ready screen").replace("use.", "").replace(".", " ").replace("_", " ").trim()
+    if !whose.is_empty() { out.name = "$whose: ${out.name}" }
+    out
+}
+
+/// The few that a list and the game's own page show.
+fn headline(path: str) -> bool {
+    for end in ["fps", "frame_ms.p50", "frame_ms.p99", "input_to_screen_ms.p50", "input_to_screen_ms.p99", "input_to_frame_ms.p50", "median", "use.cpu_pct", "playing.cpu_pct", "browser.cpu_pct", "browser.rss_mb"] {
+        if path == end || path.ends_with(".$end") { return true }
+    }
+    false
+}
+
+/// Counts and what the rest of the PC was doing can't be better or worse.
+fn compared(path: str) -> bool {
+    let name = path.split(".")
+    !"frames inputs n min refreshes repeated_refreshes".split(" ").contains(name[name.len() - 1]) && !path.contains(".pc.") && !path.contains("pc_alone")
+}
+
+// The list.
+
+@derive(std.Json) struct Figure { name: str, value: f64, unit: str }
+
+@derive(std.Json)
+struct Brief {
+    id: str, when: str, suite: str, version: str, build: str, cpu: str, gpu: str, system: str, width: u64, height: u64, refresh_hz: f64
+    scenario: str, seconds: f64, repeat: u64, figures: Vec<Figure>
+}
+
+fn BenchResult.brief(p: BenchResult) -> Brief {
+    let c = p.part("conditions")
+    let m = p.part("machine")
+    let figures: Vec<Figure> = []
+    for n in p.numbers() {
+        // The library of 1,000 runs stands for the rest.
+        if figures.len() == 8 || !headline(n.0) || !compared(n.0) || (n.0.starts_with("tools_ms") && !n.0.contains("_1000_")) || (p.suite() == "modes" && !n.0.ends_with(".fps") && !n.0.ends_with("input_to_screen_ms.p50")) || n.0.ends_with("handed_fps") { continue }
+        let what = meaning(n.0)
+        figures.push(Figure { name: what.name, value: n.1, unit: what.unit.trim() })
+    }
+    Brief { id: p.id.clone(), when: text_arg(p.v, "when") ?? "", suite: p.suite(), version: text_arg(c, "version") ?? "", build: text_arg(p.part("rig"), "build") ?? "", cpu: text_arg(m, "cpu") ?? "", gpu: text_arg(m, "gpu") ?? "", system: text_arg(m, "kernel") ?? ""
+        width: whole_arg(c, "width") ?? 0, height: whole_arg(c, "height") ?? 0, refresh_hz: number_arg(c, "refresh_hz") ?? 0.0, scenario: text_arg(c, "scenario") ?? "", seconds: number_arg(c, "seconds") ?? 0.0, repeat: whole_arg(c, "repeat") ?? 0, figures: figures }
+}
+
+@derive(std.Json) struct BriefList { total: u64, results: Vec<Brief>, damaged: Vec<str> = [] }
+
+/// Only the ones it returns are read.
+fn list_benchmarks(home: str, suite: Option<str>, limit: u64) -> BriefList needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids = benchmark_ids(home)?
+    if suite is .Some(want) { ids = ids.filter { id => suite_of(id) == want } }
+    let out = BriefList { total: ids.len(), results: [] }
+    for id in ids {
+        if out.results.len() + out.damaged.len() == limit { break }
+        try { out.results.push(load_benchmark(home, id)?.brief()) } catch { Problem { .. } | std.sys.IoError { .. } => { out.damaged.push(id.clone()) } }
+    }
+    out
+}
+
+// Comparing two.
+
+/// Something about the two that isn't the same, and so may be why their numbers aren't.
+@derive(std.Json) struct Difference { kind: str, what: str, before: str, after: str }
+
+@derive(std.Json)
+struct Measured {
+    path: str, name: str, unit: str, before: f64, after: f64, change_pct: Option<f64>
+    /// The 95% interval of the change, or null if either side was only measured once.
+    low_pct: Option<f64> = .None, high_pct: Option<f64> = .None, samples: Vec<u64>
+    /// Which way is better, if there is one.
+    better: str
+    /// `better`, `worse` or `changed` if the interval leaves out 0, `no clear change` if it doesn't, and `unknown` without one.
+    verdict: str = "unknown"
+}
+
+@derive(std.Json)
+struct BenchComparison {
+    before: Brief, after: Brief, differences: Vec<Difference> = []
+    /// Details that one of the two doesn't have, so nobody can say whether they were the same.
+    not_recorded: Vec<str> = []
+    /// Where the intervals come from: `repeats` in each benchmark, whole `benchmarks` with the same setup, or `none`.
+    samples_from: str = "none", measurements: Vec<Measured> = []
+    /// Parts that can't be compared, and why.
+    left_out: Vec<str> = [], notes: Vec<str> = []
+}
+
+/// Two-sided 95% points of Student's t for 1, 2, 3... degrees of freedom.
+const T95: [f64; 20] = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09]
+
+fn logs(values: Vec<f64>) -> Option<(f64, f64)> {
+    if values.len() < 2 { return .None }
+    let n = values.len().to_f64()
+    let mean = 0.0
+    for v in values { if v <= 0.0 { return .None }; mean += std.f64.ln(v) / n }
+    let spread_ = 0.0
+    for v in values { let d = std.f64.ln(v) - mean; spread_ += d * d / (n - 1.0) }
+    .Some((mean, spread_ / n))
+}
+
+/// Welch's 95% interval for the change from `a` to `b` in percent. It works with ratios, so it doesn't matter which one is first.
+fn change_interval(a: Vec<f64>, b: Vec<f64>) -> Option<(f64, f64)> {
+    let x = logs(a)?
+    let y = logs(b)?
+    let both = x.1 + y.1
+    // Rounded down, which can only make the interval wider.
+    let free = if both > 0.0 { both * both / (x.1 * x.1 / (a.len() - 1).to_f64() + y.1 * y.1 / (b.len() - 1).to_f64()) } else { 1.0 }
+    let reach = T95[std.num.clamp(free.to_u64(), 1, 20) - 1] * std.f64.sqrt(both)
+    let middle = y.0 - x.0
+    .Some((100.0 * (std.f64.exp(middle - reach) - 1.0), 100.0 * (std.f64.exp(middle + reach) - 1.0)))
+}
+
+fn Measured.judge(mut m: Measured, a: Vec<f64>, b: Vec<f64>) {
+    m.samples = [a.len(), b.len()]
+    let .Some(range) = change_interval(a, b) else { return }
+    m.low_pct = .Some(round_to(range.0, 1))
+    m.high_pct = .Some(round_to(range.1, 1))
+    let by = m.after - m.before
+    // The numbers of all plays together have to say the same as the plays by themselves.
+    let up = range.0 > 0.0 && by > 0.0
+    let down = range.1 < 0.0 && by < 0.0
+    m.verdict = if !up && !down { "no clear change" } else if m.better.is_empty() { "changed" } else if up == (m.better == "higher") { "better" } else { "worse" }
+}
+
+priv fn BenchResult.unseen(p: BenchResult) -> bool { (text_arg(p.part("conditions"), "renderer") ?? "").starts_with("none") }
+
+/// Which part of a run was played.
+priv fn BenchResult.played_part(p: BenchResult) -> str { let c = p.part("conditions"); "${text_arg(c, "run") ?? ""} ${number_arg(c, "start_s") ?? 0.0} ${number_arg(c, "seconds") ?? 0.0}" }
+
+/// Why the numbers under a path can't be compared, or "".
+priv fn why_not(a: BenchResult, b: BenchResult, path: str) -> str {
+    let words = path.split(".")
+    if path.starts_with("tools_ms.") { return if text_arg(a.part("conditions"), "run") == text_arg(b.part("conditions"), "run") { "" } else { "they used different runs" } }
+    // Menus don't play anything.
+    if words[0] == "use" && words[1] != "playing" && words[1] != "paused" { return "" }
+    if a.played_part() == b.played_part() { "" } else { "they played different runs or parts of one" }
+}
+
+const CONDITION_KINDS: [(str, str); 4] = [("computer", "cpu threads ram_gb gpu"), ("system", "kernel system driver desktop"), ("build", "version build"), ("display", "width height refresh_hz renderer display_mode")]
+/// Each mode sets these itself.
+const MODE_KEYS: str = "fps_limit enhanced_vsync allow_tearing display_mode"
+
+/// Everything known about how a result was measured.
+priv fn BenchResult.setup(p: BenchResult) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in ["machine", "rig", "conditions"] {
+        if p.part(part) is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if p.suite() == "modes" && option_index(MODE_KEYS, keys[i]).is_some() { continue }
+                let text = values[i].as_str() ?? values[i].encode()
+                // Suites that play nothing have no picture.
+                let none = text.is_empty() || (option_index("width height refresh_hz", keys[i]).is_some() && values[i].as_f64() == .Some(0.0))
+                if !none { out.push((keys[i].clone(), text)) }
+            }
+        }
+    }
+    out
+}
+
+priv fn differ(a: BenchResult, b: BenchResult, mut out: BenchComparison) {
+    let x = a.setup()
+    let y = b.setup()
+    let names: Vec<str> = []
+    for s in x { names.push(s.0.clone()) }
+    for s in y { if !names.contains(s.0) { names.push(s.0.clone()) } }
+    for name in names {
+        // The repeats are with every measurement.
+        if name == "repeat" { continue }
+        let i = x.find_index({ s => s.0 == name })
+        let j = y.find_index({ s => s.0 == name })
+        let kind = "settings"
+        for k in CONDITION_KINDS { if option_index(k.1, name).is_some() { kind = k.0.clone() } }
+        if option_index("run scenario start_s seconds", name).is_some() { kind = "replay" }
+        if i is .Some(i) && j is .Some(j) {
+            if x[i].1 != y[j].1 { out.differences.push(Difference { kind: kind, what: name.replace("_", " "), before: x[i].1.clone(), after: y[j].1.clone() }) }
+        } else { out.not_recorded.push(name.replace("_", " ")) }
+    }
+}
+
+/// Whether two were measured in exactly the same way on the same computer.
+fn same_setup(a: BenchResult, b: BenchResult) -> bool { a.suite() == b.suite() && a.setup() == b.setup() }
+
+/// Each number of some results, one value for each.
+priv fn values_at(all: Vec<Vec<(str, f64)>>, path: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for list in all { if list.find_index({ n => n.0 == path }) is .Some(i) { out.push(list[i].1) } }
+    out
+}
+
+priv fn mean_of(values: Vec<f64>) -> f64 { let sum = 0.0; for v in values { sum += v }; sum / std.num.max(1u64, values.len()).to_f64() }
+
+priv fn BenchResult.repeats(p: BenchResult, path: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let all = p.part("repeats")
+    let .Some(list) = all.get_view(path) else { return out }
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) && x.as_f64() is .Some(n) { out.push(n) } }
+    out
+}
+
+/// `more_before` and `more_after` are further results with the same setup as each. Empty to go by the repeats in the two alone.
+fn compare_benchmarks(a: BenchResult, b: BenchResult, more_before: Vec<BenchResult>, more_after: Vec<BenchResult>) -> BenchComparison fails { Problem } {
+    if a.id == b.id { refuse("Choose two different benchmarks")? }
+    let out = BenchComparison { before: a.brief(), after: b.brief() }
+    differ(a, b, mut out)
+    let old = a.numbers()
+    let new = b.numbers()
+    let grouped_ = !more_before.is_empty() && !more_after.is_empty()
+    let olds: Vec<Vec<(str, f64)>> = [old.clone()]
+    let news: Vec<Vec<(str, f64)>> = [new.clone()]
+    if grouped_ { for p in more_before { olds.push(p.numbers()) }; for p in more_after { news.push(p.numbers()) } }
+    for n in new {
+        if !compared(n.0) { continue }
+        let i = old.find_index({ o => o.0 == n.0 }) ?? { continue }
+        let part = n.0.split(".")[0].clone()
+        let why = why_not(a, b, n.0)
+        if !why.is_empty() {
+            let said = "${if part == "use" { "use while playing" } else { part.replace("tools_ms", "tools") }}: $why"
+            if !out.left_out.contains(said) { out.left_out.push(said) }
+            continue
+        }
+        let what = meaning(n.0)
+        let xs = if grouped_ { values_at(olds, n.0) } else { a.repeats(n.0) }
+        let ys = if grouped_ { values_at(news, n.0) } else { b.repeats(n.0) }
+        let m = Measured { path: n.0.clone(), name: what.name, unit: what.unit.trim(), before: old[i].1, after: n.1, change_pct: .None, samples: [1, 1], better: what.better }
+        if grouped_ { m.before = round_to(mean_of(xs), 4); m.after = round_to(mean_of(ys), 4) }
+        if m.before != 0.0 { m.change_pct = .Some(round_to(100.0 * (m.after - m.before) / m.before, 1)) }
+        if xs.len() > 1 && ys.len() > 1 { m.judge(xs, ys) }
+        out.measurements.push(m)
+    }
+    if out.measurements.is_empty() {
+        refuse(if out.left_out.is_empty() { "These can't be compared: a ${a.suite()} benchmark and a ${b.suite()} benchmark measured different things" } else { "These can't be compared: ${out.left_out[0].split(": ")[1]}" })?
+    }
+    let known = out.measurements.filter { m => m.low_pct.is_some() }.len()
+    if known > 0 { out.samples_from = if grouped_ { "benchmarks" } else { "repeats" } }
+    let kinds: Vec<str> = []
+    for d in out.differences { if !kinds.contains(d.kind) { kinds.push(d.kind.clone()) } }
+    if known == 0 { out.notes.push("At least one side was measured once, so nobody can say whether a change is more than noise. Measure both again with --repeat 5, or several times and compare with similar.") }
+    else {
+        if known < out.measurements.len() { out.notes.push("Measurements without an interval were made once on at least one side, so a change there may be noise.") }
+        if !grouped_ { out.notes.push("The intervals only cover how plays varied within each benchmark. A restart, an update or other programs can change more than that between two.") }
+        out.notes.push("An interval misses the true change 1 time in 20, so with $known of them a clear one or two can be chance.")
+    }
+    if kinds.len() > 1 { out.notes.push("The ${std.text.join(kinds, ", ")} differ, so a change can't be put down to any one of them.") }
+    if kinds.is_empty() && out.not_recorded.is_empty() { out.notes.push("Nothing that was recorded differs, so this shows how much results vary by themselves.") }
+    if !out.not_recorded.is_empty() { out.notes.push("Only one of the two says: ${std.text.join(out.not_recorded, ", ")}. They may differ there.") }
+    if a.unseen() || b.unseen() { out.notes.push("At least one was measured without a screen, which says nothing about real play.") }
+    out
+}
+
+/// Whether anything in the two can be compared.
+fn can_compare(a: BenchResult, b: BenchResult) -> bool { let c: Option<BenchComparison> = try compare_benchmarks(a, b, [], []); c.is_some() }
+
+/// Results in the history that were measured in exactly the same way as `p`, itself left out.
+fn similar_benchmarks(home: str, p: BenchResult) -> Vec<BenchResult> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<BenchResult> = []
+    for id in benchmark_ids(home)? {
+        if id == p.id || suite_of(id) != p.suite() { continue }
+        let other: Option<BenchResult> = try load_benchmark(home, id)
+        if other is .Some(o) && same_setup(p, o) { out.push(o) }
+    }
+    out
+}
+
+fn compare_named(home: str, before: str, after: str, similar: bool) -> BenchComparison needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let a = load_benchmark(home, named_benchmark(home, before)?)?
+    let b = load_benchmark(home, named_benchmark(home, after)?)?
+    if !similar { return compare_benchmarks(a, b, [], [])? }
+    if same_setup(a, b) { refuse("Both have the same setup, so similar results would count on both sides. Compare them without similar")? }
+    let x = similar_benchmarks(home, a)?
+    let y = similar_benchmarks(home, b)?
+    if x.is_empty() || y.is_empty() { refuse("Each side needs at least one more benchmark with exactly the same computer, build, settings and replay. There are ${x.len()} for the first and ${y.len()} for the second")? }
+    compare_benchmarks(a, b, x, y)?
+}
+
+// Files for others.
+
+@derive(std.Json) struct BenchExport { path: str, results: u64 }
+
+/// Results exactly as they are kept, one on each line.
+fn export_benchmarks(home: str, ids: Vec<str>, to: Option<str>) -> BenchExport needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if ids.is_empty() { refuse("No benchmarks to export")? }
+    let text = ""
+    for id in ids {
+        load_benchmark(home, id)?
+        text.push(std.sys.Fs.read_text(history_path(home, id)) ?? { fail Problem { message: "The benchmark $id is damaged" } })
+        text.push("\n")
+        if text.len() > MOST_BENCH_FILE { refuse("These are too many for one file. Export them in parts, with suite or result")? }
+    }
+    if to is .Some(path) {
+        if !std.text.lower(path).ends_with(BENCH_FILE) { refuse("Give the file a name that ends in $BENCH_FILE")? }
+        if std.sys.Fs.exists(path)? { refuse("$path already exists. Choose another name")? }
+        std.sys.Fs.write_atomic(path, text)?
+        return BenchExport { path: std.path.resolve(path)?, results: ids.len() }
+    }
+    let stem = if ids.len() == 1 { "benchmark-${ids[0]}" } else { "benchmarks-${run_stamp()[..15]}" }
+    let folder = download_folder(home, BENCH_FOLDER, "shared")
+    std.sys.Fs.make_dir_all(folder)?
+    let path = "$folder/$stem$BENCH_FILE"
+    let n: u64 = 1
+    while std.sys.Fs.exists(path)? { n += 1; path = "$folder/$stem-$n$BENCH_FILE" }
+    std.sys.Fs.write_atomic(path, text)?
+    BenchExport { path: path, results: ids.len() }
+}
+
+@derive(std.Json) struct BenchImport { saved: bool, added: Vec<str> = [], already_had: u64 = 0, skipped: Vec<str> = [], skipped_count: u64 = 0 }
+
+fn BenchImport.skip(mut r: BenchImport, line: u64, why: str) { r.skipped_count += 1; if r.skipped.len() < 20 { r.skipped.push("Line $line: $why") } }
+
+/// Add the results in a file: a `.breezybench`, or JSON from **Copy results**, `aim bench --json` or an older version. With `check` it only says what it would do.
+fn import_benchmarks(home: str, path: str, check: bool) -> BenchImport needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let raw = read_outside(path, MOST_BENCH_FILE, "benchmark file")?
+    let ids = benchmark_ids(home)?
+    let known: Set<str> = Set.new()
+    for id in ids { known.insert(id.clone()) }
+    let r = BenchImport { saved: !check }
+    if raw.len() <= MOST_BENCH && (try std.json.Value.parse_bytes(raw)).ok() is .Some(v) && text_arg(v, "breezyaim").is_none() {
+        let (id, record) = adopt_result(v)?
+        if known.contains(text_arg(v, "id") ?? "") || known.contains(id) || has_measured(home, v, id, ids) { r.already_had = 1; return r }
+        if !check { keep_benchmark(home, id, record)? }
+        r.added.push(id)
+        return r
+    }
+    let text = raw.to_str() ?? { fail bad_benchmark() }
+    let n: u64 = 0
+    for part in text.lines() {
+        n += 1
+        let line = part.trim()
+        if line.is_empty() { continue }
+        try {
+            let v = read_benchmark(std.bytes.of_str(line))?
+            let id = benchmark_id(text_arg(v, "when") ?? "", text_arg(v, "suite") ?? "", line)
+            if !known.insert(id.clone()) { r.already_had += 1; continue }
+            if !check { keep_benchmark(home, id, line)? }
+            r.added.push(id)
+        } catch { Problem { message } => { r.skip(n, message) }, _ => ? }
+    }
+    if r.added.is_empty() && r.already_had == 0 { fail if n == 1 && r.skipped_count == 1 { Problem { message: r.skipped[0]["Line 1: ".len()..].clone() } } else { bad_benchmark() } }
+    r
+}
+
+/// Remove one from the history. `latest.json` and the baselines are files of their own, and stay.
+fn delete_benchmark(home: str, id: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !benchmark_ids(home)?.contains(id) { refuse("No benchmark '${tidy_name(id)}'. See aim bench-history")? }
+    std.sys.Fs.remove(history_path(home, id))?
+}
+
+/// The commands that look after the history. `None` for any other.
+fn history_command(home: str, name: str, args: std.json.Value) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !name.starts_with("bench-") { return .None }
+    adopt_benchmarks(home)
+    .Some(match name {
+        "bench-history" => {
+            let limit = whole_arg(args, "limit") ?? 20
+            if limit < 1 || limit > 1000 { refuse("Use a limit from 1 to 1000")? }
+            std.json.encode(list_benchmarks(home, text_arg(args, "suite"), limit)?)
+        }
+        "bench-show" => {
+            let p = load_benchmark(home, named_benchmark(home, need_arg(args, "result")?)?)?
+            let out: Vec<(str, str)> = [("id", std.json.encode(p.id))]
+            // The charts are long, and `report` draws them.
+            for key in BENCH_FIELDS { if key != "charts" && p.v.get_view(key) is .Some(x) { out.push((key.clone(), x.encode())) } }
+            object_json(out)
+        }
+        "bench-compare" => std.json.encode(compare_named(home, need_arg(args, "before")?, need_arg(args, "after")?, flag(args, "similar"))?),
+        "bench-delete" => { let id = need_arg(args, "result")?; delete_benchmark(home, id)?; "{\"deleted\":${std.json.encode(id)}}" }
+        "bench-export" => {
+            let ids: Vec<str> = []
+            if text_arg(args, "result") is .Some(list) { for word in list.split(",") { let id = named_benchmark(home, word.trim())?; if !ids.contains(id) { ids.push(id) } } }
+            else { ids = benchmark_ids(home)? }
+            if text_arg(args, "suite") is .Some(want) { ids = ids.filter { id => suite_of(id) == want } }
+            std.json.encode(export_benchmarks(home, ids, text_arg(args, "path"))?)
+        }
+        "bench-import" => std.json.encode(import_benchmarks(home, need_arg(args, "path")?, flag(args, "check"))?),
+        _ => { return .None }
+    })
+}

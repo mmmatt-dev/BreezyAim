@@ -8,7 +8,7 @@ namespace aim
     MouseTrail, SlowToggle, SlowRate, ZoomToggle, ZoomRate, ZoomPreset { n: u64 }, ResetPresets, Skip { forward: bool },
     Search, SaveAs, Groups, NewGroup, ShareScenario, ShareGroup { n: u64 }, CopyLink, StopLink, SaveFile, MoveMember { up: bool }, Member { n: u64 }, Filter { n: u64 }, Recent { n: u64 }, Confirm, RemoveGroup { n: u64 }
     None, Resume, Tab { n: u64 }, Change { row: u64, up: bool }, Edit { field: Field }, Hear { hit: u64 }, Slide { row: u64 }, Moment { best: bool }
-    Performance, CopyResults, Explain { row: u64 }, Preset { n: u64 }, ToList, Reset, Apply, Fire, Restart, SameSeed, CopySeed, Back, Quit, Open, Settings, Preview, Info { n: u64 }, Section { n: u64 }, ListBy { level: bool }
+    Performance, CopyResults, History, CompareResult, DeleteResult, Explain { row: u64 }, Preset { n: u64 }, ToList, Reset, Apply, Fire, Restart, SameSeed, CopySeed, Back, Quit, Open, Settings, Preview, Info { n: u64 }, Section { n: u64 }, ListBy { level: bool }
     Tuning { general: bool }, WallStep { row: u64, up: bool }, FireMode, Wobble, RacingLine,
     Page { up: bool }, Version { up: bool }, Speed { up: bool }, Size { up: bool }, Duration { up: bool }, Shape { up: bool }, Pick { n: u64 }, PlayRow { n: u64 }
 }
