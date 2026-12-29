@@ -140,7 +140,22 @@ Any page on the website can show a replay:
 <breezy-replay run="RUN_ID" start="12.5"></breezy-replay>
 ```
 
-`src="FILE.breezy"` plays a hosted file instead, and `open(bytes)` one that the page already has. The top of `viewer.js` lists the rest. A file on another site needs CORS headers from there. The page at `/replay/` deliberately has no way to name one in its address, so a link to our site can't show a stranger's file.
+`src="FILE.breezy"` plays a hosted file instead, and `open(bytes)` one that the page already has. The top of `viewer.js` lists the rest. A file on another site needs CORS headers from there. The home page only loads the viewer once somebody presses play.
+
+### Files on other sites
+
+`/replay/?src=ADDRESS` plays a `.breezy` file from any `https://` address, so a link to our site can show a stranger's file. These keep that safe, so don't loosen one without the others:
+
+- The visitor's browser fetches the file, never our server. It sends no cookies, login or referrer, and stops after 8 MB.
+- The module has no imports, so a file that breaks it still can't reach the page, the network or another replay. `open_shared` checks the file as it does for one that a player double-clicks.
+- The page puts names and numbers from the file in as text, and never shows what the other server says went wrong. Its Content-Security-Policy refuses code from anywhere but our own site.
+- The picture and the title name the site it came from. Nothing about it says leaderboard, rank or player, because a file can claim any scenario name, and its inputs can come from a program.
+
+A file can still waste time. The longest and busiest that we could make, ten minutes with 12 targets, freezes its own tab for about four seconds. The other site also sees the visitor's IP address, as with any link to it.
+
+### Previews in chats
+
+For `/replay/?run=RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
 
 The tests check it against the digest that the desktop game gives. After changing how it looks or draws, also try Firefox and Safari, which the test doesn't cover.
 

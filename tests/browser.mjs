@@ -10,7 +10,7 @@ export const LINKED = '0123456789abcdef0123456789abcdef', BOARD = '72f0a65b878bf
 export const RUN = join(root, 'tests/runs/20261227T170028146720Z-8596c2.aat')
 export const sleep = ms => new Promise(go => setTimeout(go, ms))
 
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png' }
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' }
 
 /** Serve everything on this computer: the game at /play/, the replay viewer at /replay/ and `server/public`. */
 export async function site() {
@@ -50,13 +50,14 @@ export async function chromium({ shots, flags = [], stuck }) {
     /** What the page complained about. */
     const errors = []
     let id = 0
-    const waiting = new Map()
+    const waiting = new Map(), listening = new Map()
     const targets = await (await fetch(`http://${new URL(debug).host}/json`)).json()
     const socket = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl)
     await new Promise(go => { socket.onopen = go })
     socket.onmessage = ({ data }) => {
         const m = JSON.parse(data)
         if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id) }
+        listening.get(m.method)?.(m.params)
         if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text)
         if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value ?? a.description).join(' '))
     }
@@ -96,5 +97,7 @@ export async function chromium({ shots, flags = [], stuck }) {
     }
     await send('Runtime.enable')
     await send('Page.enable')
-    return { temp, errors, send, run, key, mouse, shoot, until, close }
+    /** Hear about one kind of DevTools event. */
+    const on = (method, hear) => { listening.set(method, hear) }
+    return { temp, errors, send, on, run, key, mouse, shoot, until, close }
 }

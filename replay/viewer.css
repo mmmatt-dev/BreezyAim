@@ -17,7 +17,7 @@
 #title { left: 12px; max-width: calc(60% - 24px); }
 #title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 18px/1.3 "Breezy Titan", system-ui, sans-serif; color: #ff5c9a; }
 #title span:empty { display: none; }
-#title span, #score span { color: #c9bbd3; font-size: 14px; }
+#title span, #score span { color: #c9bbd3; font-size: 14px; overflow-wrap: anywhere; }
 #score { right: 12px; align-items: flex-end; min-width: 108px; border-bottom-color: #ff5c9a; }
 #score.on { border-bottom-color: #5caaff; }
 #score strong { font: 24px/1.2 "Breezy Titan", system-ui, sans-serif; font-variant-numeric: tabular-nums; }

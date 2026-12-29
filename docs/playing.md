@@ -185,6 +185,8 @@ Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with not
 - The timeline is blue where the player was on target and pink where they weren't. **Graphs** shows the score pace and the distance off target. Click either one to go to that moment.
 - For a run from the leaderboards, **Copy link** makes a link to the moment you're at, and **Open in app** shows it in the desktop game. To link to a moment yourself, add `&t=83.5` or `&t=1m23s`.
 - **Download** saves the replay as a `.breezy` file.
+- To link to a file that you host yourself, use `https://breezyaim.com/replay/?src=ADDRESS`. The address has to start with `https://`, and its site has to let other sites read the file (CORS), as raw files on GitHub do. The viewer shows which site it came from.
+- Links to leaderboard runs show the player, score and rank when you paste them in Discord and other chats.
 
 ### In a browser
 

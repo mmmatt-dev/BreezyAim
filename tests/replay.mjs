@@ -35,7 +35,7 @@ for (let i = 4; i < file.length; i += 97) {
 }
 
 const website = await site(), page = `${website.address}/replay/`
-const { errors, temp, send, run, key, mouse, shoot, until, close } = await chromium({ shots: process.argv[2] })
+const { errors, temp, send, on, run, key, mouse, shoot, until, close } = await chromium({ shots: process.argv[2] })
 const part = id => `document.querySelector('#viewer').shadowRoot.getElementById('${id}')`
 const viewer = `document.querySelector('#viewer')`
 const middle = id => run(`(() => { const b = ${part(id)}.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2, b.left, b.width] })()`)
@@ -152,6 +152,78 @@ try {
         assert.equal(await run(`${part('message')}.textContent`), why)
     }
     await shoot('missing')
+    // Files on other sites. These answer without any network.
+    const asked = [], sites = {
+        'https://files.example/a%20run.breezy?v=1&w=2': { body: file },
+        'https://private.example/run.breezy': { body: file, open: false },
+        'https://files.example/gone.breezy': { code: 404, body: Buffer.from('{"error":"Log in at evil.example"}') },
+        'https://files.example/endless.breezy': { body: new Uint8Array(9 << 20) },
+        'https://files.example/page.breezy': { body: Buffer.from('<script>alert(1)</script>') },
+    }
+    on('Fetch.requestPaused', ({ requestId, request }) => {
+        asked.push(request)
+        const { code = 200, body, open = true } = sites[request.url] ?? { code: 500, body: '' }
+        send('Fetch.fulfillRequest', { requestId, responseCode: code, body: Buffer.from(body).toString('base64'), responseHeaders: open ? [{ name: 'Access-Control-Allow-Origin', value: '*' }] : [] })
+    })
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] })
+    const [good, ...bad] = Object.keys(sites)
+    await run(`document.cookie = 'mine=1'`)
+    await go(`?src=${encodeURIComponent(good)}&t=5`)
+    assert.ok(await run(`${viewer}.about.digest === '${online.about.digest}' && ${viewer}.time >= 5 && ${part('app')}.hidden && !${part('save')}.hidden`))
+    assert.equal(await run(`${part('player')}.textContent`), 'Hosted on files.example')
+    assert.equal(await run('document.title'), 'Snapglide replay from files.example')
+    await run(`${viewer}.pause(); ${viewer}.time = 7`)
+    await sleep(100)
+    assert.equal(await run(`${viewer}.link`), `${page}?src=${encodeURIComponent(good)}&t=7`)
+    assert.ok(asked.length === 1 && !asked[0].headers.Referer && !asked[0].headers.Cookie, JSON.stringify(asked))
+    await shoot('hosted')
+    for (const [i, why] of [/^Could not get this replay from private\.example\. That site may not/, /^Could not get this replay from files\.example\. It answered 404$/, /too large/, /not a BreezyAim replay/].entries()) {
+        await go(`?src=${encodeURIComponent(bad[i])}`, `${part('card')}.classList.contains('bad')`)
+        assert.match(await run(`${part('message')}.textContent`), why)
+    }
+    await shoot('hosted-refused')
+    asked.length = 0
+    for (const address of ['http://files.example/run.breezy', 'javascript:alert(1)', 'data:,BZY', 'file:///etc/passwd', 'https://me:secret@files.example/run.breezy', 'run.breezy', '']) {
+        await go(`?src=${encodeURIComponent(address)}`, `!${problem}.hidden`)
+        assert.match(await run(`${problem}.textContent`), /has to start with https/)
+    }
+    assert.equal(asked.length, 0)
+    await send('Fetch.disable')
+
+    // The page itself refuses code from anywhere else.
+    assert.equal(await run(`new Promise(go => { addEventListener('securitypolicyviolation', e => go(e.effectiveDirective)); const s = document.createElement('script'); s.textContent = 'window.hacked = 1'; document.body.append(s) })`), 'script-src-elem')
+    assert.equal(await run('window.hacked'), undefined)
+    // Chromium itself reports what was refused.
+    errors.length = 0
+
+    // The home page loads none of this until somebody wants to watch.
+    for (const [name, w, h] of [['home', 1280, 800], ['home-wide', 1920, 1080], ['home-phone', 390, 844]]) {
+        await size(w, h, w < 500)
+        await send('Page.navigate', { url: website.address })
+        await until('the home page opens', `location.pathname === '/' && document.readyState === 'complete' && !!document.querySelector('#paths path')`)
+        await sleep(300)
+        const loaded = `performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)`
+        assert.ok(!(await run(loaded)).some(p => /^\/replay|\.breezy$|\.wasm$/.test(p)), 'the home page loaded the viewer by itself')
+        await run('frames_ = 0')
+        const before = await run(`(() => { const b = document.getElementById('screen'); b.scrollIntoView({ block: 'center' }); return [b.offsetWidth, b.offsetHeight] })()`)
+        await sleep(200)
+        await shoot(name)
+        const [x, y] = await run(`(() => { const b = document.getElementById('watch').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] })()`)
+        await click(x, y)
+        await until('the home page plays the replay', `document.querySelector('#screen breezy-replay:not([hidden])')?.time > .3`)
+        await shoot(`${name}-watching`)
+        assert.deepEqual(await run(`[document.getElementById('screen').offsetWidth, document.getElementById('screen').offsetHeight]`), before, 'the page moved')
+        assert.ok(await run('document.documentElement.scrollWidth <= innerWidth'), name)
+        // Out of sight, it draws nothing.
+        await run(`scrollTo(0, document.body.scrollHeight)`)
+        await sleep(300)
+        await run('frames_ = 0')
+        await sleep(300)
+        assert.equal(await run('frames_'), 0)
+    }
+    await size(1280, 800)
+    assert.deepEqual(errors, [])
+
     // Lose the graphics card and get it back.
     await go(`?run=${LINKED}&t=20`)
     await run(`(() => { const gl = ${part('picture')}.getContext('webgl2'), lose = gl.getExtension('WEBGL_lose_context'); lose.loseContext(); setTimeout(() => lose.restoreContext(), 200) })()`)

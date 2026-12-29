@@ -5,13 +5,13 @@
 //
 // Attributes:
 //   run    a run on the leaderboards, by its ID
-//   src    the address of a .breezy file. Another site has to allow it with CORS
+//   src    the address of a .breezy file. Another site has to allow it with CORS, and the viewer says which site it came from
 //   start  where to begin, in seconds
 //   autoplay  play once it's ready, unless the visitor asked for less motion
 //   keys="page"  take the game's shortcuts from the whole page, not only while the viewer has the focus
 //   fill   be as high as the element. Otherwise the picture is 16:9
 //
-// `open(bytes)` shows a file that the page already has. `ready` and `problem` events say how it went.
+// `open(bytes)` shows a file that the page already has, and `play()` and `pause()` do what they say. `ready` and `problem` events say how it went.
 import { ACT, MOST_BYTES, RATES, Replay, load } from './engine.js'
 import { keysym } from './keys.js'
 import { painter } from './painter.js'
@@ -33,12 +33,22 @@ export function seconds(text) {
     return m && (m[1] || m[2]) ? Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0) : undefined
 }
 
+/** Any server may be on the other end. It learns nothing about the visitor's page or logins, can't send without end, and doesn't get to put words on ours. */
 async function get(path, what) {
+    const { origin, host } = new URL(path, document.baseURI), far = origin !== location.origin
     let answer
-    try { answer = await fetch(path) } catch (e) { throw new Error(`Could not reach the server for ${what}`, { cause: e }) }
-    if (!answer.ok) throw new Error(await answer.json().then(a => a.error, () => '') || `Could not load ${what}`)
-    if (Number(answer.headers.get('content-length')) > MOST_BYTES) throw new Error('This file is too large to be a replay')
-    return new Uint8Array(await answer.arrayBuffer())
+    try { answer = await fetch(path, { credentials: 'omit', referrerPolicy: 'no-referrer' }) } catch (e) {
+        throw new Error(far ? `Could not get ${what} from ${host}. That site may not let other sites read its files` : `Could not reach the server for ${what}`, { cause: e })
+    }
+    if (!answer.ok) throw new Error(far ? `Could not get ${what} from ${host}. It answered ${answer.status}` : await answer.json().then(a => a.error, () => '') || `Could not load ${what}`)
+    const parts = [], reader = answer.body.getReader()
+    let size = 0
+    for (let next; !(next = await reader.read()).done;) {
+        size += next.value.length
+        if (size > MOST_BYTES) { reader.cancel().catch(() => {}); throw new Error('This file is too large to be a replay') }
+        parts.push(next.value)
+    }
+    return new Uint8Array(await new Blob(parts).arrayBuffer())
 }
 
 /** The scenario that a run was played on, which comes after the four bytes of its format. */
@@ -139,6 +149,8 @@ export class BreezyReplay extends HTMLElement {
     #charts = []
     #player
     #run = ''
+    /** Where the file came from, if it has an address. */
+    #from
     #stops
     /** Playing goes on after a drag along the timeline. */
     #resume = false
@@ -176,11 +188,20 @@ export class BreezyReplay extends HTMLElement {
     attributeChangedCallback(name, _, value) {
         if (!value) return
         if (name === 'run') this.openRun(value).catch(() => {})
-        else this.#load(async () => ({ file: await get(value, 'this replay') })).catch(() => {})
+        else this.openAddress(value).catch(() => {})
     }
 
     /** Watch a `.breezy` file. */
     open(file) { return this.#load(async () => ({ file })) }
+
+    /** Watch a `.breezy` file that some site hosts. */
+    openAddress(address) {
+        return this.#load(async () => {
+            if (!URL.canParse(address, document.baseURI)) throw new Error('This link is not to a replay')
+            const from = new URL(address, document.baseURI)
+            return { file: await get(from, 'this replay'), from }
+        })
+    }
 
     /** Watch a run from the leaderboards. */
     openRun(run) {
@@ -210,10 +231,15 @@ export class BreezyReplay extends HTMLElement {
     file() { return this.#replay?.file() }
     /** The page that shows this moment, or nothing for a file that only this visitor has. */
     get link() {
-        if (!this.#run) return
+        const from = this.#from, home = new URL(here('./'))
+        // The page takes the same ones.
+        if (!this.#run && !(from && (from.protocol === 'https:' || from.origin === home.origin))) return
         const at = Math.round(this.time * 1000) / 1000
-        return here(`./?run=${this.#run}${at ? `&t=${at}` : ''}`)
+        return `${home}?${this.#run ? `run=${this.#run}` : `src=${encodeURIComponent(from)}`}${at ? `&t=${at}` : ''}`
     }
+
+    /** The other site that the file came from. Anyone can put any name and score in a file, so the picture always says so. */
+    get #host() { return this.#from && this.#from.origin !== location.origin ? this.#from.host : '' }
 
     async #load(find) {
         const turn = ++this.#turn, by = this.#by
@@ -221,12 +247,13 @@ export class BreezyReplay extends HTMLElement {
         this.#say('Loading the replay…')
         try {
             // The code and the replay come at the same time.
-            const [{ file, scene, run = '', board = '' }] = await Promise.all([find(turn), load()])
+            const [{ file, scene, run = '', board = '', from }] = await Promise.all([find(turn), load()])
             if (turn !== this.#turn) return
             const replay = await Replay.open(file, scene)
             if (turn !== this.#turn) return
             this.#replay = replay
             this.#run = run
+            this.#from = from
             this.#state = undefined
             this.#shown = {}
             this.#last = 0
@@ -238,7 +265,7 @@ export class BreezyReplay extends HTMLElement {
             if (start > 0) replay.act(ACT.jump, start * 1000)
             if (this.hasAttribute('autoplay') && !matchMedia('(prefers-reduced-motion: reduce)').matches) replay.act(ACT.toggle)
             this.#wake()
-            this.dispatchEvent(new CustomEvent('ready', { detail: { ...replay.about, run, board } }))
+            this.dispatchEvent(new CustomEvent('ready', { detail: { ...replay.about, run, board, host: this.#host } }))
         } catch (error) {
             if (turn !== this.#turn) return
             this.#replay = undefined
@@ -275,14 +302,15 @@ export class BreezyReplay extends HTMLElement {
     #show() {
         const by = this.#by, a = this.#replay.about, percent = x => `${x.toLocaleString(undefined, { maximumFractionDigits: 1 })}%`
         by.scenario.textContent = a.scenario
-        by.player.textContent = this.#player ? `${this.#player.player}, #${this.#player.rank}` : ''
+        by.player.textContent = this.#player ? `${this.#player.player}, #${this.#player.rank}` : this.#host && `Hosted on ${this.#host}`
         by.score.hidden = !a.curve.length
         by.unit.textContent = a.counted ? 'points' : '%'
         by.end.textContent = clock(a.duration_ms, 0)
         by.seek.max = a.duration_ms
         by['slow-rate'].replaceChildren(...a.slow_presets.map((x, i) => new Option(`${x / 100}×`, i)))
         by['zoom-rate'].replaceChildren(...a.zoom_presets.map((x, i) => new Option(`${x / 100}×`, i)))
-        by.link.hidden = by.app.hidden = !this.#run
+        by.app.hidden = !this.#run
+        by.link.hidden = !this.link
         by.app.href = `breezyaim://replay/${this.#run}`
         by.save.hidden = !this.#replay.file().length
         by.full.hidden = !document.fullscreenEnabled

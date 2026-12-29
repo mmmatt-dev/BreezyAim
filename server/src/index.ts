@@ -191,12 +191,42 @@ async function built(folder: string, name: string, request: Request, env: Env) {
     return 'body' in file ? new Response(file.body, { headers }) : new Response(null, { status: 304, headers })
 }
 
+/** What a link to a run says about it in a chat, such as Discord. */
+async function describe(run: string, env: Env) {
+    const row = await env.DB.prepare(`SELECT p.name AS player, b.name AS scenario, b.unit, r.score, r.best,
+        (SELECT count(*) + 1 FROM runs o WHERE o.board = r.board AND o.best = 1 AND o.score > r.score) AS rank
+        FROM runs r JOIN players p ON p.id = r.player JOIN boards b ON b.id = r.board WHERE r.id = ? AND r.hidden = 0 AND p.banned = 0`)
+        .bind(run).first<{ player: string, scenario: string, unit: string, score: number, best: number, rank: number }>()
+    if (!row) return null
+    const score = row.unit === 'percent' ? `${row.score.toFixed(2)}%` : `${row.score.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} points`
+    return { title: `${row.player}: ${score} on ${row.scenario}`, text: `${row.best ? `#${row.rank} on the leaderboard. ` : ''}Watch the replay in your browser.` }
+}
+
+/** The replay viewer's page for one run. */
+async function watchPage(run: string, env: Env) {
+    // The preview is only an extra, so the page works without it.
+    const [file, about] = await Promise.all([env.RELEASES.get('replay/index.html'), describe(run, env).catch(error => { console.error('No preview', run, error); return null })])
+    if (!file) throw new Refused(404, 'Not found')
+    const page = new Response(file.body, { headers: { 'content-type': TYPES.html!, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' } })
+    if (!about) return page
+    // Players choose their names. The rewriter escapes what goes in here.
+    const say = (content: string) => ({ element(meta: Element) { meta.setAttribute('content', content) } })
+    return new HTMLRewriter().on('title', { element(title) { title.setInnerContent(`${about.title} | BreezyAim`) } })
+        .on('meta[property="og:title"]', say(about.title)).on('meta[property="og:description"]', say(about.text)).on('meta[name="description"]', say(about.text)).transform(page)
+}
+
 async function route(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname.startsWith('/releases/')) return release(url.pathname.slice('/releases/'.length), env)
     const [, folder, slash, file] = request.method === 'GET' && url.pathname.match(/^\/(play|replay)(\/(.*))?$/) || []
     // The page finds its files beside it, so its address has to end in a slash.
     if (folder && !slash) return Response.redirect(`${url.origin}/${folder}/${url.search}`, 301)
+    if (folder && (!file || file === 'index.html')) {
+        // The game used to show these itself.
+        const old = folder === 'play' ? url.searchParams.get('replay') : null, run = url.searchParams.get('run') ?? ''
+        if (old !== null) return Response.redirect(`${url.origin}/replay/?run=${encodeURIComponent(old)}`, 301)
+        if (folder === 'replay' && /^[0-9a-f]{32}$/.test(run)) return watchPage(run, env)
+    }
     if (folder) return built(folder, file || 'index.html', request, env)
     if (request.method === 'GET' && url.pathname.startsWith('/g/')) return groupPage(url.pathname.slice('/g/'.length), env)
     const answered = await login(request, url, env)

@@ -8,6 +8,7 @@ header { background: #392a42; border-bottom: 3px solid #17141f; }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 1264px; margin: 0 auto; padding: 8px 12px; }
 nav a { padding: 6px 12px; border-radius: 10px; color: #fff; text-decoration: none; }
 nav a:hover { background: #574660; }
+nav svg { display: block; width: 22px; height: 22px; fill: currentColor; }
 nav .brand { margin-right: auto; color: #ff5c9a; font-family: Titan, system-ui, sans-serif; }
 main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #viewer { flex: 1; }
@@ -26,5 +27,5 @@ button, .button { display: inline-block; margin: 4px; padding: 10px 18px; border
 #drop { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; border: 6px dashed #3df27a; background: #2e1f30e6; font: 34px/1.2 Titan, system-ui, sans-serif; pointer-events: none; }
 @media (max-width: 600px) { nav { padding: 6px 8px; } nav a { padding: 6px 8px; } #welcome { padding: 24px 18px; } }
 /* Leaves more of a phone for the replay, and the game doesn't run there anyway. */
-@media (max-width: 480px) { .watching nav a:last-child { display: none; } }
+@media (max-width: 480px) { .watching nav a:nth-last-child(-n + 2) { display: none; } }
 @media (max-width: 360px) { nav { gap: 0; } nav a { padding: 6px; font-size: 15px; } }

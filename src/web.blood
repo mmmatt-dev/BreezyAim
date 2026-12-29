@@ -19,7 +19,7 @@ shareable extern service Browser {
     fn erase(path: [u8]) = "aim_web_erase"
     /// Every saved path, one to a line, for `take`. How many bytes that is.
     fn paths() -> u32 = "aim_web_paths"
-    /// The run that the page's address asks to watch, or `group/ID`, for `take`. How many bytes, or 0 to play as usual.
+    /// The shared group that the page's address asks for, for `take`. How many bytes its ID has, or 0 for none.
     fn linked() -> u32 = "aim_web_linked"
     /// Ask the leaderboard server for something, for `take`. Its size, or minus the size of what went wrong.
     fn fetch(path: [u8]) -> f64 = "aim_web_fetch"
@@ -119,39 +119,16 @@ fn fetched(path: str) -> Vec<u8> needs { Browser } fails { Problem } {
     out
 }
 
-/// A run from the leaderboards, checked as the desktop game does in `Online.load`.
-fn linked_replay(run: str) -> Saved needs { Browser } fails { Problem } {
-    if run.len() != 32 || !all_hex(run) { fail Problem { message: "This link doesn't lead to a replay" } }
-    let raw = fetched("/api/runs/$run")?
-    let head = read_head(raw)?
-    read_online(run, raw, head, fetched("/api/boards/${head.scene}/scene")?)?
-}
-
-/// Watch the run that the website linked to. The page then goes back to the leaderboard.
-fn watch_linked(run: str) needs { Browser, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    let g = Game.open(read_settings(WEB_HOME)?)?
-    let problem = try {
-        g.message_page("Replay", "Opening replay", "", [], .None)?
-        g.watch_online(linked_replay(run)?)?
-        ""
-    } catch {
-        Problem { message } => message.clone()
-    }
-    if !problem.is_empty() && !g.closed { g.show_broken_link(problem)? }
-    Game.close(move g)?
-}
-
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = Vec.filled<u8>(Browser.linked().to_u64(), 0)
     let groups: Vec<GroupFile> = []
     let problem = ""
     if !link.is_empty() {
         Browser.take(mut link)
-        let what = std.text.from_utf8_lossy(link)
-        if !what.starts_with("group/") { watch_linked(what)?; return }
+        let id = std.text.from_utf8_lossy(link)
         try {
-            if !is_group_id(what["group/".len()..]) { refuse("This link doesn't lead to a group")? }
-            groups.push(open_group(fetched("/api/groups/${what["group/".len()..]}")?)?)
+            if !is_group_id(id) { refuse("This link doesn't lead to a group")? }
+            groups.push(open_group(fetched("/api/groups/$id")?)?)
         } catch { Problem { message } => { problem = message.clone() } }
     }
     let inbox = "$WEB_HOME/inbox"

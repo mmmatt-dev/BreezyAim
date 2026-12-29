@@ -15,6 +15,8 @@ const sample = fs.readFileSync(path.join(here, '../tests/runs/20261227T170028146
 const boardId = sample.toString('hex', 4, 14)
 const scene = fs.readFileSync(path.join(here, `../tests/runs/scenarios/${boardId}.json`))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest()
+/** Players choose their own names. */
+const AWKWARD = '"><script>x</script>&'
 let discord: Server, worker: ChildProcess, base = '', folder = ''
 
 /** The sample as another play of the same scenario, with its own seed. */
@@ -64,7 +66,7 @@ before(async () => {
             return send(right && form.get('code') !== 'bad' ? 200 : 400, { access_token: form.get('code') })
         }
         const id = request.headers.authorization!.slice('Bearer '.length)
-        send(200, { id, username: `user${id}`, global_name: `Player ${id}` })
+        send(200, { id, username: `user${id}`, global_name: id === '77' ? AWKWARD : `Player ${id}` })
     })
     const fake = `http://127.0.0.1:${await listen(discord)}`
     const spare = createServer(), port = await listen(spare)
@@ -81,8 +83,9 @@ before(async () => {
     assert.equal(await new Promise(done => migrate.on('close', done)), 0, said.join(''))
     const game = path.join(folder, 'game')
     fs.writeFileSync(game, 'MZ pretend')
+    const viewer = path.join(here, '../replay/index.html')
     for (const name of ['windows.json', 'linux.json', 'BreezyAim-1.2.3.exe', 'BreezyAim-1.2.3-linux-x64.tar.gz', 'BreezyAim-1.2.3.dmg', 'BreezyAim-Setup-1.2.3.exe', 'windows-setup.json', 'notes.txt', 'play/index.html', 'play/aim.wasm', 'play/notes.md', 'replay/index.html', 'replay/replay.wasm']) {
-        const put = spawn(process.execPath, [wrangler, 'r2', 'object', 'put', `breezyaim-releases/${name}`, '--local', '--persist-to', folder, '--file', game], options)
+        const put = spawn(process.execPath, [wrangler, 'r2', 'object', 'put', `breezyaim-releases/${name}`, '--local', '--persist-to', folder, '--file', name === 'replay/index.html' ? viewer : game], options)
         for (const stream of [put.stdout, put.stderr]) stream.on('data', d => said.push(String(d)))
         assert.equal(await new Promise(done => put.on('close', done)), 0, said.join(''))
     }
@@ -224,6 +227,35 @@ test('only groups get in, and only so many', async () => {
     assert.equal((await call('POST', '/api/groups', eager, group({ id: 'g-7' }))).status, 200, 'one that has a link already')
 })
 
+test('a link to a run says what it is, and old links lead to it', async () => {
+    await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
+    const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
+    const begun = await fetch(`${base}/login?code=${code}`, { redirect: 'manual' })
+    const page = await (await fetch(`${base}/login/discord?code=77&state=${new URL(begun.headers.get('location')!).searchParams.get('state')}`, { headers: { cookie: begun.headers.get('set-cookie')!.split(';')[0]! } })).text()
+    await fetch(`${base}/login/confirm`, { method: 'POST', body: new URLSearchParams({ code, ticket: page.match(/name="ticket" value="([0-9a-f]+)"/)![1]! }) })
+    const { body: { token } } = await call('POST', '/login/token', '', { secret })
+    const { run: id } = (await call('POST', '/api/runs', token, run(99.5, 770))).body
+    const get = async (query: string) => { const answer = await fetch(`${base}/replay/${query}`); assert.equal(answer.status, 200); return answer.text() }
+    const said = (html: string, name: string) => html.match(new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`))![1]!.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+    const plain = await get(''), linked = await get(`?run=${id}&t=3`)
+    assert.equal(said(linked, 'og:title'), `${AWKWARD}: 99.50% on Snapglide`)
+    assert.equal(said(linked, 'og:description'), '#1 on the leaderboard. Watch the replay in your browser.')
+    assert.ok(!linked.replaceAll(/content="[^"]*"/g, '').includes('<script>x'), 'a name is only text')
+    // The small kind of preview.
+    assert.equal(said(linked, 'twitter:card'), 'summary')
+    // Everything else gets the page as it is, and never anything from the other site.
+    const admin = await logIn('1')
+    await call('POST', `/api/runs/${id}/hide`, admin, { hidden: true })
+    for (const query of [`?run=${id}`, `?run=${'0'.repeat(32)}`, '?run=x', '?src=https%3A%2F%2Ffiles.example%2Fa.breezy']) assert.equal(await get(query), plain, query)
+
+    for (const where of ['/play/?replay=', '/play/index.html?replay=']) {
+        const old = await fetch(`${base}${where}${id}`, { redirect: 'manual' })
+        assert.deepEqual([old.status, old.headers.get('location')], [301, `${base}/replay/?run=${id}`])
+    }
+    assert.equal((await fetch(`${base}/play/?replay=a%26b%0d%0a`, { redirect: 'manual' })).headers.get('location'), `${base}/replay/?run=a%26b%0D%0A`)
+    assert.equal((await fetch(`${base}/play/?group=0123456789abcdef`, { redirect: 'manual' })).status, 200)
+})
+
 test('only finished replays get in', async () => {
     const token = await logIn('4')
     await call('PUT', `/api/boards/${boardId}?unit=percent`, await logIn('1'), scene)
@@ -287,7 +319,7 @@ test('the browser version is served with the headers it needs', async () => {
 test('the replay viewer is served too, without the headers of the game', async () => {
     for (const [name, type] of [['', 'text/html; charset=utf-8'], ['replay.wasm', 'application/wasm']]) {
         const file = await fetch(`${base}/replay/${name}`)
-        assert.equal(await file.text(), 'MZ pretend')
+        assert.equal(await file.text(), name ? 'MZ pretend' : fs.readFileSync(path.join(here, '../replay/index.html'), 'utf8'))
         assert.equal(file.headers.get('content-type'), type)
         assert.equal(file.headers.get('cross-origin-opener-policy'), null)
         assert.equal(file.headers.get('cross-origin-embedder-policy'), null)

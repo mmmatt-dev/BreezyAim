@@ -43,22 +43,6 @@ try {
         await sleep(300)
         await shoot('leaderboard')
         assert.deepEqual(await run(`[...document.querySelectorAll('#entries a')].map(a => a.href)`), [new URL(`/replay/?run=${LINKED}`, address).href, `breezyaim://replay/${LINKED}`])
-        // The game itself still opens links from before the replay viewer.
-        await send('Page.navigate', { url: `${address}?replay=${LINKED}` })
-        await until('the linked replay opens', `document.title.startsWith('Replay / ')`)
-        await sleep(500)
-        await shoot('linked')
-        await key('Escape', 'Escape', 27)
-        await until('its leaderboard is back', `location.pathname === '/leaderboards' && location.hash === '#${BOARD}'`)
-        // One that was hidden since gets a page, which also leads back.
-        await send('Page.navigate', { url: `${address}?replay=${'f'.repeat(32)}` })
-        await until('the problem shows', `document.title === 'BreezyAim' && performance.getEntriesByName('${new URL(`/api/runs/${'f'.repeat(32)}`, address)}').length > 0`)
-        await sleep(500)
-        await shoot('linked-missing')
-        await key('Escape', 'Escape', 27)
-        await until('the leaderboards are back', `location.pathname === '/leaderboards'`)
-        // Chromium itself reports the 404.
-        errors.length = 0
         await send('Page.navigate', { url: address })
         await until('the menu opens again', `document.title === 'BreezyAim'`)
         await sleep(500)
