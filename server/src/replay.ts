@@ -4,6 +4,8 @@ const HEAD = 59
 const SEAL = 8
 /** A minute takes about 13 KB. Ten minutes of the least compressible motion still fits. */
 export const MOST_BYTES = 256 * 1024
+/** Without the player's settings, notes take about 160 bytes. Nothing else should be stored in them. */
+const MOST_NOTES = 1024
 
 export interface Replay { id: string, board: string, format: number, elapsed: number, percent: number }
 
@@ -21,6 +23,7 @@ export async function readReplay(raw: Uint8Array): Promise<Replay | string> {
     const view = new DataView(raw.buffer, raw.byteOffset, raw.length)
     const inputs = HEAD + view.getUint32(55, true)
     if (inputs >= end) return 'Damaged replay'
+    if (inputs > HEAD + MOST_NOTES) return 'This replay is too large'
     if (raw[46] !== 3) return 'Only finished runs that you played yourself count'
     // The scenario, seed and inputs. The same play is the same run, whatever the rest of the file says.
     const play = new Uint8Array(18 + end - inputs)

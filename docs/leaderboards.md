@@ -52,10 +52,12 @@ A profile takes one request to the Worker and one batch of two indexed D1 querie
 
 Anyone can write a program that talks to a public server, and any key hidden in the game could be taken out of it. So the server doesn't try to recognise the game. It only does things that are no use for anything else:
 
-- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour.
+- One address can make about 300 requests a minute in each of Cloudflare's locations. A home's IPv6 addresses count as one. Past that, the server answers without touching the database or the bucket.
+- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour. Past that, an upload writes nothing.
 - A file must be a whole, undamaged replay of at most 256 KB, from a finished run that the aimbot didn't touch.
 - It must be of a scenario that an admin published, with the same settings.
 - It must beat any score that the player deleted there.
+- It must not be on the server already.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
 - A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
@@ -93,6 +95,16 @@ Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after lo
 6. Run `npx wrangler d1 migrations apply DB --remote`, then `npx wrangler deploy` again.
 
 [Releasing a version](development.md#releasing-a-version) fills the releases bucket. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
+
+### Stopping floods before the Worker
+
+The Worker's own limit saves the database and buckets, but Cloudflare still counts each request that it refuses. A rate limiting rule on your domain stops those first. In the Cloudflare dashboard, open the domain, then **Security > Security rules**, and create a rate limiting rule. A free domain can have one:
+
+- **If** (edit the expression): `starts_with(http.request.uri.path, "/")`
+- **Counting** by IP address, 100 requests in 10 seconds
+- **Then** block, for 10 seconds
+
+It only covers your domain, not the `workers.dev` address.
 
 ### Upgrading an existing leaderboard
 
