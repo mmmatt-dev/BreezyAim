@@ -89,7 +89,7 @@ jobs:
         env:
           QUICK: 1 # Without a graphics card it is too slow to play
           FLAGS: --no-sandbox # Its sandbox doesn't work in a container
-        run: node tests/replay.mjs && node tests/web.mjs
+        run: node tests/replay.mjs && node tests/web.mjs && node tests/files.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: web

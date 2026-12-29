@@ -115,9 +115,26 @@ After changing any of this, play it in a headless Chromium. The test needs Node 
 
 ```sh
 python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs
+node tests/files.mjs   # backups, restoring and shared replays on the files page
 ```
 
 It draws on the CPU, so measure speed on a real GPU, with a window.
+
+### Files in the browser
+
+The library is in IndexedDB, one entry for each file, under the same paths as on a desktop with `/aim` in front. `web/files.js` is the only thing that touches it.
+
+`web/files.html` backs up, restores and shares with the game's own code. That is `files.wasm`, a module of about 1.7 MB built from `src/files/exports.blood`, so the page doesn't load the whole game. Both modules see files through `PageFs` in `src/web.blood`:
+
+- Settings, groups and scenarios are in memory. Runs, backups and pictures are only there by name (`by_name`), and the page reads them while they are open.
+- A name under `/outside/` is a file that the player picked or is about to download. The page reads a picked one in pieces and collects a new one in blobs, which the browser can keep on the disk. So neither is ever in memory as a whole, and 5,000 runs take about 20 MB.
+- Every change is a transaction that has finished before the game goes on. A full disk is an `IoError`, as it is on a desktop.
+
+An open game shares a Web Lock, `breezyaim-library`, and a restore needs it alone. A game that starts during a restore says so instead of opening. Anything new that changes settings or groups outside the game should use `alone` in `web/files.js` too.
+
+The browser reports a storage quota, but Chrome gives the same number however full the disk is. Don't promise the player room because of it.
+
+If the browser version ever gets logins, keep them under `/aim/online`. Backups then leave them out, and `hold_uploads` in `src/restore.blood` keeps restored runs from being uploaded, as on a desktop.
 
 ## The replay viewer
 
@@ -208,7 +225,7 @@ After editing a shader in `assets/shaders`, run `glslc -O --target-env=vulkan1.3
 - `src/backup.blood` packs the player's data into one file and `src/restore.blood` puts it back ([how it works](backups.md#the-file)). `src/archive.blood` reads and writes the ZIP file they use. `src/data_folder.blood` finds and moves the data folder, and `src/data_page.blood` has the page for all of it. If you save a new kind of file, add it to `part_of` or it won't be backed up.
 - `src/commands.blood` lists every command once for the CLI and MCP. `src/main.blood` serves both.
 - `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads personal bests for players who joined. `src/account.blood` has their account and that choice, `src/logins.blood` adds and merges logins, `src/account_page.blood` has the page for it and `src/approval.blood` asks the player before an agent deletes it ([how it works](accounts.md)). `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, `src/scenario_links.blood` has links to scenarios ([how they work](scenario-groups.md#links)), and `src/links.blood` opens what the system hands to the game.
-- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, and `files.html` is the page for getting them out.
+- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, and `files.html` with `shelf.js` is the page for backups, restoring and sharing. `src/web_files.blood` does that page's work ([how](#files-in-the-browser)).
 - `src/embed.blood` plays a replay on a web page, and `replay/` is that page and the element that others can use ([how it works](#the-replay-viewer)).
 - `src/bench.blood` measures performance. `src/page.blood` is its page. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.
 

@@ -7,19 +7,58 @@
 <link rel="stylesheet" href="style.css">
 <main class="card">
     <h1>Your files</h1>
-    <p>Runs are saved in this browser, and nothing is uploaded. To let an agent look at them, download them and unpack them into the desktop game's <code>runs</code> folder.</p>
+    <p>Everything is saved in this browser, and nothing here is uploaded. <span id="room"></span></p>
     <div class="row">
         <a class="button" href="./">Play</a>
         <a id="site" class="button" href="../leaderboards" hidden>Leaderboards</a>
-        <button id="all" disabled>Download all runs</button>
-        <button id="add">Add files</button>
-        <input id="pick" type="file" multiple accept=".json,.breezy,.aat,.tar" hidden>
     </div>
-    <p id="said" class="quiet" role="status">You can add scenarios (.json), scenario groups (.breezy) and BreezyAim runs (.aat or .tar).</p>
+
+    <h2>Back up and restore</h2>
+    <p class="quiet">Clearing this site’s data deletes your runs, so keep a backup. The desktop game can restore it too, and its backups work here.</p>
+    <p id="unfinished" class="notice" hidden></p>
+    <div class="row">
+        <button id="backup">Back up everything</button>
+        <button id="small">Back up without runs</button>
+        <button id="restore">Restore a backup</button>
+        <input id="archive" type="file" accept=".breezybackup,.zip" hidden>
+    </div>
+    <p id="did" class="quiet" role="status"></p>
+    <div id="busy" class="notice" hidden><label for="far" id="doing"></label> <progress id="far" max="1"></progress></div>
+    <section id="preview" class="notice" aria-labelledby="which" tabindex="-1" hidden>
+        <h3 id="which"></h3>
+        <p id="from" class="quiet"></p>
+        <ul id="parts"></ul>
+        <ul id="notes"></ul>
+        <details id="differs"><summary>What differs from yours</summary><ul></ul></details>
+        <details id="skipped"><summary></summary><ul></ul></details>
+        <p id="screen"><label><input id="display" type="checkbox"> Also restore display settings</label></p>
+        <p id="question">Where the two differ, keep yours or use the backup’s? Yours are backed up first. Runs are never replaced.</p>
+        <div class="row">
+            <button id="keep"></button>
+            <button id="replace">Use backup’s</button>
+            <button id="cancel" class="plain">Cancel</button>
+        </div>
+    </section>
+    <div id="copies" hidden>
+        <h3>Kept from before a restore</h3>
+        <div class="scroll"><table><tbody></tbody></table></div>
+    </div>
+
+    <h2>Runs</h2>
+    <div class="row">
+        <button id="add">Add files</button>
+        <button id="all" disabled>Download all runs</button>
+        <input id="pick" type="file" multiple accept=".json,.breezy,.aat,.tar,.breezybackup" hidden>
+    </div>
+    <p id="said" class="quiet" role="status"></p>
+    <p class="quiet">You can add scenarios (.json), scenario groups (.breezy) and runs (.aat or .tar), and watch replays that others shared (.breezy).</p>
     <div class="scroll"><table id="runs" hidden>
-        <thead><tr><th>Played</th><th>Scenario</th><th>Score</th><th><span hidden>Download</span></th></tr></thead>
+        <thead><tr><th>Played</th><th>Scenario</th><th>Score</th><th><span hidden>What to do with it</span></th></tr></thead>
         <tbody></tbody>
     </table></div>
+    <p><button id="more" class="plain" hidden>Show more</button></p>
+    <p class="quiet"><strong>Share replay</strong> saves a <code>.breezy</code> file that anyone can watch. To let an agent look at your runs, restore a backup in the desktop game, or download them all and unpack them into its <code>runs</code> folder.</p>
 </main>
+<dialog id="watch" aria-label="Replay"><form method="dialog"><button>Close</button></form></dialog>
 <script type="module" src="shelf.js"></script>
 </html>

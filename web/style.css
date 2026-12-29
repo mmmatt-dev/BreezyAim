@@ -18,3 +18,21 @@ button:disabled { opacity: .5; cursor: default; }
 table { width: 100%; border-collapse: collapse; }
 td, th { padding: 7px 8px; text-align: left; border-top: 1px solid #574660; }
 th { color: #c9bbd3; border: 0; }
+h2 { margin: 28px 0 8px; font: 22px/1.2 Titan, sans-serif; }
+h3 { margin: 0 0 8px; font: inherit; font-size: 19px; }
+button.plain { background: #574660; color: #fff; }
+.notice { padding: 14px 18px; margin: 0 0 16px; background: #2e1f30; border: 3px solid #17141f; border-radius: 12px; }
+.notice .row { margin: 0; }
+.notice ul { margin: 0 0 12px; padding-left: 22px; }
+.notice ul:empty, #did:empty, #said:empty, [hidden] { display: none; }
+#busy progress { display: block; width: 100%; accent-color: #3df27a; }
+details { margin-bottom: 12px; }
+summary { cursor: pointer; }
+input[type=checkbox] { accent-color: #3df27a; }
+td a { white-space: nowrap; }
+td:last-child a { margin-right: 14px; }
+dialog { width: min(1100px, 96vw); max-height: none; padding: 14px; background: #392a42; color: inherit; border: 3px solid #17141f; border-radius: 18px; }
+dialog::backdrop { background: #17141fcc; }
+dialog form { text-align: right; margin-bottom: 10px; }
+dialog[open] { display: flex; flex-direction: column; height: 94vh; }
+dialog breezy-replay { flex: 1; min-height: 0; }

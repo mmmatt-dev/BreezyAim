@@ -2,6 +2,8 @@
 export const RUNS = '/aim/runs/'
 const SCENE = /^[0-9a-f]{20}\.json$/
 const NAME = /^\d{8}T\d{12}Z-[0-9a-f]{6}\.aat$/
+/** The name of a lock that every open game shares, and a restore has to itself. */
+const LOCK = 'breezyaim-library'
 let db, last = new Uint8Array(0)
 
 const done = request => new Promise((yes, no) => { request.onsuccess = () => yes(request.result); request.onerror = () => no(request.error) })
@@ -25,6 +27,8 @@ function change(act) {
 
 export const store = (path, bytes) => change(t => t.put(bytes, path))
 export const erase = path => change(t => t.delete(path))
+/** All of it or nothing, as renaming a file does. */
+const move = (path, to) => change(t => { t.get(path).onsuccess = e => { if (e.target.result !== undefined) { t.put(e.target.result, to); t.delete(path) } } })
 export const read = path => done(table('readonly').get(path))
 export const list = () => done(table('readonly').getAllKeys())
 
@@ -42,6 +46,9 @@ export function about(bytes) {
         return { score: bytes[46] & 2 ? view.getFloat64(47, true) : null, complete: !!(bytes[46] & 1), scene }
     } catch { return null }
 }
+
+/** Whether two files have the same bytes. */
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 
 export const sceneOf = id => `${RUNS}scenarios/${id}.json`
 
@@ -64,50 +71,196 @@ export function packed(name, bytes, seconds) {
     return [head, bytes, new Uint8Array(-bytes.length & 511)]
 }
 
-function* unpacked(tar) {
-    for (let at = 0; at + 512 <= tar.length && tar[at];) {
-        const word = (from, to) => text(tar.subarray(at + from, at + to)).split('\0')[0], size = parseInt(word(124, 136), 8)
-        if (!(size >= 0)) return
+/** The files in a tar, one at a time, so that a large one is never in memory as a whole. */
+async function* unpacked(tar) {
+    const whole = reader(tar)
+    for (let at = 0; at + 512 <= tar.size;) {
+        const head = (await whole(at, 512)).slice(), word = (from, to) => text(head.subarray(from, to)).split('\0')[0], size = parseInt(word(124, 136), 8)
+        if (!head[0] || !(size >= 0) || at + 512 + size > tar.size) return
+        const from = at + 512
         // Folders and other things have no '0' here. Older tars leave it out for files.
-        if (tar[at + 156] === 48 || tar[at + 156] === 0) yield { name: word(0, 100), bytes: tar.slice(at + 512, at + 512 + size) }
-        at += 512 + Math.ceil(size / 512) * 512
+        if (head[156] === 48 || head[156] === 0) yield { name: word(0, 100), size, bytes: async () => (await whole(from, size)).slice() }
+        at = from + Math.ceil(size / 512) * 512
     }
 }
 
-/** Take runs and scenarios from outside, also out of a tar. The game imports scenarios and groups when it starts. A run needs the scenario it was
- *  played on, from `runs/scenarios`, and `alone` lists those without. */
-export async function add(list) {
-    const said = { runs: 0, scenarios: 0, groups: 0, alone: [], refused: [] }, all = [], runs = []
+async function* loose(list) {
     for (const file of list) {
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        if (/\.tar$/i.test(file.name)) all.push(...unpacked(bytes)); else all.push({ name: file.name, bytes })
+        if (/\.tar$/i.test(file.name)) yield* unpacked(file)
+        else yield { name: file.name, size: file.size, file, bytes: async () => new Uint8Array(await file.arrayBuffer()) }
     }
-    for (const { name: path, bytes } of all) {
+}
+
+/** Larger files than any of these are something else, and stay unread. */
+const MOST = 64 << 20
+
+/** Take runs and scenarios from outside, also out of a tar. The game imports scenarios and groups when it starts. A run needs the scenario it was
+ *  played on, from `runs/scenarios`, and `alone` lists those without. What is here already stays: `had` counts runs that are the same, and
+ *  `differ` lists other ones with the same name. `later` has backups and shared replays, which `web/shelf.js` opens. */
+export async function add(list) {
+    const said = { runs: 0, had: 0, scenarios: 0, groups: 0, alone: [], differ: [], refused: [], later: [] }
+    list = [...list]
+    // The scenarios first, wherever they are, because the runs need them.
+    for await (const { name: path, size, bytes, file } of loose(list)) {
         const name = path.split('/').pop()
-        if (SCENE.test(name)) await store(sceneOf(name.slice(0, 20)), bytes)
-        else if (/\.json$/i.test(name) && bytes.length <= 8 << 20) { await store(`/aim/inbox/${name}`, bytes); said.scenarios++ }
-        // A group is JSON. A shared replay ends the same, and only the desktop game opens those.
-        else if (/\.breezy$/i.test(name) && bytes.length <= 2 << 20 && /^\s*\{/.test(text(bytes.subarray(0, 64)))) { await store(`/aim/inbox/${name}`, bytes); said.groups++ }
-        else if (NAME.test(name) && about(bytes)) runs.push({ name, bytes })
+        if (NAME.test(name) && size <= MOST) continue
+        if (SCENE.test(name) && size <= MOST) { const id = sceneOf(name.slice(0, 20)); if (!await read(id)) await store(id, await bytes()) }
+        else if (/\.json$/i.test(name) && size <= 8 << 20) { await store(`/aim/inbox/${name}`, await bytes()); said.scenarios++ }
+        else if (file && /\.(breezybackup|zip)$/i.test(name)) said.later.push(file)
+        else if (/\.breezy$/i.test(name) && size <= 8 << 20) {
+            // A group is JSON, and a shared replay starts with BZY.
+            const raw = await bytes()
+            if (text(raw.subarray(0, 3)) === 'BZY') said.later.push(file ?? new File([raw], name))
+            else if (size <= 2 << 20 && /^\s*\{/.test(text(raw.subarray(0, 64)))) { await store(`/aim/inbox/${name}`, raw); said.groups++ }
+            else said.refused.push(name)
+        }
         else said.refused.push(name)
     }
-    for (const { name, bytes } of runs) {
-        const { scene } = about(bytes)
-        if (scene && !await read(sceneOf(scene))) { said.alone.push(name); continue }
-        await store(RUNS + name, bytes)
-        said.runs++
+    for await (const { name: path, size, bytes } of loose(list)) {
+        const name = path.split('/').pop()
+        if (!NAME.test(name) || size > MOST) continue
+        const raw = await bytes(), about_ = about(raw), mine = about_ && await read(RUNS + name)
+        if (!about_) said.refused.push(name)
+        else if (mine) { if (same(mine, raw)) said.had++; else said.differ.push(name) }
+        else if (about_.scene && !await read(sceneOf(about_.scene))) said.alone.push(name)
+        else { await store(RUNS + name, raw); said.runs++ }
     }
     return said
 }
 
-// For the game, which asks for a file's size, makes room and then takes it.
-export const held = () => last
+// For the game, which asks for a file's size, makes room and then takes it with `aim_web_take`.
 export const hold = bytes => (last = bytes).length
-export async function find(path) {
+async function find(path) {
     const bytes = await read(path)
     if (!bytes) return -1
     return hold(bytes)
 }
-export async function paths() {
+async function paths() {
     return hold(new TextEncoder().encode((await list()).join('\n')))
 }
+
+// Files as the game's code opens them: ones of the library, and ones from outside that the player picked or is about to download.
+
+const WINDOW = 1 << 20
+/** Read parts of a file. Most follow each other, so one read of the disk serves many. */
+function reader(blob) {
+    let from = 0, held = new Uint8Array(0)
+    return async (at, size) => {
+        if (at < from || at + size > from + held.length) {
+            held = new Uint8Array(await blob.slice(at, at + Math.max(size, WINDOW)).arrayBuffer())
+            from = at
+        }
+        return held.subarray(at - from, at - from + size)
+    }
+}
+
+/** Collects a file of any size. The browser keeps large blobs on the disk, so only the end of it is in memory here. */
+export function collector() {
+    const parts = []
+    let loose = [], held = 0, size = 0
+    const settle = () => { if (loose.length) parts.push(new Blob(loose)); loose = []; held = 0 }
+    return {
+        get size() { return size },
+        add(bytes) { loose.push(bytes); held += bytes.length; size += bytes.length; if (held >= 4 * WINDOW) settle() },
+        /** The whole file. Fails if the disk was too full for some of it, which a blob only says when it is read. */
+        async done() {
+            settle()
+            const blob = new Blob(parts, { type: 'application/octet-stream' })
+            await blob.slice(-1).arrayBuffer()
+            return blob
+        },
+    }
+}
+
+const OUTSIDE = '/outside/'
+const KEPT = 0, NO_ROOM = 1, BROKEN = 2
+
+/** What `PageFs` in `src/web.blood` asks the page for. `memory` has the code's memory, `outside` files by name, and `heard` how far it is. */
+export function calls({ bytes, text }, outside = new Map(), heard = () => {}) {
+    const opened = new Map()
+    let next = 0
+    const keep = file => { opened.set(++next, file); return next }
+    const tell = async work => {
+        try { await work; return KEPT } catch (e) { console.warn(e); return e?.name === 'QuotaExceededError' ? NO_ROOM : BROKEN }
+    }
+    return {
+        aim_web_find: (at, n) => find(text(at, n)),
+        aim_web_take: (at, n) => { bytes(at, n).set(last); last = new Uint8Array(0) },
+        aim_web_paths: () => paths(),
+        aim_web_store: (path, n, at, size) => tell(store(text(path, n), bytes(at, size).slice())),
+        aim_web_erase(at, n) {
+            const path = text(at, n)
+            if (!path.startsWith(OUTSIDE)) return tell(erase(path))
+            outside.delete(path)
+            return KEPT
+        },
+        aim_web_move(at, n, to, m) {
+            const path = text(at, n), name = text(to, m)
+            if (!path.startsWith(OUTSIDE)) return tell(move(path, name))
+            outside.set(name, outside.get(path))
+            outside.delete(path)
+            return KEPT
+        },
+        async aim_web_open(at, n) {
+            const path = text(at, n)
+            if (path.startsWith(OUTSIDE)) {
+                const file = outside.get(path)
+                if (!file) return -1
+                if (file.add) return keep({ size: file.size })
+                file.read ??= reader(file.blob)
+                return keep({ size: file.blob.size, read: async (at, size) => { const part = await file.read(at, size); heard(size); return part } })
+            }
+            const all = await read(path)
+            if (!all) return -1
+            heard(1)
+            return keep({ size: all.length, read: (at, size) => all.subarray(at, at + size) })
+        },
+        aim_web_length: id => opened.get(id).size,
+        async aim_web_read(id, at, to, n) {
+            try {
+                const part = await opened.get(id).read(at, n >>> 0)
+                bytes(to, part.length).set(part)
+                return part.length
+            } catch (e) { console.warn(e); return -1 }
+        },
+        aim_web_create(at, n) {
+            const file = collector()
+            outside.set(text(at, n), file)
+            return keep(file)
+        },
+        aim_web_write: (id, at, n) => { opened.get(id).add(bytes(at, n).slice()) },
+        aim_web_close: id => { opened.delete(id) },
+    }
+}
+/** The calls among these that wait for the browser. */
+export const WAITING = ['find', 'paths', 'store', 'erase', 'move', 'open', 'read']
+
+/** Say that a game is open, for as long as this page is. False while a backup is being restored. */
+export const playing = () => new Promise(tell => {
+    if (!navigator.locks) return tell(true)
+    navigator.locks.request(LOCK, { mode: 'shared', ifAvailable: true }, lock => { tell(!!lock); return lock && new Promise(() => {}) })
+})
+
+/** Do something while no game is open, because one would save its own settings and groups over what changes. */
+export async function alone(work) {
+    if (!navigator.locks) return work()
+    try {
+        // One that has just been left takes a moment to go.
+        return await navigator.locks.request(LOCK, { signal: AbortSignal.timeout(3000) }, work)
+    } catch (e) {
+        if (e?.name !== 'TimeoutError') throw e
+        throw new Error('BreezyAim is open in another tab, or restoring there. Close that tab, then try again', { cause: e })
+    }
+}
+
+// A file dropped on the game, for the files page to open. In a database of its own, so that it is never part of the library.
+
+const passing = async act => {
+    const request = indexedDB.open('breezyaim-dropped', 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('files')
+    const own = await done(request)
+    try { return await done(act(own.transaction('files', 'readwrite').objectStore('files'))) } finally { own.close() }
+}
+export const pass = file => passing(t => t.put(file, 'dropped'))
+export const passed = () => passing(t => t.get('dropped'))
+export const forget = () => passing(t => t.delete('dropped'))

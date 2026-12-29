@@ -38,28 +38,33 @@ async function ask(path) {
     return -files.hold(new TextEncoder().encode(why))
 }
 
+/** Take what was dropped on the game. The files page opens backups and shared replays. */
+async function add(list) {
+    const said = await files.add(list)
+    if (!said.later.length) return said
+    await files.pass(said.later[0]).catch(console.warn)
+    location.href = 'files.html#dropped'
+    return {}
+}
+
 async function start() {
     if (!WebAssembly.Suspending) return stop('Your browser is too old for this', 'BreezyAim needs WebAssembly JSPI. Use a current desktop version of Chrome or Edge.')
     const [scene, room, paint] = await Promise.all(['scene.vert', 'room.vert', 'scene.frag'].map(async name => (await fetch(name)).text()))
-    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory: () => memory, bytes, text, keep: files.store, add: files.add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
+    const page = open(document.getElementById('game'), { shaders: { scene, room, paint }, memory: () => memory, bytes, text, keep: files.store, add, lost: () => stop('The graphics card reset', 'Your finished runs are saved.') })
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
     await files.open()
+    if (!await files.playing()) return stop('A backup is being restored', 'Wait until it is done in the other tab, then reload.')
     const env = {
-        ...page.calls, ...sound.calls(() => memory),
+        ...page.calls, ...sound.calls(() => memory), ...files.calls({ bytes, text }),
         aim_web_wall: () => Date.now(),
         aim_web_zone: ms => -60 * new Date(ms).getTimezoneOffset(),
         aim_web_random: (at, n) => { crypto.getRandomValues(bytes(at, n)) },
         aim_web_log: (at, n) => { const line = text(at, n); console.error(line); lines.push(line) },
-        aim_web_find: (at, n) => files.find(text(at, n)),
-        aim_web_take: (at, n) => { bytes(at, n).set(files.held()) },
-        aim_web_store: (path, n, at, size) => files.store(text(path, n), bytes(at, size).slice()),
-        aim_web_erase: (at, n) => files.erase(text(at, n)),
-        aim_web_paths: () => files.paths(),
         aim_web_linked: () => files.hold(new TextEncoder().encode(linked)),
         aim_web_fetch: (at, n) => ask(text(at, n)),
         aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
     }
-    for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
+    for (const name of ['sleep', 'wait', 'frame', 'grab', 'fetch', ...files.WAITING]) {
         env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])
     }
     // Reloading later is for playing, not for opening the link again.
@@ -70,6 +75,7 @@ async function start() {
     const { exports } = await WebAssembly.instantiate(module, { env })
     memory = exports.memory
     const fine = await WebAssembly.promising(exports.aim_web_run)()
+    if (!fine && /No space left/.test(lines.at(-1))) return stop('This browser has no more room', 'The last thing could not be saved, but everything before it is. Make room on the disk, then reload. Under Files you can back up what you have.')
     if (!fine) return stop('Something went wrong', lines.at(-1) ?? 'See the console for details.')
     location.href = 'files.html'
 }
