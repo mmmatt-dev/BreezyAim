@@ -21,6 +21,10 @@ try {
     await send('Page.navigate', { url: address })
     await until('the menu opens', `document.title === 'BreezyAim'`)
     await sleep(200)
+    await shoot('usage-notice')
+    if (!process.env.SITE) assert.deepEqual(website.posts.filter(([path]) => path === '/api/usage'), [], 'nothing is sent before the notice is read')
+    await key('Enter', 'Enter', 13, '\r')
+    await sleep(200)
     await shoot('empty')
     const drop = (name, text, x, y) => run(`(() => {
         const dataTransfer = new DataTransfer()
@@ -354,6 +358,16 @@ try {
     })()`)
     assert.deepEqual(again[0].alone, [name])
     assert.ok(again[1].runs >= 1 && !again[1].refused.length && again[2].includes(`/aim/runs/${name}`), JSON.stringify(again))
+    // What got used went out between runs, without cookies.
+    if (!process.env.SITE) {
+        const reports = website.posts.filter(([path]) => path === '/api/usage').map(([, body, headers]) => { assert.ok(!headers.cookie && !headers.authorization); return JSON.parse(body) })
+        assert.deepEqual([reports[0].system, reports[0].first], ['browser', ['day', 'week', 'month', 'new']])
+        assert.ok(reports.slice(1).every(r => !r.first.length), JSON.stringify(reports))
+        const names = kind => new Set(reports.flatMap(r => Object.keys(r[kind])))
+        for (const name of ['settings', 'preview', 'tuning', 'technique', 'watch-replay', 'share-group', 'share-scenario']) assert.ok(names('features').has(name), `${name} wasn't counted: ${JSON.stringify(reports)}`)
+        assert.ok(names('scenarios').has('snapglide'), JSON.stringify(reports))
+        assert.ok(website.posts.some(([path, body]) => path === '/api/visits' && body === 'play'))
+    }
     assert.deepEqual(errors, [])
     console.log('ok')
 } finally { await clean() }

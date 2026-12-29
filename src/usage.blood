@@ -1,0 +1,171 @@
+/// Anonymous usage stats: how many people play, and which features and scenarios they use. `docs/usage-stats.md` has what is sent and why.
+///
+/// - No report has an ID. This computer works out whether it is its first of the day, week, month or ever, and the server only adds up.
+/// - Nothing is noted or sent until the player has seen the notice, and nothing at all while the setting is off.
+/// - Reports go when the game opens and after its window has closed, never during a run. They never carry the player's login.
+namespace aim
+
+/// `usage.json`, which stays on this computer whatever folder the player chose for their data.
+@derive(std.Json)
+struct UsageCounts {
+    /// The player has seen the notice.
+    told: bool = false
+    /// When the last report went: days since 1970 in UTC, and `month` as 202612. `ever` once there was one.
+    day: u64 = 0, month: u64 = 0, ever: bool = false
+    /// What reports of that day have mentioned.
+    seen: Vec<str> = []
+    /// What the next one will: `settings`, or `scenario:snapglide`. In pairs, by place.
+    names: Vec<str> = [], times: Vec<u64> = []
+}
+
+/// A report on its way, and what the file said before, in case it doesn't arrive.
+struct UsageReport { body: str, before: UsageCounts }
+
+/// The most that one report says about something, as on the server.
+const MOST_USES: u64 = 1000
+
+fn usage_path(home: str) -> str needs { std.sys.Env, std.sys.Fs } { "${private_folder(home)}/usage.json" }
+
+/// A missing or damaged file starts over, with the notice.
+fn read_usage(home: str) -> UsageCounts needs { std.sys.Env, std.sys.Fs } {
+    let raw = (try std.sys.Fs.read_regular_bounded(usage_path(home), 65536)).ok() ?? { return UsageCounts {} }
+    let u = std.json.decode_bytes<UsageCounts>(raw) ?? UsageCounts {}
+    if u.names.len() == u.times.len() { u } else { UsageCounts { told: u.told } }
+}
+
+/// Counting must never get in the way of the game, so a full disk or a read-only folder only loses the counts.
+fn write_usage(home: str, u: UsageCounts) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(private_folder(home))?; std.sys.Fs.write_atomic(usage_path(home), std.json.encode(u))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Only copies that players have, with a window: not a build of the source, unless `AIM_SERVER` says where its reports should go.
+fn can_report(home: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let asked_not = std.sys.Env.var_non_empty("DO_NOT_TRACK") ?? "0"
+    asked_not == "0" && std.sys.Env.var("AIM_HEADLESS").is_none() && (std.os.target() is .Wasm || std.sys.Env.var_non_empty("AIM_SERVER").is_some() || can_update(home))
+}
+
+fn Look.shares_usage(l: Look) -> bool { l.choices[USAGE_STATS] == 0 }
+
+fn UsageCounts.add(mut u: UsageCounts, name: str, times: u64) {
+    if u.names.find_index({ n => n == name }) is .Some(i) { u.times[i] = std.num.min(MOST_USES, u.times[i] + times); return }
+    u.names.push(name.clone())
+    u.times.push(std.num.min(MOST_USES, times))
+}
+
+/// Remember these for the next report. Turning the setting off also forgets what was waiting.
+fn note_uses(home: str, look: Look, names: [str]) needs { std.sys.Env, std.sys.Fs } {
+    let u = read_usage(home)
+    if !u.told { return }
+    if !look.shares_usage() {
+        if !u.names.is_empty() { u.names.clear(); u.times.clear(); write_usage(home, u) }
+        return
+    }
+    if names.is_empty() { return }
+    for name in names { u.add(name, 1) }
+    write_usage(home, u)
+}
+
+/// For commands, which have no window to show the notice in.
+fn note_command(home: str, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !can_report(home) || !read_usage(home).told { return }
+    if (try read_settings(home)).ok() is .Some(look) { note_uses(home, look, [name.clone()]) }
+}
+
+/// Something was used. Only noted in memory, so it can be called while drawing.
+fn Game.use(mut g: Game, name: str) { if g.counting { g.used.push(name.clone()) } }
+
+fn Game.keep_uses(mut g: Game, home: str) needs { std.sys.Env, std.sys.Fs } {
+    if !g.counting { return }
+    note_uses(home, g.look, g.used)
+    g.used.clear()
+}
+
+/// Days since 1970, and the month as 202612.
+fn today() -> (u64, u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    (std.num.max(0i64, now.ns).to_u64() / 86400000000000, std.num.parse_u64(std.time.format_civil(std.time.at_offset(now, 0), "%Y%m")) ?? 0)
+}
+
+/// 1 January 1970 was a Thursday, and weeks start on Monday.
+fn week_of(day: u64) -> u64 { (day + 3) / 7 }
+
+/// Take what there is to report, and write down that it was reported. A game that is stopped halfway then counts too little instead of twice.
+fn take_report(home: str, look: Look, day: u64, month: u64) -> Option<UsageReport> needs { std.sys.Env, std.sys.Fs } {
+    let u = read_usage(home)
+    if !u.told || !look.shares_usage() { return .None }
+    let fresh = !u.ever || day != u.day
+    if !fresh && u.names.is_empty() { return .None }
+    let before = u.clone()
+    let first: Vec<str> = []
+    if fresh {
+        first.push("day")
+        if !u.ever || week_of(day) != week_of(u.day) { first.push("week") }
+        if !u.ever || month != u.month { first.push("month") }
+        if !u.ever { first.push("new") }
+        u.seen.clear()
+    }
+    let features: Vec<(str, str)> = []
+    let scenarios: Vec<(str, str)> = []
+    for i in 0..u.names.len() {
+        let name = u.names[i].clone()
+        let new = !u.seen.contains(name)
+        if new { u.seen.push(name.clone()) }
+        let count = "[${u.times[i]},${if new { "1" } else { "0" }}]"
+        if name.starts_with("scenario:") { scenarios.push((name["scenario:".len()..].clone(), count)) } else { features.push((name, count)) }
+    }
+    u.day = day
+    u.month = month
+    u.ever = true
+    u.names.clear()
+    u.times.clear()
+    write_usage(home, u)
+    let system = match std.os.target() { .Wasm => "browser", .Windows => "windows", .MacOs => "mac", _ => "linux" }
+    .Some(UsageReport { before: before, body: "{\"version\":\"$RELEASE\",\"system\":\"$system\",\"first\":${std.json.encode(first)},\"features\":${object_json(features)},\"scenarios\":${object_json(scenarios)}}" })
+}
+
+/// It didn't arrive, so it goes with the next one.
+fn return_report(home: str, r: UsageReport) needs { std.sys.Env, std.sys.Fs } {
+    let now = read_usage(home)
+    let u = r.before.clone()
+    for i in 0..now.names.len() { u.add(now.names[i], now.times[i]) }
+    write_usage(home, u)
+}
+
+/// True if it arrived. Unlike everything else that goes to the server, this leaves the login out.
+fn Online.report(o: Online, body: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    try {
+        let sent = "${o.own()}/online/${hex(random_bytes(8)?)}.body"
+        defer { let _ = (try std.sys.Fs.remove(sent)).ok() }
+        write_private(sent, std.bytes.of_str(body))?
+        let cmd = std.sys.command("curl")
+        for word in ["-q", "--silent", "--fail", "--proto", if is_local(o.server) { "=http" } else { "=https" }, "--connect-timeout", "3", "--max-time", "5", "--max-filesize", "4096",
+            "--header", "content-type: application/json", "--data-binary", "@$sent", "${o.server}/api/usage"] { std.sys.arg(mut cmd, word) }
+        std.sys.run_bytes(cmd, 0)?.status is .Code(0)
+    } catch { Problem { .. } | std.sys.IoError { .. } => false }
+}
+
+fn usage_buttons() -> Vec<Button> { [Button { act: .Leave, x: 180.0, y: 214.0, w: 104.0, label: "Turn off" }, Button { act: .Apply, x: 292.0, y: 214.0, w: 104.0, label: "OK" }] }
+
+const USAGE_NOTICE: str = "BreezyAim counts which features and scenarios get used, to see what to work on.\nThere is no name, account or ID in it, and none of your runs or scores.\n\nYou can change this under Settings > Interface. More at breezyaim.com/privacy"
+
+fn Game.usage_page(mut g: Game, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } { g.message_page("BreezyAim", "Anonymous usage stats are on", USAGE_NOTICE, usage_buttons(), hot)? }
+
+/// Once, before anything is noted: what is counted, and a way out.
+fn Game.usage_notice(mut g: Game, home: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    if !g.counting || g.unattended || !g.look.shares_usage() || read_usage(home).told { return }
+    let hot = Act.None
+    loop {
+        g.usage_page(hot)?
+        let act = match g.wait()? {
+            .Close => { g.closed = true; return }
+            .Key { sym: ESCAPE | RETURN | KEYPAD_ENTER, repeat: false, .. } => Act.Apply
+            .Button { button: 1, down: true, x, y, .. } => hit(usage_buttons(), page_place(g.canvas), x, y)
+            .Point { x, y } => { hot = hit(usage_buttons(), page_place(g.canvas), x, y); Act.None }
+            _ => Act.None
+        }
+        if act is .None { continue }
+        if act is .Leave { g.look.choices[USAGE_STATS] = 1 }
+        write_usage(home, UsageCounts { told: true })
+        return
+    }
+}

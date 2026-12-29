@@ -4,7 +4,7 @@
  */
 import { LEVELS, scoreText, sort } from '../public/boards.js'
 import { json, Refused } from './http'
-import { CSP, escape, page } from './page'
+import { COUNTED, escape, page, SCRIPTED } from './page'
 
 /** The leaderboards list this many, so a lower rank isn't counted. That also bounds what a profile costs. */
 const LISTED = 100
@@ -54,7 +54,7 @@ function row(best: Best) {
 }
 
 export async function profilePage(url: URL, env: Env) {
-    const head = '<meta name="robots" content="noindex"><link rel="icon" href="/img/icon.png">', policy = `${CSP}; img-src 'self'; script-src 'self'`
+    const head = '<meta name="robots" content="noindex"><link rel="icon" href="/img/icon.png">', policy = SCRIPTED
     try {
         const { player_id, player, bests } = await find(url.pathname.slice('/players/'.length), env)
         const name = escape(player), first = bests.filter(best => best.rank === 1).length, top = bests.filter(best => best.rank && best.rank <= 10).length
@@ -72,7 +72,7 @@ export async function profilePage(url: URL, env: Env) {
 <p class="others">Players choose whether to have a page like this. <a href="/privacy">What we store and what others can see</a></p>`, 200, { ...CACHE, 'content-security-policy': policy }, `${head}
 <meta name="description" content="${card}"><meta property="og:title" content="${title}"><meta property="og:description" content="${card}"><meta property="og:site_name" content="BreezyAim"><meta property="og:type" content="profile">
 <meta property="og:url" content="${url.origin}/players/${player_id}"><meta property="og:image" content="${url.origin}/img/profile.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="BreezyAim player profile">
-<meta name="twitter:card" content="summary_large_image"><link rel="stylesheet" href="/board.css"><script type="module" src="/profile.js"></script>`)
+<meta name="twitter:card" content="summary_large_image"><link rel="stylesheet" href="/board.css"><script type="module" src="/profile.js"></script>${COUNTED}`)
     } catch (error) {
         if (error instanceof Refused) return page('Profile not found', `<p>${escape(error.message)}. It may be off, or the link may be incomplete.</p><p><a href="/leaderboards">See the leaderboards</a></p>`, error.status, { 'content-security-policy': policy }, head)
         throw error

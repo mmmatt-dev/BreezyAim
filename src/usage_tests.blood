@@ -1,0 +1,145 @@
+/// Usage stats, against the pretend server of `submission_tests.blood`. The real one has tests of its own in `server/test`.
+namespace aim
+
+/// A Thursday in the last week of 2026, in days since 1970.
+const A_DAY: u64 = 20818
+
+/// The report with these parts, or nothing if there's none to send.
+fn expected(first: str, features: str, scenarios: str) -> str {
+    let system = match std.os.target() { .Windows => "windows", .MacOs => "mac", _ => "linux" }
+    "{\"version\":\"$RELEASE\",\"system\":\"$system\",\"first\":[$first],\"features\":{$features},\"scenarios\":{$scenarios}}"
+}
+
+fn next_report(home: str, look: Look, day: u64, month: u64) -> str needs { std.sys.Env, std.sys.Fs } {
+    if take_report(home, look, day, month) is .Some(r) { r.body } else { "" }
+}
+
+test "a report says what is its first of the day, week, month and ever, without saying whose it is" {
+    provide { std.sys.Host } {
+        let home = fresh("usage-first")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let look = Look.defaults()
+            // Nothing before the notice.
+            note_uses(home, look, ["settings"])
+            assert take_report(home, look, A_DAY, 202612).is_none() && !std.sys.Fs.exists(usage_path(home))?
+            write_usage(home, UsageCounts { told: true })
+            note_uses(home, look, ["settings", "scenario:snapglide", "settings"])
+            assert next_report(home, look, A_DAY, 202612) == expected("\"day\",\"week\",\"month\",\"new\"", "\"settings\": [2,1]", "\"snapglide\": [1,1]")
+            assert take_report(home, look, A_DAY, 202612).is_none()
+            // The same person using it again the same day isn't another person.
+            note_uses(home, look, ["settings", "scenario:own"])
+            assert next_report(home, look, A_DAY, 202612) == expected("", "\"settings\": [1,0]", "\"own\": [1,1]")
+            // Friday is the same week and here another month, and Monday another week.
+            assert next_report(home, look, A_DAY + 1, 202701) == expected("\"day\",\"month\"", "", "")
+            assert next_report(home, look, A_DAY + 4, 202701) == expected("\"day\",\"week\"", "", "")
+        }
+    }
+}
+
+test "a report that didn't arrive goes with the next one" {
+    provide { std.sys.Host } {
+        let home = fresh("usage-return")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let look = Look.defaults()
+            write_usage(home, UsageCounts { told: true })
+            note_uses(home, look, ["settings"])
+            let .Some(r) = take_report(home, look, A_DAY, 202612) else { fail Problem { message: "No report" } }
+            note_uses(home, look, ["settings", "search"])
+            return_report(home, r)
+            let next = next_report(home, look, A_DAY, 202612)
+            assert next.contains("\"new\"") && next.contains("\"settings\": [2,1]") && next.contains("\"search\": [1,1]")
+        }
+    }
+}
+
+test "turning usage stats off stops them and forgets what was waiting" {
+    provide { std.sys.Host } {
+        let home = fresh("usage-off")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let look = Look.defaults()
+            assert look.shares_usage()
+            write_usage(home, UsageCounts { told: true })
+            note_uses(home, look, ["settings"])
+            look.choices[USAGE_STATS] = 1
+            assert take_report(home, look, A_DAY, 202612).is_none()
+            note_uses(home, look, ["search"])
+            assert read_usage(home).names.is_empty() && take_report(home, look, A_DAY, 202612).is_none()
+            // Without a window there's no notice, so tests and agents' simulations never count.
+            assert !can_report(home)
+        }
+    }
+}
+
+test "a usage report never carries the login" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("usage-login")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let asked = with_server(listening()?, home, "x", ["{\"counted\":true}"], { o =>
+            log_in_as(o, "secret")?
+            assert o.report("{}") && !o.report("{}")
+        })
+        assert asked == ["POST /api/usage", "POST /api/usage"]
+    }
+}
+
+test "the game and the server know the same features" {
+    provide { std.sys.Host } {
+        let server = std.text.from_utf8_lossy(std.sys.Fs.read("server/src/usage.ts")?)
+        let known: Vec<str> = []
+        let inside = false
+        for line in server.lines() {
+            if line.starts_with("}") { inside = false }
+            if inside {
+                for part in line.trim().split(", ") { if (try std.text.split_once(part, ": '")).ok() is .Some(pair) { known.push(pair.before.replace("'", "")) } }
+            }
+            if line.contains("const FEATURES") { inside = true }
+        }
+        assert known.len() == 27
+        let used = ""
+        for file in std.sys.Fs.list("src")? {
+            if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+            for line in std.text.from_utf8_lossy(std.sys.Fs.read("src/${file.name}")?).lines() {
+                if !line.contains("g.use(") && !line.contains("note_command(home, \"") { continue }
+                used.push(line)
+                // A name that the server doesn't know would be left out without a word.
+                if (try std.text.split_once(line, "g.use(\"")).ok() is .Some(pair) {
+                    let name = (std.text.split_once(pair.after, "\"") ?? continue).before
+                    if !known.contains(name) { std.sys.Stdio.eprintln(name) }
+                    assert known.contains(name)
+                }
+            }
+        }
+        for name in known { if !used.contains("\"$name\"") { std.sys.Stdio.eprintln(name) }; assert used.contains("\"$name\"") }
+    }
+}
+
+test "the notice comes once, and can turn usage stats off" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        for off in [false, true] {
+            let home = fresh("usage-notice")?
+            defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+            provide { std.sys.Env.Fixed(alone(home)) } {
+                let g = Game.open(plain_look())?
+                g.counting = true
+                // Closing the window isn't an answer.
+                g.typed = [.Close]
+                g.usage_notice(home)?
+                assert g.closed && !read_usage(home).told
+                g.closed = false
+                g.typed = [if off { page_place(g.canvas).press(232.0, 224.0) } else { key(RETURN) }]
+                g.usage_notice(home)?
+                assert !g.closed && g.typed.is_empty() && read_usage(home).told && g.look.shares_usage() == !off
+                g.typed = [key(RETURN)]
+                g.usage_notice(home)?
+                assert g.typed.len() == 1
+                g.use("settings")
+                g.keep_uses(home)
+                assert read_usage(home).names.len() == (if off { 0 } else { 1 })
+                Game.close(move g)?
+            }
+        }
+    } }
+}

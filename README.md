@@ -91,6 +91,7 @@ Use `./aim report` to reopen the page. The [benchmark guide](docs/benchmarks.md)
 - [Online leaderboards](docs/leaderboards.md) covers playing, moderating and hosting them.
 - [Backups and your data](docs/backups.md) covers moving to another computer, choosing the data folder and syncing it yourself.
 - [Accounts and privacy](docs/accounts.md) covers what is uploaded, what others can see and how to delete it.
+- [Usage stats](docs/usage-stats.md) covers what the game counts anonymously and how to turn it off.
 - [Development](docs/development.md) covers building, testing and finding your way around the Blood source.
 
 ## Contributing

@@ -30,6 +30,8 @@ struct Game {
     /// When this frame looked at the clock. It goes on after `now` stops at the run's end, while the last inputs settle.
     looked: u64 = 0
     closed: bool = false, to_list: bool = false
+    /// Whether to note what gets used, and what was since it was last written down (`usage.blood`).
+    counting: bool = false, used: Vec<str> = []
     /// There is a new version in this one's place, to start once this has closed.
     updated: bool = false, moved: str = ""
     /// The player dropped this attempt to go again.
@@ -66,7 +68,7 @@ struct Game {
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
     aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 29], numbers: [u32; 13], usable: [bool; 3]
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 30], numbers: [u32; 13], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.

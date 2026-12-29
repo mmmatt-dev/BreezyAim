@@ -16,6 +16,8 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 /** Serve everything on this computer: the game at /play/, the replay viewer at /replay/ and `server/public`. */
 export async function site() {
+    /** What the pages reported, as path, body and headers. */
+    const posts = []
     const server = createServer((ask, reply) => {
         const { pathname } = new URL(ask.url, 'http://localhost')
         const about = { id: BOARD, name: 'Snapglide', unit: 'percent', duration_ms: 60000 }
@@ -32,6 +34,11 @@ export async function site() {
             [`/api/runs/${BEATEN}/about`]: () => JSON.stringify({ ...details, run: BEATEN, rank: null, best }),
         }
         if (pathname === `/api/runs/${GONE}/about`) return reply.writeHead(404).end(JSON.stringify({ error: 'Ann has beaten this run, and only each player’s best few are kept', replaced: { board: BOARD, scenario: 'Snapglide', unit: 'percent', player: 'Ann', best } }))
+        if (ask.method === 'POST' && ['/api/usage', '/api/visits'].includes(pathname)) {
+            let body = ''
+            ask.on('data', part => { body += part }).on('end', () => { posts.push([pathname, body, ask.headers]); reply.writeHead(200).end('{"counted":true}') })
+            return
+        }
         if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
         const [, part] = pathname.match(/^\/(play|replay)\//) ?? [], game = part === 'play'
         const folder = join(root, part ? { play: 'build/web', replay: 'build/replay' }[part] : 'server/public')
@@ -43,7 +50,7 @@ export async function site() {
         reply.end(readFileSync(file))
     })
     await new Promise(go => server.listen(0, '127.0.0.1', go))
-    return { address: `http://localhost:${server.address().port}`, close: () => server.close() }
+    return { address: `http://localhost:${server.address().port}`, posts, close: () => server.close() }
 }
 
 /** Start Chromium. `shots` is a folder for pictures, `flags` are more words for its command line, and `stuck` is a page's own way to say what went wrong. */

@@ -355,6 +355,7 @@ fn Game.ask_join(mut g: Game, o: Online) needs { std.sys.Net, Stage, std.tasks.T
 fn Game.run_online_action(mut g: Game, id: str, act: Act)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
+    if act is .Account | .WatchOnline { g.use(if act is .Account { "account" } else { "watch-online" }) }
     if act is .Account { return g.account_page(o)? }
     if act is .LogIn | .Join {
         defer { g.shelf.board.look(o.choice()) }

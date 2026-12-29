@@ -11,6 +11,7 @@ import { json, readBody, readJson, Refused } from './http'
 import { escape, page } from './page'
 import { isProvider, PROVIDERS, type Identity, type ProviderName } from './providers'
 import { hex, sha256 } from './replay'
+import { enter } from './stats'
 
 export const MINUTES = 10 * 60_000
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)))
@@ -30,10 +31,12 @@ function start(url: URL, env: Env) {
     const desktop = url.pathname === '/login/desktop'
     const port = url.searchParams.get('port') ?? ''
     if (desktop && !validPort(port)) return again('Invalid game port.')
-    const code = url.searchParams.get('code')
-    if (!isHash(code)) return again('This link is incomplete.')
+    // An admin's browser, for /stats. There is no game to go back to.
+    const stats = !desktop && url.searchParams.get('for') === 'stats'
+    const code = stats ? 'stats' : url.searchParams.get('code')
+    if (!stats && !isHash(code)) return again('This link is incomplete.')
     // Versions from before Steam don't say.
-    const name = url.searchParams.get('with') ?? 'discord'
+    const name = stats ? 'discord' : url.searchParams.get('with') ?? 'discord'
     if (!isProvider(name)) return again('This link is incomplete.')
     const provider = PROVIDERS[name]
     if (!provider.ready(env)) return again(`${provider.label} login is not set up on this server.`, 503)
@@ -80,10 +83,12 @@ async function back(name: ProviderName, request: Request, url: URL, env: Env) {
     const provider = PROVIDERS[name]
     const cookie = request.headers.get('cookie')?.split('; ').find(c => c.startsWith(`${cookieName(url)}=`))
     const [state, code, port, link] = cookie?.slice(cookieName(url).length + 1).split('.') ?? []
-    if (!isHash(state) || !isHash(code) || url.searchParams.get('state') !== state) return again('This login has expired or was started in another browser.')
+    if (!isHash(state) || code !== 'stats' && !isHash(code) || url.searchParams.get('state') !== state) return again('This login has expired or was started in another browser.')
     if (port && !validPort(port)) return again('Invalid game port.')
     const user = await provider.whoIs(url, state, env)
     if (!user) return again(`${provider.label} didn’t log you in.`, 502)
+    const clear = `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}`
+    if (code === 'stats') return name === 'discord' ? enter(user.account, url, env, clear) : again('This link is incomplete.')
     const ticket = random()
     const now = Date.now()
     // Keep desktop tickets out of the CLI confirmation flow.
@@ -102,7 +107,6 @@ async function back(name: ProviderName, request: Request, url: URL, env: Env) {
             env.DB.prepare('INSERT OR REPLACE INTO logins (code, ticket, player, expires) VALUES (?, ?, ?, ?)').bind(code, digest, player, now + MINUTES),
         ])
     }
-    const clear = `${cookieName(url)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${url.protocol === 'https:' ? '; Secure' : ''}`
     if (port) return new Response(null, { status: 302, headers: {
         location: `http://127.0.0.1:${port}/login/${code}/${ticket}`,
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,

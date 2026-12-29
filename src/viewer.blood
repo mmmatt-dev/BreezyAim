@@ -243,6 +243,7 @@ fn Desk.review(mut d: Desk) needs { Stage } {
 }
 
 fn play_back_from(mut g: Game, s: Saved, start_ms: u64) -> bool needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    g.use("watch-replay")
     view_run(mut g, s.rules.engine(), s.events, "Replay / ${s.rules.base.name}", start_ms, false)?
 }
 
@@ -313,6 +314,10 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             if v.chosen_presets() != presets { v.save_failed = !(try save_presets(home, v.chosen_presets())).is_ok() }
             event = .None
         }
+        if v.graph && !before.graph { g.use("replay-graph") }
+        if v.show_mouse && !before.show_mouse { g.use("mouse-path") }
+        if v.slow_on && !before.slow_on || v.slow_key && !before.slow_key { g.use("slow-motion") }
+        if v.zoom_on && !before.zoom_on || v.zoom_key && !before.zoom_key { g.use("replay-zoom") }
         g.graph = v.graph
         g.show_mouse = v.show_mouse
         if g.linked() { return finished }

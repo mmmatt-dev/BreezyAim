@@ -113,12 +113,14 @@ fn Game.scorecard_with(mut g: Game, runs: Runs, move r: Results, fresh: bool, q:
             } else { .None }
             continue
         }
-        if action is .Technique { r.preview = .None; chart.habits = .Some(habits(runs, r)?); continue }
+        if action is .Technique { g.use("technique"); r.preview = .None; chart.habits = .Some(habits(runs, r)?); continue }
         if action is .Share {
+            g.use("share-replay")
             chart.shared = .Some(g.share_replay(runs, r.shown_id()))
             continue
         }
         if action is .Link {
+            g.use("share-scenario")
             let note = SharedNote { run: r.shown_id(), text: "" }
             try { note.text = g.link_scenario(r.entry, .Some(r.graph().seed), true)? } catch {
                 Problem { message } => { note.text = message.clone(); note.failed = true }
@@ -270,7 +272,13 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
     let q = BoardQueue.new()
     defer { BoardQueue.release(move q) }
     if std.os.target() is .Wasm || g.desk.is_empty() { return session_loop(mut g, home, launch, q)? }
-    scope {
+    g.counting = can_report(home)
+    let now = today()
+    let first: Option<UsageReport> = if g.counting { take_report(home, g.look, now.0, now.1) } else { .None }
+    let arrived = std.sync.Atomic.new(true)
+    let last = scope {
+        let reports = (try Online.open(home)).ok()
+        let reporter = fork { if first is .Some(r) { arrived.store(reports is .Some(o) && o.report(r.body), .Release) } }
         let server = try Online.open(home)
         let uploads = try Online.open(home)
         let reader = fork { q.serve(server) }
@@ -279,13 +287,20 @@ fn play_session(mut g: Game, home: str, launch: Launch) -> Option<Row>
         let can = can_update(home)
         // A copy that can't update itself has nothing to find, and it says so at once.
         let looker = fork { q.look_for_update(updates, can) }
-        defer { q.requests.close(); q.jobs.close(); std.tasks.Task.join_ok(move reader); std.tasks.Task.join_ok(move sender); std.tasks.Task.join_ok(move looker) }
+        defer { q.requests.close(); q.jobs.close(); std.tasks.Task.join_ok(move reader); std.tasks.Task.join_ok(move sender); std.tasks.Task.join_ok(move looker); std.tasks.Task.join_ok(move reporter) }
         let last = session_loop(mut g, home, launch, q)?
-        if !g.moved.is_empty() { return last }
         // The last run may still be on its way, so don't leave a dead window up while it gets there.
-        g.close_window()?
+        if g.moved.is_empty() { g.close_window()? }
         last
     }
+    if !arrived.load(.Acquire) {
+        // Offline, so don't make the player wait for another try.
+        if first is .Some(r) { return_report(home, r) }
+        return last
+    }
+    let now = today()
+    if g.counting && take_report(home, g.look, now.0, now.1) is .Some(r) && !((try Online.open(home)).ok() is .Some(o) && o.report(r.body)) { return_report(home, r) }
+    last
 }
 
 fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option<Row>
@@ -328,7 +343,11 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     let session_seed: Option<u64> = if launch.name.is_some() { launch.seed } else { .None }
     // The seed that a link asked for, for the first run of its scenario.
     let sent_seed: Option<(str, u64)> = .None
+    // After a bad launch was refused. What it changes is saved below.
+    g.usage_notice(home)?
     while !g.closed {
+        g.keep_uses(home)
+        if std.os.target() is .Wasm { web_report(g) }
         let resume = false
         let trial: Option<Reading> = .None
         if !ready {
@@ -440,9 +459,10 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     if std.mem.replace(mut g.shelf.board.sync, false) && (try Online.open(g.shelf.home)).ok() is .Some(o) { q.sync_bests(o, runs) }
                     continue
                 }
-                .Recent { at, n } => { selected = at; recent = .Some(n) }
+                .Recent { at, n } => { g.use("old-run"); selected = at; recent = .Some(n) }
                 .Save { at } => {
                     selected = at
+                    g.use("save-scenario")
                     try {
                         let copy = save_copy(home, list.entries[at].base, list.entries[at].setup(), g.shelf.typed)?
                         g.shelf.overlay = .List
@@ -467,16 +487,18 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Performance { at } => {
                     selected = at
+                    g.use("performance-lab")
                     trial = g.performance(home)?
                     save_changes(home, mut look, g.look)?
                     if trial.is_none() { continue }
                     if list.entries.is_empty() { error = "Import a scenario to try a run"; continue }
                 }
-                .Data { at } => { selected = at; data = true; continue }
+                .Data { at } => { g.use("data"); selected = at; data = true; continue }
                 .Leave => { break }
                 // A scenario, a group or a shared replay dropped on the list.
                 .Import { at } => {
                     selected = at
+                    g.use("import")
                     let path = g.dropped()
                     if is_backup(path) { backup = .Some(path); data = true; continue }
                     try {
@@ -495,6 +517,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Link { at } => {
                     selected = at
+                    g.use("import")
                     let link = g.desk[0].window.take_link()
                     if linked_play(link).is_some() { links.push(link); continue }
                     try {
@@ -510,6 +533,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Send { at, act } => {
                     selected = at
+                    if act is .CopyLink | .SaveFile | .ShareScenario { g.use(if g.shelf.overlay is .Share { "share-group" } else { "share-scenario" }) }
                     try {
                         if g.shelf.overlay is .Share { n } {
                             let name = g.shelf.groups[n].name.clone()
@@ -532,7 +556,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 }
                 .Changed { at } => { selected = at; continue }
                 .Play { at } => { selected = at }
-                .Info { at } => { selected = at; g.show_guide(list.entries[at].base.guide()?)?; continue }
+                .Info { at } => { g.use("guide"); selected = at; g.show_guide(list.entries[at].base.guide()?)?; continue }
             }
             if !resume {
                 let entry = list.entries[selected].clone()
@@ -571,7 +595,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             (rules, active)
         } else {
             let seed = match choice {
-                .Fixed { seed } => seed
+                .Fixed { seed } => { g.use("same-seed"); seed }
                 .Random => random_seed()?
                 .Default => if sent_seed is .Some(s) && s.0 == list.entries[selected].key { let seed = s.1; sent_seed = .None; seed }
                     else if session_seed is .Some(s) && selected == fixed { s } else { random_seed()? }
@@ -602,6 +626,13 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             let row = runs.save_played(rules, p.look, p.run.score, p.events, "player", .Some(p.played))?
             latest = .Some(row.clone())
             g.shelf.board.finished(q, home, runs, row)
+            if row.complete {
+                g.use(if active.base.ours() { "scenario:${active.base.id ?? "own"}" } else { "scenario:own" })
+                if active.setup() != active.base.defaults() { g.use("tuning") }
+                if active.line { g.use("racing-line") }
+                // A browser tab can go without a word.
+                g.keep_uses(home)
+            }
             if row.complete { g.shelf.scores(runs); done = .Some((row, p.run.clone())) }
         }
         save_changes(home, mut look, g.look)?
@@ -618,5 +649,6 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     if std.mem.replace(mut paused, .None) is .Some(old) { runs.abandon(move old, mut latest)? }
     // The scorecard has settings of its own.
     save_changes(home, mut look, g.look)?
+    g.keep_uses(home)
     latest
 }

@@ -57,6 +57,7 @@ async function start() {
         aim_web_paths: () => files.paths(),
         aim_web_linked: () => files.hold(new TextEncoder().encode(linked)),
         aim_web_fetch: (at, n) => ask(text(at, n)),
+        aim_web_report: (at, n) => { if (!navigator.globalPrivacyControl && navigator.doNotTrack !== '1') fetch('/api/usage', { method: 'POST', body: text(at, n), credentials: 'omit', keepalive: true }).catch(() => {}) },
     }
     for (const name of ['sleep', 'wait', 'frame', 'grab', 'find', 'store', 'erase', 'paths', 'fetch']) {
         env[`aim_web_${name}`] = new WebAssembly.Suspending(env[`aim_web_${name}`])

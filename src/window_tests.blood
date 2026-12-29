@@ -1749,6 +1749,8 @@ test "the GPU draws every screen" {
             chart.shared = .None
             g.message_page("Replay", "Can't open this replay", "This replay is from a newer version of BreezyAim", [Button { act: .Back, x: 221.0, y: 201.0, w: 134.0, label: "Close" }], .None)?
             g.keep(mut booth, folder, "broken-replay")?
+            g.usage_page(.Apply)?
+            g.keep(mut booth, folder, "usage-notice")?
             chart.settings = true
             chart.fit(r.run, 2000)
             g.draw_results(r, chart, .None, .None)?

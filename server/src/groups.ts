@@ -8,7 +8,7 @@
  */
 import { json, readBody, Refused } from './http'
 import { whoSent, type Player } from './login'
-import { escape, page, social } from './page'
+import { COUNTED, escape, page, social } from './page'
 import { hex } from './replay'
 import { emptyTrash } from './runs'
 import { builtinGroup } from './scenarios'
@@ -160,7 +160,7 @@ export async function groupPage(id: string, url: URL, env: Env) {
 <p><a class="button" href="breezyaim://group/${id}">Open in BreezyAim</a><a class="button" href="/play/?group=${id}">Play in browser</a><a class="button" href="/api/groups/${id}">Save the file</a></p>
 <p>The game shows what is new to you and asks before it adds anything. <strong>Open in BreezyAim</strong> needs <a href="/download">the desktop game</a>.</p>
 <h2>Scenarios</h2><ul>${scenarios.map(s => `<li>${escape(s)}</li>`).join('')}</ul>`, 200, {},
-            '<meta name="robots" content="noindex">' + social(url.origin, `/g/${id}`, escape(name), `${about}: ${escape(some(scenarios))}`))
+            '<meta name="robots" content="noindex">' + social(url.origin, `/g/${id}`, escape(name), `${about}: ${escape(some(scenarios))}`) + COUNTED)
     } catch (error) {
         if (error instanceof Refused) return page('Group not found', `<p>${escape(error.message)}.</p>`, error.status)
         throw error
