@@ -422,9 +422,9 @@ fn Game.draw_lesson(mut g: Game, v: Lesson, guide: Guide, frames: [LessonFrame],
     run.target = frames[ms].target
     run.foes[0].target = run.target
     run.aim = v.aim(guide, frames, ms)
-    let trail: Vec<Aim> = []
+    let trail = Trail {}
     let at = ms.saturating_sub(320)
-    while at < ms { trail.push(v.aim(guide, frames, at)); at += 5 }
+    while at < ms { trail.marks.push(Mark { aim: v.aim(guide, frames, at) }); at += 5 }
     g.start_canvas()
     // Magnify the small gap for instruction without changing the player's FOV.
     let fov = g.look.fov

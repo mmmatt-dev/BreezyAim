@@ -164,7 +164,7 @@ fn Game.draw_ready(mut g: Game, first: Run, title: str, ed: Editor) needs { Stag
     // Keep the performance meter clear of Settings when the menu reaches the HUD.
     let top = browser.y + settings.y * browser.s
     let below = top + settings.h * browser.s + 12.0 * g.canvas.d
-    g.draw_scene(first, [], if g.mode != MODE_SESSION && top < 100.0 * g.canvas.d { below } else { 0.0 })
+    g.draw_scene(first, Trail {}, if g.mode != MODE_SESSION && top < 100.0 * g.canvas.d { below } else { 0.0 })
     let watching = g.mode == MODE_WATCH
     let names: Vec<str> = []
     for code in g.look.keys { names.push(key_name(code, true)) }

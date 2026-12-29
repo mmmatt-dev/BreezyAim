@@ -626,7 +626,7 @@ fn Canvas.party(mut c: Canvas, ms: u64, score: str) {
 fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Option<u64>) needs { Stage, std.sys.Clock } fails { Problem } {
     g.start_canvas()
     g.shape = r.entry.shape
-    g.draw_arena(r.run, false, [])
+    g.draw_arena(r.run, false, Trail {})
     let place = results_place(g.canvas)
     g.canvas.frame(place.x, place.y, place.s)
     let t = g.canvas.t
