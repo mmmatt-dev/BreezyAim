@@ -173,7 +173,7 @@ test "a session submits its finished run once the player has joined, and nothing
                     let .Ok(first) = q.jobs.try_recv() else { fail Problem { message: "Expected the check at the start" } }
                     assert first.sync && first.bests.is_empty()
                 }
-                assert g.shelf.board.logged_in == (state > 0) && g.shelf.board.undecided == (state == 1)
+                assert g.shelf.board.logged_in == (state > 0) && g.shelf.board.joined == joined
                 if joined {
                     assert g.shelf.board.sending(row.run)
                     let .Ok(job) = q.jobs.try_recv() else { fail Problem { message: "Expected a submission" } }

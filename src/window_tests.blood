@@ -1490,9 +1490,13 @@ test "the GPU draws every screen" {
             for i in 1..=11u64 {
                 board.entries.push(Standing { rank: i, player: "Player $i", score: 950.099 - i.to_f64(), run: "" })
             }
-            g.shelf.board = Rankings { open: true, id: board.id.clone(), board: .Some(board.clone()), logged_in: true, undecided: true }
-            g.draw_browser(list, 0, .WatchOnline { n: 0 }, Editor {}, "")?
-            g.keep(mut booth, folder, "browser-leaderboard")?
+            g.shelf.board = Rankings { open: true, id: board.id.clone(), board: .Some(board.clone()), }
+            for state in [("browser-leaderboard", false, false), ("browser-leaderboard-join", true, false), ("browser-leaderboard-joined", true, true)] {
+                g.shelf.board.logged_in = state.1
+                g.shelf.board.joined = state.2
+                g.draw_browser(list, 0, .WatchOnline { n: 0 }, Editor {}, "")?
+                g.keep(mut booth, folder, state.0)?
+            }
             g.shelf.board = Rankings {}
             g.shelf.overlay = .Groups
             g.draw_browser(list, 0, .None, Editor {}, "")?

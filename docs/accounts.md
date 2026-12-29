@@ -19,7 +19,9 @@ The second and third best runs aren't listed, but anyone with a link to one can 
 
 ## Joining
 
-Only runs finished after joining on this computer count, unless you choose **Join with saved bests too**. If you join on one computer and log in on another, the second one also starts from that moment, so it never publishes its history by itself.
+The button under a leaderboard is always the next step: **Log in with Discord**, then **Join leaderboards**, then **Account**. Joining there takes one click and uploads your saved and future personal bests. The lines above the button say so.
+
+Under **Account** you can choose **Join with new runs** instead. Then only runs finished after joining on this computer count. If you join on one computer and log in on another, the second one also starts from that moment, so it never publishes its history by itself.
 
 A run is uploaded only if the server says you take part, this computer has that choice saved and the run is one it covers. The game asks the server again just before it sends a replay, in case you left elsewhere.
 
@@ -55,7 +57,7 @@ Agents have the same as MCP tools, with underscores. `delete_account` needs the 
 Logging in used to start uploads. After the upgrade those accounts count as **not joined**:
 
 - Scores that were already public stay up, because the player agreed to that.
-- Nothing new is accepted, from any version of the game, until the player chooses under **Account**. Old versions keep playing and saving runs, but have to be updated to join.
+- Nothing new is accepted, from any version of the game, until the player joins. Old versions keep playing and saving runs, but have to be updated to join.
 - Choosing **Join** keeps the old scores. Joining and then turning it off hides them. They can be deleted without joining.
 
 ## How it works

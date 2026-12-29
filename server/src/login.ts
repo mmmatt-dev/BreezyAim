@@ -117,7 +117,7 @@ async function back(request: Request, url: URL, env: Env) {
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': clear,
     } })
     return page('Is this your game?', `<p>You’re logged in as <strong>${escape(user.name)}</strong>. Your game should show this code:</p><p class="code">${short(code)}</p>
-<p><strong>Logging in makes nothing public.</strong> We keep your Discord ID and display name so that you can log in again. Joining the leaderboards is a separate choice in the game, under <strong>Account</strong>. <a href="/privacy">What we store and what others can see</a></p>
+<p><strong>Logging in makes nothing public.</strong> We keep your Discord ID and display name so that you can log in again. Joining the leaderboards is a separate choice in the game. <a href="/privacy">What we store and what others can see</a></p>
 <p>Only continue if <strong>you</strong> just started this login in BreezyAim. If someone sent you a link, close this page.</p>
 <form method="post" action="/login/confirm"><input type="hidden" name="code" value="${code}"><input type="hidden" name="ticket" value="${ticket}"><button>Yes, log in my game</button></form>`,
         200, { 'set-cookie': clear })

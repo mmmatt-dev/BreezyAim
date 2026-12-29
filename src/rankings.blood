@@ -19,8 +19,8 @@ struct Rankings {
     /// Boards already loaded, and when. Looking through scenarios then asks the server for each only once in a while.
     kept: Map<str, KeptBoard> = Map.new()
     published: Option<Vec<str>> = .None, logged_in: bool = false, notice: str = ""
-    /// Logged in, but they haven't said whether they take part. And whether they have just let more of their runs go up.
-    undecided: bool = false, sync: bool = false
+    /// Whether they take part, and whether they have just let more of their runs go up.
+    joined: bool = false, sync: bool = false
     /// This session's runs, by ID.
     posts: Map<str, Post> = Map.new()
 }
@@ -28,7 +28,7 @@ struct Rankings {
 /// What this computer knows about the login, for the screens.
 fn Rankings.look(mut r: Rankings, c: Choice) {
     r.logged_in = !c.login.is_empty()
-    r.undecided = r.logged_in && c.on.is_none()
+    r.joined = r.logged_in && c.takes_part()
 }
 
 /// Ask for every leaderboard again when it is next shown.
@@ -48,8 +48,11 @@ fn Rankings.count(r: Rankings) -> u64 { if r.board is .Some(b) { b.entries.len()
 /// Every row came with the board, so scrolling never contacts the server.
 fn Rankings.first(r: Rankings) -> u64 { first_row(r.scroll, r.count(), BOARD_ROWS) }
 
+/// The next step for this player, always in the same place: log in, join, then look after the account.
+fn Rankings.step(r: Rankings) -> Act { if !r.logged_in { .LogIn } else if !r.joined { .Join { saved: true } } else { .Account } }
+
 fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
-    out.push(area(.Account, 201.0, 293.0, 111.0, 18.0))
+    out.push(area(r.step(), 201.0, 293.0, 111.0, 18.0))
     out.push(area(.RefreshBoard, 317.0, 293.0, 58.0, 18.0))
     let .Some(b) = r.board else { return }
     let first = r.first()
@@ -64,15 +67,21 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     r.buttons(mut buttons)
     for b in buttons {
         let label = match b.act {
-            .Account => if r.logged_in { "Account" } else { "Log in" }
+            .LogIn => "Log in with Discord"
+            .Join => if b.act == r.loading { "Joining..." } else { "Join leaderboards" }
+            .Account => "Account"
             .RefreshBoard => if r.pending { "Loading..." } else { "Refresh" }
             .WatchOnline => if b.act == r.loading { "Loading" } else { "Watch" }
             _ => { continue }
         }
-        c.chip(b, label, hot, b.act == r.loading)
+        c.chip(b, label, hot, b.act == r.loading || b.act is .Join)
     }
     if !r.notice.is_empty() { c.fit_note(202.0, 278.0, 172.0, cut(ascii(r.notice), 65), t.second) }
-    else if r.undecided { c.fit_note(202.0, 278.0, 172.0, "New scores aren't sent yet. Choose in Account.", t.second) }
+    else if r.step() is .Join {
+        // One click joins, so this is where the player reads what it does.
+        c.fit_note(202.0, 270.0, 172.0, "Uploads your saved and future personal bests.", t.second)
+        c.fit_note(202.0, 281.0, 172.0, "Anyone can see your name and full replays.", t.second)
+    } else if !r.logged_in { c.fit_note(202.0, 278.0, 172.0, "Logging in shares nothing. Joining is separate.", t.muted) }
     if r.pending && r.board.is_none() {
         for i in 0..6u64 {
             let y = 76.0 + i.to_f64() * 18.0
@@ -177,7 +186,7 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .SignIn => if std.os.target() is .Wasm { fail Problem { message: "Login requires the desktop game." } } else { o.desktop_login(stop)? }
         .SignOut => { let _ = o.logout()?; .Message { text: "Logged out. Your runs on this computer are still here." } }
         .Account => .Account { account: o.account()? }
-        .Join { saved } => { let _ = o.join(saved)?; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
+        .Join { saved } => { if o.join(saved)?.banned { fail Problem { message: "This account is banned" } }; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
         .Leave => { let _ = o.leave()?; .Message { text: "The leaderboards are off. Your scores are out of sight." } }
         .Name { hide } => { let a = o.change("{\"anonymous\":$hide}")?; .Message { text: "Leaderboards now show you as ${a.shown_as}." } }
         .Scores => .Scores { all: o.submissions()? }
@@ -259,7 +268,7 @@ fn Game.online_action(mut g: Game, entries: Vec<Entry>, at: u64, act: Act)
 
 fn Rankings.prepare(mut r: Rankings, act: Act) {
     r.notice = ""
-    if act is .WatchOnline { r.loading = act }
+    if act is .WatchOnline | .Join { r.loading = act }
 }
 
 fn Game.finish_online_action(mut g: Game, id: str, act: Act)
@@ -273,10 +282,26 @@ fn Game.finish_online_action(mut g: Game, id: str, act: Act)
     }
 }
 
+/// Join with the saved bests, as the lines above the button say.
+fn Game.ask_join(mut g: Game, o: Online) needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    defer { g.shelf.board.look(o.choice()) }
+    if g.request(o, .Join { saved: true }, "Join leaderboards")? is .Message { text } { g.shelf.board.notice = text.clone() }
+    g.shelf.board.sync = true
+}
+
 fn Game.run_online_action(mut g: Game, id: str, act: Act)
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Problem, std.sys.IoError } {
     let o = Online.open(g.shelf.home)?
     if act is .Account { return g.account_page(o)? }
+    if act is .LogIn | .Join {
+        defer { g.shelf.board.look(o.choice()) }
+        if act is .Join { return g.ask_join(o)? }
+        let _ = g.request(o, .SignIn, "Log in with Discord")?
+        // They may have joined already, on another computer.
+        if !g.closed { let _ = g.request(o, .Account, "Log in with Discord")? }
+        g.shelf.board.sync = true
+        return
+    }
     let .WatchOnline { n } = act else { return }
     let .Some(b) = g.shelf.board.board else { return }
     let answer = g.request(o, .Replay { id: id.clone(), entry: b.entries[n].clone() }, "Checking replay")?

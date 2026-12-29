@@ -226,3 +226,25 @@ test "account commands say what is public and need the right name to delete anyt
         assert Runs.open(home)?.rows.len() == 1
     } }
 }
+
+test "one click on the leaderboard joins with the saved bests, and a failed one says so and shares nothing" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("one-click")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let _ = played_in(home, "player")?
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let asked = with_server(listening()?, home, "", ["{\"error\":\"Broken\"}", TAKES_PART.clone()]) { o =>
+                log_in_as(o, "a")?
+                let g = Game.open(plain_look())?
+                g.shelf.home = home.clone()
+                g.shelf.board.look(o.choice())
+                assert g.shelf.board.step() == Act.Join { saved: true }
+                assert (try g.ask_join(o)) is .Err(why) && why.message == "Broken"
+                assert g.shelf.board.step() is .Join && !g.shelf.board.sync && o.choice().on.is_none()
+                g.ask_join(o)?
+                assert g.shelf.board.step() == .Account && g.shelf.board.sync && o.choice().since.is_empty()
+            }
+            assert asked.len() == 2
+        }
+    } }
+}
