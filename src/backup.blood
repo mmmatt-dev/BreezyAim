@@ -12,10 +12,9 @@ const BACKUP: str = ".breezybackup"
 const BACKUP_FORMAT: u64 = 1
 const BACKUP_NOTE: str = "breezyaim-backup.json"
 const BACKUP_FOLDER: str = "BreezyAim backups"
-/// About 2,500 hours of runs. All of it is in memory while it is read or written.
-const MOST_BACKUP: u64 = 1610612736
-const MOST_BACKUP_FILES: u64 = 400000
-const MOST_BACKUP_NOTE: u64 = 67108864
+/// Runs of a minute each for 16,000 hours. Only the list is in memory while a backup is read or written, so its size doesn't matter.
+const MOST_BACKUP_FILES: u64 = 1000000
+const MOST_BACKUP_NOTE: u64 = 268435456
 /// Ten minutes from an 8 kHz mouse in the oldest format take about 5 MB.
 const MOST_RUN_FILE: u64 = 67108864
 const MOST_SMALL_FILE: u64 = 16777216
@@ -104,22 +103,22 @@ struct BackupFile { path: str, size: u64, sha256: str }
 @derive(std.Json)
 struct BackupNote { breezyaim: str, version: u64, game: str, system: str, made: str, parts: Vec<str>, files: Vec<BackupFile> }
 
-/// A backup that is being put together.
-struct Packing { archive: zip.Archive, files: Vec<BackupFile> = [], left_out: Vec<str> = [], runs: u64 = 0 }
+/// A backup that is being written.
+struct Packing { zip: ZipOut = ZipOut {}, files: Vec<BackupFile> = [], left_out: Vec<str> = [], runs: u64 = 0 }
 
 /// Replays are packed already, and stay as they are.
-fn Packing.add(mut p: Packing, path: str, bytes: [u8]) fails { Problem } {
-    p.archive.put(path, bytes, if path.ends_with(".aat") { zip.Method.Stored } else { zip.Method.Deflated }) catch { _ => { fail Problem { message: "Could not add $path to the backup" } } }
+fn Packing.add(mut p: Packing, file: std.sys.AtomicFile, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.zip.put(file, path, bytes, !path.ends_with(".aat"))?
     p.files.push(BackupFile { path: path.clone(), size: bytes.len(), sha256: hex(std.crypto.sha256(bytes)) })
 }
 
 /// Add one of the player's files as it is. One that can't be read is named, and the rest go on.
-fn Packing.take(mut p: Packing, home: str, path: str) needs { std.sys.Fs } fails { Problem } {
+fn Packing.take(mut p: Packing, file: std.sys.AtomicFile, home: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let raw = std.sys.Fs.read_regular_bounded("$home/$path", most_for(path)) catch {
         std.sys.IoError { kind: .NotFound, .. } => { return }
         std.sys.IoError { kind, .. } => { p.left_out.push("$path: ${kind.message()}"); return }
     }
-    p.add(path, raw)?
+    p.add(file, path, raw)?
     if path.ends_with(".aat") { p.runs += 1 }
 }
 
@@ -141,24 +140,38 @@ fn Look.half(l: Look, computer: bool) -> str {
 
 fn system_name() -> str { match std.os.target() { .Windows => "windows", .MacOs => "macos", .Wasm => "browser", _ => "linux" } }
 
-/// Everything chosen, in one archive. Nothing is changed, and a run that finishes meanwhile is either in it or not.
-fn pack_backup(home: str, chosen: Chosen) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
-    let p = Packing { archive: zip.Archive.new() }
+/// Write everything chosen to a new backup: all of it or no file at all, on the disk before this returns, and for the player's eyes only.
+/// If there is nothing to back up, there is no file either.
+fn pack_backup(home: str, chosen: Chosen, path: str) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    let p = try { pack_into(file, home, chosen)? } catch {
+        Problem { message } => { std.sys.AtomicFile.abort(move file); fail Problem { message: message.clone() } }
+        std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } }
+    }
+    if p.files.is_empty() { std.sys.AtomicFile.abort(move file); return p }
+    std.sys.AtomicFile.commit_durable(move file, .Stable)?
+    p
+}
+
+/// Nothing in the library is changed, and a run that finishes meanwhile is either in the backup or not.
+priv fn pack_into(file: std.sys.AtomicFile, home: str, chosen: Chosen) -> Packing needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let p = Packing {}
     if chosen.on[PART_RUNS] {
         // The scenarios last: a run is only ever saved after its own, so none is missing from here.
-        for path in files_in(home, "runs")? { p.take(home, path)? }
-        for path in files_in(home, "runs/scenarios")? { p.take(home, path)? }
+        for path in files_in(home, "runs")? { p.take(file, home, path)? }
+        for path in files_in(home, "runs/scenarios")? { p.take(file, home, path)? }
     }
     if chosen.on[PART_SCENARIOS] {
-        for path in files_in(home, "scenarios")? { p.take(home, path)? }
+        for path in files_in(home, "scenarios")? { p.take(file, home, path)? }
     }
-    if chosen.on[PART_TUNING] { for path in files_in(home, "tuning")? { p.take(home, path)? } }
-    if chosen.on[PART_GROUPS] { p.take(home, "groups.json")? }
+    if chosen.on[PART_TUNING] { for path in files_in(home, "tuning")? { p.take(file, home, path)? } }
+    if chosen.on[PART_GROUPS] { p.take(file, home, "groups.json")? }
     if (chosen.on[PART_SETTINGS] || chosen.on[PART_COMPUTER]) && std.sys.Fs.exists(settings_path(home))? {
         try {
             let look = read_settings(home)?
-            if chosen.on[PART_SETTINGS] { p.add("settings.json", std.bytes.of_str(look.half(false)))? }
-            if chosen.on[PART_COMPUTER] { p.add(COMPUTER_SETTINGS, std.bytes.of_str(look.half(true)))? }
+            if chosen.on[PART_SETTINGS] { p.add(file, "settings.json", std.bytes.of_str(look.half(false)))? }
+            if chosen.on[PART_COMPUTER] { p.add(file, COMPUTER_SETTINGS, std.bytes.of_str(look.half(true)))? }
         } catch {
             Problem { message } => { p.left_out.push("settings.json: $message") }
             _ => ?
@@ -166,12 +179,12 @@ fn pack_backup(home: str, chosen: Chosen) -> Packing needs { std.sys.Fs, std.sys
     }
     if chosen.on[PART_SETTINGS] {
         // In today's format, whichever version they are from.
-        if saved_replay_keys(home) is .Some(keys) { p.add("replay-bindings.json", std.bytes.of_str(std.json.encode(keys)))? }
-        if saved_presets(home) is .Some(presets) { p.add("replay-presets.json", std.bytes.of_str(std.json.encode(presets)))? }
+        if saved_replay_keys(home) is .Some(keys) { p.add(file, "replay-bindings.json", std.bytes.of_str(std.json.encode(keys)))? }
+        if saved_presets(home) is .Some(presets) { p.add(file, "replay-presets.json", std.bytes.of_str(std.json.encode(presets)))? }
     }
     if chosen.on[PART_BENCHMARKS] {
-        for path in files_in(home, "bench")? { p.take(home, path)? }
-        p.take(home, "freezes.jsonl")?
+        for path in files_in(home, "bench")? { p.take(file, home, path)? }
+        p.take(file, home, "freezes.jsonl")?
     }
     let used: Vec<str> = []
     for f in p.files { if part_of(f.path) is .Some(i) && !used.contains(PARTS[i].id) { used.push(PARTS[i].id.clone()) } }
@@ -179,14 +192,9 @@ fn pack_backup(home: str, chosen: Chosen) -> Packing needs { std.sys.Fs, std.sys
         made: std.time.format_civil(std.time.at_offset(std.sys.Clock.wall(), 0), "%Y-%m-%dT%H:%M:%SZ") }
     let text = std.bytes.of_str(std.json.encode(note))
     if p.files.len() > MOST_BACKUP_FILES || text.len() > MOST_BACKUP_NOTE { refuse("There are too many files for one backup. Copy the data folder instead")? }
-    p.archive.put(BACKUP_NOTE, text, .Deflated) catch { _ => { fail Problem { message: "Could not write the backup's list" } } }
+    p.zip.put(file, BACKUP_NOTE, text, true)?
+    p.zip.finish(file)?
     p
-}
-
-fn Packing.bytes(p: Packing) -> Vec<u8> fails { Problem } {
-    let raw = p.archive.to_bytes()
-    if raw.len() > MOST_BACKUP { refuse("This is too much for one backup. Leave out the runs and copy their folder instead")? }
-    raw
 }
 
 @derive(std.Json)
@@ -207,13 +215,11 @@ fn back_up(home: str, chosen: Chosen, to: Option<str>) -> BackedUp needs { std.s
     let path = if named { folder.clone() } else { free_path(folder, "breezyaim-${run_stamp()[..15]}")? }
     // The one from before may be the only copy of something.
     if std.sys.Fs.exists(path)? { refuse("$path already exists. Choose another name")? }
-    let p = pack_backup(home, chosen)?
+    let p = pack_backup(home, chosen, path)?
     if p.files.is_empty() { refuse("There is nothing to back up yet")? }
-    let raw = p.bytes()?
-    write_kept(path, raw)?
     let used = Chosen { on: [false; 7] }
     for f in p.files { if part_of(f.path) is .Some(i) { used.on[i] = true } }
-    BackedUp { path: std.path.resolve(path)?, bytes: raw.len(), files: p.files.len(), runs: p.runs, parts: used.names(), left_out: p.left_out.clone() }
+    BackedUp { path: std.path.resolve(path)?, bytes: std.sys.Fs.stat(path)?.len, files: p.files.len(), runs: p.runs, parts: used.names(), left_out: p.left_out.clone() }
 }
 
 fn free_path(folder: str, stem: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -221,14 +227,4 @@ fn free_path(folder: str, stem: str) -> str needs { std.sys.Fs } fails { std.sys
     let n: u64 = 1
     while std.sys.Fs.exists(path)? { n += 1; path = "$folder/$stem-$n$BACKUP" }
     path
-}
-
-/// All of a file or none of it, on the disk before this returns, and for the player's eyes only.
-fn write_kept(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
-    let file = std.sys.AtomicFile.create(path, 0o600)?
-    try { std.sys.AtomicFile.write_all(file, bytes)? } catch {
-        std.sys.IoError { kind, path: at } => { std.sys.AtomicFile.abort(move file); fail std.sys.IoError { kind: kind, path: at.clone() } }
-    }
-    std.sys.AtomicFile.commit_durable(move file, .Stable)?
 }

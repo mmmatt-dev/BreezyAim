@@ -9,7 +9,7 @@ In the scenario browser, choose **Settings**, then **Your data**.
 - **Back up everything** saves one `.breezybackup` file in **BreezyAim backups** in your downloads and opens that folder.
 - **Back up without runs** saves a small file with your scenarios, groups, tuning and settings.
 
-A minute of play takes about 10 KB. Each backup is a new file, and the game never deletes one. A backup in your downloads won't survive a broken drive, so copy it somewhere else.
+A minute of play takes about 10 KB, and there is no limit on the size of a backup. A USB stick in the FAT32 format can't hold a file above 4 GB, so format a stick for larger ones as exFAT. Each backup is a new file, and the game never deletes one. A backup in your downloads won't survive a broken drive, so copy it somewhere else.
 
 A backup isn't encrypted. It says when you played and on what kind of computer, and can have the paths of your wall pictures. To show somebody a run, [share the replay](playing.md#sharing-a-replay) instead.
 
@@ -130,7 +130,7 @@ rsync -a --ignore-existing --exclude index.jsonl laptop:.local/share/breezyaim/r
 
 ## The file
 
-This part is for people who write tools. `src/backup.blood` makes a backup and `src/restore.blood` reads it.
+This part is for people who write tools. `src/backup.blood` makes a backup, `src/restore.blood` reads it and `src/archive.blood` has the ZIP format.
 
 A `.breezybackup` file is a ZIP. Its files have the same paths as in the data folder, except `computer/settings.json`, which has the half of `settings.json` that belongs to the computer. Replays are stored without compression. `breezyaim-backup.json` lists the rest:
 
@@ -144,7 +144,7 @@ A `.breezybackup` file is a ZIP. Its files have the same paths as in the data fo
 
 - `version` only goes up if older games could no longer read the rest. The game refuses a higher one.
 - A path that the game doesn't know is skipped and counted, so a later version can add files.
-- The limits are 1.5 GB, about 2,500 hours of runs, and 400,000 files. With more than that, copy the folder.
+- A backup can be any size, since only its list and one file at a time are in memory. More than 65,535 files or 4 GB uses ZIP64, which current ZIP programs read. The limit is a million files, or about 16,000 hours of one-minute runs. With more than that, copy the folder.
 
 Backups can come from strangers, so nothing in one is trusted:
 
