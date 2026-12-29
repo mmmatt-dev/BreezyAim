@@ -75,26 +75,113 @@ fn save_replay_keys(home: str, keys: [u32; 14]) needs { std.sys.Fs } fails { std
     std.sys.Fs.write_atomic("$home/replay-bindings.json", std.json.encode(out))?
 }
 
-/// The slow motion speed and zoom level are stored by value, independently of the run and its recorded preferences.
-priv fn saved_preset(path: str, values: [u64; 4], normal: u64) -> u64 needs { std.sys.Fs } {
+/// The slow motion speeds and zoom levels in hundredths, and which of each is in use. They apply to every replay.
+@derive(Eq, std.Json) struct ReplayPresets { slow: Vec<u64>, zoom: Vec<u64>, slow_rate: u64, zoom_rate: u64 }
+
+const SLOW_RANGE: (u64, u64) = (1, 99)
+const ZOOM_RANGE: (u64, u64) = (110, 2000)
+
+fn Viewer.chosen_presets(v: Viewer) -> ReplayPresets {
+    let out = ReplayPresets { slow: [], zoom: [], slow_rate: v.slow_rate, zoom_rate: v.zoom_rate }
+    for x in v.slow_presets { out.slow.push(x) }
+    for x in v.zoom_presets { out.zoom.push(x) }
+    out
+}
+
+fn save_presets(home: str, p: ReplayPresets) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic("$home/replay-presets.json", std.json.encode(p))?
+}
+
+/// Keep the usual presets if the file is missing or damaged.
+fn Viewer.load_presets(mut v: Viewer, home: str) needs { std.sys.Fs } {
+    let path = "$home/replay-presets.json"
+    if !(std.sys.Fs.exists(path) ?? false) {
+        v.slow_rate = older_rate("$home/replay-slow.json", SLOW_PRESETS, 1, 1)
+        v.zoom_rate = older_rate("$home/replay-zoom.json", ZOOM_PRESETS, 100, 0)
+        return
+    }
+    let bytes = std.sys.Fs.read(path) ?? { return }
+    let p = std.json.decode_bytes<ReplayPresets>(bytes) ?? { return }
+    if p.slow.len() != SLOW_PRESETS.len() || p.zoom.len() != ZOOM_PRESETS.len() { return }
+    if p.slow_rate >= p.slow.len() || p.zoom_rate >= p.zoom.len() { return }
+    for x in p.slow { if x < SLOW_RANGE.0 || x > SLOW_RANGE.1 { return } }
+    for x in p.zoom { if x < ZOOM_RANGE.0 || x > ZOOM_RANGE.1 { return } }
+    for i in 0..p.slow.len() { v.slow_presets[i] = p.slow[i]; v.zoom_presets[i] = p.zoom[i] }
+    v.slow_rate = p.slow_rate
+    v.zoom_rate = p.zoom_rate
+}
+
+/// The choice saved before presets could be changed, which was one of the usual values in units of `scale` hundredths.
+priv fn older_rate(path: str, values: [u64; 4], scale: u64, normal: u64) -> u64 needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) ?? { return normal }
     let value = std.json.decode_bytes<u64>(bytes) ?? { return normal }
-    for i in 0..values.len() { if values[i] == value { return i } }
+    for i in 0..values.len() { if values[i] / scale == value { return i } }
     normal
 }
 
-fn replay_slow_rate(home: str) -> u64 needs { std.sys.Fs } { saved_preset("$home/replay-slow.json", SLOW_PERCENT, 1) }
+priv fn hundredths(n: u64) -> str { digits(n.to_f64() / 100.0, 6) }
 
-fn replay_zoom_rate(home: str) -> u64 needs { std.sys.Fs } { saved_preset("$home/replay-zoom.json", ZOOM_TIMES, 0) }
-
-fn save_slow_rate(home: str, rate: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
-    std.sys.Fs.write_atomic("$home/replay-slow.json", std.json.encode(SLOW_PERCENT[rate]))?
+/// A click selects a preset, and a click on the selected one edits it.
+fn Viewer.press_preset(mut v: Viewer, act: Act, selected: bool) {
+    v.binding = .None
+    if v.editing == act { v.all = false; return }
+    match act {
+        .Preset { n } => { v.slow_rate = n; if selected { v.typed = hundredths(v.slow_presets[n]) } }
+        .ZoomPreset { n } => { v.zoom_rate = n; if selected { v.typed = hundredths(v.zoom_presets[n]) } }
+        _ => { return }
+    }
+    if selected { v.editing = act; v.all = true }
 }
 
-fn save_zoom_rate(home: str, rate: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
-    std.sys.Fs.write_atomic("$home/replay-zoom.json", std.json.encode(ZOOM_TIMES[rate]))?
+fn Viewer.drop_edit(mut v: Viewer) {
+    v.editing = .None
+    v.typed = ""
+    v.all = false
+    v.refused = ""
+}
+
+/// Going elsewhere keeps a value that can be used and drops any other.
+fn Viewer.leave_preset(mut v: Viewer) {
+    v.enter_preset()
+    v.drop_edit()
+}
+
+fn Viewer.preset_range(v: Viewer) -> str {
+    let range = if v.editing is .ZoomPreset { ZOOM_RANGE } else { SLOW_RANGE }
+    "${hundredths(range.0)} to ${hundredths(range.1)}"
+}
+
+fn Viewer.enter_preset(mut v: Viewer) {
+    let zoom = v.editing is .ZoomPreset
+    let at = match v.editing { .Preset { n } | .ZoomPreset { n } => n, _ => { return } }
+    let range = if zoom { ZOOM_RANGE } else { SLOW_RANGE }
+    let value = std.f64.round((std.num.parse_f64(v.typed) ?? 0.0) * 100.0).to_u64()
+    if value < range.0 || value > range.1 {
+        v.refused = "Enter ${v.preset_range()}"
+        return
+    }
+    let values = if zoom { v.zoom_presets } else { v.slow_presets }
+    for i in 0..values.len() { if i != at && values[i] == value { v.refused = "You already have ${hundredths(value)}x"; return } }
+    if zoom { v.zoom_presets[at] = value } else { v.slow_presets[at] = value }
+    v.drop_edit()
+}
+
+fn Viewer.type_preset(mut v: Viewer, sym: u32, text: u8, repeat: bool) {
+    if sym == ESCAPE { if !repeat { v.drop_edit() }; return }
+    if sym == RETURN || sym == 0xff8d { if !repeat { v.enter_preset() }; return }
+    if sym == 0xff08 || sym == 0xffff {
+        v.typed = if v.all || v.typed.is_empty() { "" } else { v.typed[0..v.typed.len() - 1].clone() }
+    } else if text == '.' || text >= '0' && text <= '9' {
+        let next = if v.all { "" } else { v.typed.clone() }
+        // Two digits, a point and two more. Nothing that fits a preset is longer.
+        let point = next.find(".") ?? next.len()
+        if text == '.' && point < next.len() || next.len() - point > 2 || point == next.len() && text != '.' && next.len() >= 2 { return }
+        std.text.push_byte(mut next, text)
+        v.typed = next
+    } else { return }
+    v.all = false
+    v.refused = ""
 }
 
 fn Viewer.bind(mut v: Viewer, at: u64, code: u32) {
@@ -119,9 +206,9 @@ fn viewer_place(c: Canvas) -> Place {
     Place { x: (c.w - PAGE_W * s) / 2.0, y: c.h - 43.0 * s, s: s }
 }
 
-const PANEL_TOP: f64 = -270.5
-const SLOW_Y: f64 = -259.5
-const ZOOM_Y: f64 = -234.5
+const PANEL_TOP: f64 = -284.0
+const SLOW_Y: f64 = -255.0
+const ZOOM_Y: f64 = -230.0
 const PRESET_W: f64 = 56.0
 
 fn preset_x(i: u64) -> f64 { 262.0 + i.to_f64() * (PRESET_W + 4.0) }
@@ -129,7 +216,7 @@ fn preset_x(i: u64) -> f64 { 262.0 + i.to_f64() * (PRESET_W + 4.0) }
 fn Viewer.control(v: Viewer, x: f64, y: f64) -> Act {
     if v.settings {
         if x < 66.0 || x > 510.0 || y < PANEL_TOP || y > -6.0 { return .Open }
-        for i in 0..SLOW_TEXT.len() {
+        for i in 0..v.slow_presets.len() {
             if x < preset_x(i) || x >= preset_x(i) + PRESET_W { continue }
             if y >= SLOW_Y && y < SLOW_Y + 21.0 { return .Preset { n: i } }
             if y >= ZOOM_Y && y < ZOOM_Y + 21.0 { return .ZoomPreset { n: i } }
@@ -137,6 +224,7 @@ fn Viewer.control(v: Viewer, x: f64, y: f64) -> Act {
         if y >= -37.0 && y <= -14.0 {
             if x >= 422.0 && x <= 498.0 { return .Open }
             if x >= 78.0 && x <= 190.0 { return .Reset }
+            if x >= 196.0 && x <= 296.0 { return .ResetPresets }
         }
         if y >= -172.5 && y < -44.0 && x >= 78.0 && x <= 498.0 {
             let i = ((y + 172.5) / 18.5).to_u64() + (if x < 288.0 { 0 } else { 7 })
@@ -160,15 +248,43 @@ fn Viewer.control(v: Viewer, x: f64, y: f64) -> Act {
     .None
 }
 
+/// The selected preset has a pencil, because clicking it again edits it.
+priv fn Viewer.draw_preset(v: Viewer, mut c: Canvas, x: f64, y: f64, act: Act, value: u64, selected: bool) {
+    if v.editing == act {
+        c.sticker(x, y, PRESET_W, 21.0, if v.refused.is_empty() { c.t.second } else { ALARM })
+        c.box(x + 1.0, y + 1.0, PRESET_W - 2.0, 19.0, 5.0, c.t.well)
+        let w = width(BODY, v.typed, 1.0)
+        if v.all { c.fill(x + 6.0, y + 5.0, w + 2.0, 11.0, mix(c.t.well, c.t.main, 50)) }
+        c.text(x + 7.0, y + 7.0, v.typed, WHITE)
+        c.fill(x + 8.0 + w, y + 5.0, 1.0, 11.0, c.t.second)
+        c.text_to(x + PRESET_W - 6.0, y + 7.0, "x", c.t.muted)
+        return
+    }
+    let text = "${hundredths(value)}x"
+    let hot = v.hot == act
+    if !selected { c.button(x, y, PRESET_W, text, ButtonStyle { hot: hot }); return }
+    c.button(x, y, PRESET_W, "", ButtonStyle { hot: hot, primary: true })
+    let size = std.f64.min(1.0, (PRESET_W - 22.0) / width(LOUD, text, 1.0))
+    c.glyphs(x + (PRESET_W - 12.0 - width(LOUD, text, size)) / 2.0, y + 10.5 - 3.5 * size, LOUD, text, size, ink(DARK, GLYPH))
+    // Its point, its body and, past a gap, its end.
+    let left = x + PRESET_W - 14.0
+    let bottom = y + 14.5
+    c.line(left, bottom, left + 1.4, bottom - 1.4, 1.2, ink(DARK, SOLID))
+    c.line(left + 1.2, bottom - 1.2, left + 5.6, bottom - 5.6, 3.0, ink(DARK, SOLID))
+    c.line(left + 6.3, bottom - 6.3, left + 7.7, bottom - 7.7, 3.0, ink(DARK, SOLID))
+}
+
 fn Viewer.shortcuts(v: Viewer, mut c: Canvas) {
     c.box(66.0, PANEL_TOP, 444.0, -6.0 - PANEL_TOP, 10.0, c.t.panel)
-    c.heading(80.0, SLOW_Y + 6.0, "Slow motion speed", 1.3, WHITE)
-    for i in 0..SLOW_TEXT.len() {
-        c.button(preset_x(i), SLOW_Y, PRESET_W, SLOW_TEXT[i], ButtonStyle { hot: v.hot == Act.Preset { n: i }, primary: v.slow_rate == i })
-    }
-    c.heading(80.0, ZOOM_Y + 6.0, "Zoom level", 1.3, WHITE)
-    for i in 0..ZOOM_TEXT.len() {
-        c.button(preset_x(i), ZOOM_Y, PRESET_W, ZOOM_TEXT[i], ButtonStyle { hot: v.hot == Act.ZoomPreset { n: i }, primary: v.zoom_rate == i })
+    c.heading(80.0, -274.5, "Presets", 1.3, WHITE)
+    let editing = v.editing != Act.None
+    let about = if !v.refused.is_empty() { v.refused.clone() } else if editing { "${v.preset_range()}, then Enter" } else { "Click a selected preset to edit it" }
+    c.text_to(497.0, -273.5, about, if v.refused.is_empty() { c.t.muted } else { ALARM })
+    c.text(80.0, SLOW_Y + 7.0, "Slow motion speed", WHITE)
+    c.text(80.0, ZOOM_Y + 7.0, "Zoom level", WHITE)
+    for i in 0..v.slow_presets.len() {
+        v.draw_preset(mut c, preset_x(i), SLOW_Y, .Preset { n: i }, v.slow_presets[i], v.slow_rate == i)
+        v.draw_preset(mut c, preset_x(i), ZOOM_Y, .ZoomPreset { n: i }, v.zoom_presets[i], v.zoom_rate == i)
     }
     c.heading(80.0, -196.5, "Replay shortcuts", 1.3, WHITE)
     c.text_to(497.0, -195.5, if v.binding.is_some() { "Press keys or Esc to cancel" } else { "Click an action to change it" }, c.t.muted)
@@ -182,9 +298,10 @@ fn Viewer.shortcuts(v: Viewer, mut c: Canvas) {
         c.text_to(x + 200.0, y + 5.0, if waiting { "Press keys" } else { cut(shortcut(v.keys[i]), 19) }, if waiting { DARK } else { c.t.second })
     }
     c.button(78.0, -37.0, 112.0, "Reset shortcuts", ButtonStyle { hot: v.hot == Act.Reset })
+    c.button(196.0, -37.0, 100.0, "Reset presets", ButtonStyle { hot: v.hot == Act.ResetPresets })
     c.button(422.0, -37.0, 76.0, "Done", ButtonStyle { hot: v.hot == Act.Open, primary: true })
-    let hint = if v.save_failed { "Could not save settings" } else { "Changes are saved for you" }
-    c.label_in(293.0, -30.0, hint, c.t.muted)
+    let hint = if v.save_failed { "Could not save" } else { "Changes are saved" }
+    c.label_in(359.0, -30.0, hint, c.t.muted)
 }
 
 fn Canvas.gear(mut c: Canvas, x: f64, y: f64, rgb: u32) {
@@ -322,7 +439,8 @@ priv fn Canvas.boost(mut c: Canvas, x: f64, right: f64, name: str, code: u32, on
 
 priv fn Canvas.boost_preset(mut c: Canvas, x: f64, w: f64, text: str, hot: bool) {
     c.box(x, 6.5, w, 18.0, 5.0, if hot { c.t.button } else { c.t.tile })
-    c.note_in(x + w / 2.0, 12.5, text, c.t.second)
+    let size = std.f64.min(NOTE, (w - 5.0) / width(BODY, text, 1.0))
+    c.glyphs(x + (w - width(BODY, text, size)) / 2.0, 15.5 - 3.5 * size, BODY, text, size, ink(c.t.second, GLYPH))
 }
 
 fn Viewer.draw(v: Viewer, mut c: Canvas, whole: Option<Overview>) {
@@ -357,9 +475,9 @@ fn Viewer.draw(v: Viewer, mut c: Canvas, whole: Option<Overview>) {
     c.gear(560.0, 15.5, if v.hot == Act.Open { WHITE } else { c.t.muted })
 
     c.boost(SLOW_X, RATE_X, "Slow Motion", v.keys[SLOW_KEY], v.slow(), v.hot is .SlowToggle)
-    c.boost_preset(RATE_X, RATE_W, SLOW_TEXT[v.slow_rate], v.hot is .SlowRate)
+    c.boost_preset(RATE_X, RATE_W, "${hundredths(v.slow_presets[v.slow_rate])}x", v.hot is .SlowRate)
     c.boost(ZOOM_X, LEVEL_X, "Zoom", v.keys[ZOOM_KEY], v.zoomed(), v.hot is .ZoomToggle)
-    c.boost_preset(LEVEL_X, LEVEL_W, ZOOM_TEXT[v.zoom_rate], v.hot is .ZoomRate)
+    c.boost_preset(LEVEL_X, LEVEL_W, "${hundredths(v.zoom_presets[v.zoom_rate])}x", v.hot is .ZoomRate)
     if !expanded { v.draw_timeline(mut c, -6.0) }
     if v.settings { v.shortcuts(mut c) }
 }

@@ -32,16 +32,18 @@ fn ReplayIndex.seek(index: ReplayIndex, mut shown: Run, c: Config, events: [Inpu
     fov
 }
 
-const SLOW_PERCENT: [u64; 4] = [10, 25, 50, 75]
-const SLOW_TEXT: [str; 4] = ["0.1x", "0.25x", "0.5x", "0.75x"]
-const ZOOM_TIMES: [u64; 4] = [2, 3, 4, 6]
-const ZOOM_TEXT: [str; 4] = ["2x", "3x", "4x", "6x"]
+/// Slow motion speeds and zoom levels in hundredths, until the player changes them.
+const SLOW_PRESETS: [u64; 4] = [10, 25, 50, 75]
+const ZOOM_PRESETS: [u64; 4] = [200, 300, 400, 600]
 const RATES: [u64; 4] = [1, 2, 4, 8]
 const SPEED_TEXT: [str; 4] = ["0.25x", "0.5x", "1x", "2x"]
 @derive(Eq) struct Viewer {
     ns: u64 = 0, end: u64, playing: bool = false, dragging: bool = false, hidden: bool = false
     rate: u64 = 2, slow_rate: u64 = 1, slow_key: bool = false, slow_on: bool = false
     zoom_rate: u64 = 0, zoom_key: bool = false, zoom_on: bool = false
+    slow_presets: [u64; 4] = SLOW_PRESETS, zoom_presets: [u64; 4] = ZOOM_PRESETS
+    /// The preset being typed. All of its old text is selected until the first key. `refused` says why the text can't be used.
+    editing: Act = .None, typed: str = "", all: bool = false, refused: str = ""
     interval: u64 = 4166667
     step_key: Option<u64> = .None, step_delay: u64 = 0
     settings: bool = false, binding: Option<u64> = .None, hot: Act = .None
@@ -59,7 +61,7 @@ fn Viewer.zoomed(v: Viewer) -> bool { v.zoom_key || v.zoom_on }
 /// The field of view that magnifies the middle of the screen by the zoom level.
 fn Viewer.fov(v: Viewer, recorded: f64) -> f64 {
     if !v.zoomed() { return recorded }
-    2.0 * std.f64.atan(std.f64.tan(recorded * RAD / 2.0) / ZOOM_TIMES[v.zoom_rate].to_f64()) / RAD
+    2.0 * std.f64.atan(std.f64.tan(recorded * RAD / 2.0) / (v.zoom_presets[v.zoom_rate].to_f64() / 100.0)) / RAD
 }
 
 /// Holding the slow motion key advances even a paused replay. Release restores the previous transport state.
@@ -111,7 +113,7 @@ fn Viewer.tick(mut v: Viewer, elapsed: u64) {
     }
     if !v.running() { return }
     let normal = elapsed * RATES[v.rate] / 4
-    let step = if v.slow() { normal * SLOW_PERCENT[v.slow_rate] / 100 } else { normal }
+    let step = if v.slow() { normal * v.slow_presets[v.slow_rate] / 100 } else { normal }
     v.ns = std.num.min(v.end, v.ns + step)
     if v.ns == v.end { v.pause() }
 }
@@ -127,7 +129,7 @@ fn Viewer.scrub(mut v: Viewer, x: f64) {
 
 fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
     match e {
-        .Blur => { v.pause(); v.zoom_key = false; v.dragging = false; v.binding = .None; v.over = .None }
+        .Blur => { v.pause(); v.zoom_key = false; v.dragging = false; v.binding = .None; v.over = .None; v.leave_preset() }
         .Point { x, y } => {
             if v.hidden { return true }
             if v.dragging { v.scrub((x - p.x) / p.s) }
@@ -146,17 +148,19 @@ fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
                 if v.dragging { v.scrub(local) }
                 v.dragging = false
             } else {
-                match v.control(local, top) {
+                let act = v.control(local, top)
+                if act != v.editing { v.leave_preset() }
+                match act {
                     .Back => { return false }
                     .Apply => v.toggle()
                     .Skip { forward } => v.step(forward, 500 * MS)
                     .Speed { .. } => { v.rate = (v.rate + 1) % 4 }
                     .SlowToggle => { v.slow_on = !v.slow_on }
                     .ZoomToggle => { v.zoom_on = !v.zoom_on }
-                    .Preset { n } => { v.slow_rate = n; v.binding = .None }
-                    .ZoomPreset { n } => { v.zoom_rate = n; v.binding = .None }
-                    .SlowRate => { v.slow_rate = (v.slow_rate + 1) % SLOW_PERCENT.len() }
-                    .ZoomRate => { v.zoom_rate = (v.zoom_rate + 1) % ZOOM_TIMES.len() }
+                    .Preset { n } => v.press_preset(act, v.slow_rate == n)
+                    .ZoomPreset { n } => v.press_preset(act, v.zoom_rate == n)
+                    .SlowRate => { v.slow_rate = (v.slow_rate + 1) % v.slow_presets.len() }
+                    .ZoomRate => { v.zoom_rate = (v.zoom_rate + 1) % v.zoom_presets.len() }
                     .Slide { .. } => {
                         v.dragging = true
                         v.over = .None
@@ -167,6 +171,13 @@ fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
                     .Open => { v.settings = !v.settings; v.binding = .None; v.pause(); v.hot = .None; v.over = .None }
                     .Pick { n } => { v.binding = .Some(n) }
                     .Reset => { v.keys = REPLAY_KEYS; v.slow_key = false; v.zoom_key = false; v.binding = .None }
+                    .ResetPresets => {
+                        v.slow_presets = SLOW_PRESETS
+                        v.zoom_presets = ZOOM_PRESETS
+                        v.slow_rate = 1
+                        v.zoom_rate = 0
+                        v.binding = .None
+                    }
                     _ => {}
                 }
             }
@@ -176,7 +187,11 @@ fn Viewer.input(mut v: Viewer, e: screen.Event, p: Place) -> bool {
             if sym == (v.keys[SLOW_KEY] & 0x1fffffff) { v.slow_key = false }
             if sym == (v.keys[ZOOM_KEY] & 0x1fffffff) { v.zoom_key = false }
         }
-        .Key { sym, shift, ctrl, repeat, .. } => {
+        .Key { sym, text, shift, ctrl, repeat, .. } => {
+            if v.editing != Act.None {
+                v.type_preset(sym, if ctrl { 0 } else { text }, repeat)
+                return true
+            }
             if sym == ESCAPE {
                 if repeat { return true }
                 if v.binding.is_some() { v.binding = .None }
@@ -291,8 +306,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
     let whole: Option<Overview> = .None
     let home = home_folder()
     v.keys = replay_keys(home)
-    v.slow_rate = replay_slow_rate(home)
-    v.zoom_rate = replay_zoom_rate(home)
+    v.load_presets(home)
     if !g.desk.is_empty() { g.desk[0].review() }
     defer { g.stop(); g.arrange() }
     if autoplay { g.sound.begin(g.look, false) }
@@ -318,7 +332,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             if v.running() { g.sound.score(g.look, shown.score, last) }
             if v.ns == v.end { finished = true }
         }
-        let before = v
+        let before = v.clone()
         redraw = false
         let was = v.running()
         let event: Option<screen.Event> = .None
@@ -339,12 +353,10 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             if e is .Redraw { redraw = true }
             if e is .Close { g.closed = true; return finished }
             let keys = v.keys
-            let rate = v.slow_rate
-            let level = v.zoom_rate
+            let presets = v.chosen_presets()
             if !v.input(e, viewer_place(g.canvas)) { return finished }
             if v.keys != keys { v.save_failed = !(try save_replay_keys(home, v.keys)).is_ok() }
-            if v.slow_rate != rate { v.save_failed = !(try save_slow_rate(home, v.slow_rate)).is_ok() }
-            if v.zoom_rate != level { v.save_failed = !(try save_zoom_rate(home, v.zoom_rate)).is_ok() }
+            if v.chosen_presets() != presets { v.save_failed = !(try save_presets(home, v.chosen_presets())).is_ok() }
             event = .None
         }
         g.graph = v.graph
