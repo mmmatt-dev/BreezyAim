@@ -70,7 +70,7 @@ python3 tests/updates.py   # on Linux and a Mac, offer it updates that it should
 
 Each registers `breezyaim:` links and `.breezy` files, which are replays or [scenario groups](scenario-groups.md#the-file). The system then runs `BreezyAim open LINK` or `BreezyAim open FILE`, or on a Mac hands the link or file to the app, which may be open already. `src/links.blood` takes only `breezyaim://replay/RUN` and `breezyaim://group/ID`, because any web page can send one, and fetches that run or [shared group](scenario-groups.md#links) from our server. Files go through the checks in `src/sharing.blood` ([what they are](replay-storage.md#shared-replays)) or `src/group_file.blood` ([the same for groups](scenario-groups.md#what-the-game-checks)). On a Mac the game goes back to the scenario browser to open it, leaving a replay, a guide or a scorecard, but a run finishes first. Elsewhere each opens a window of its own, which closes after a replay and goes on to the scenario browser after a group.
 
-**Open in app** on the website's leaderboards and group pages uses these links. **Watch** goes to `/play/?replay=RUN` instead, where the browser version gets the run from the server and checks it like the desktop game does.
+**Open in app** on the website's leaderboards and group pages uses these links. **Watch** goes to `/replay/?run=RUN` instead, where the [replay viewer](#the-replay-viewer) gets the run from the server and checks it like the desktop game does. The server sends links from before the viewer, `/play/?replay=RUN`, there too.
 
 An update on Windows replaces the game without running the installer, so the game registers `.breezy` itself the first time it is used after one. Keep `replay_type` in `src/update.blood` the same as `setup.iss`.
 
@@ -86,7 +86,7 @@ The installed game looks for a newer version when it opens, and **Update to X** 
 
 So the names and layout of the packages have to stay as they are, or games that players have can't read them. Versions before 0.2.5 could only update themselves on Windows.
 
-The **Nightly** workflow releases the newest `main` at 14:17 every day in Perth, when GitHub has more Macs free, if the game has changed since the last release. It runs every test on Linux, builds and checks the game on all three systems and in Chromium, then signs the builds and sends them to players. The browser version goes to `play/` in the same bucket, which the website serves at `/play/`. If one system fails, none of them get the new version. The Mac runs on GitHub, or on Blacksmith if GitHub has no Mac free for 15 minutes. It takes the version after the one players have. For a bigger step, raise `RELEASE` in `src/update.blood` and `version` in `package.blood` first. Tags such as `v0.2.2` mark what players have. To release right away, run `gh workflow run nightly.yml`. Add `-f dry_run=true` to stop before signing it.
+The **Nightly** workflow releases the newest `main` at 14:17 every day in Perth, when GitHub has more Macs free, if the game has changed since the last release. It runs every test on Linux, builds and checks the game on all three systems and in Chromium, then signs the builds and sends them to players. The browser version goes to `play/` in the same bucket and the replay viewer to `replay/`, which the website serves at `/play/` and `/replay/`. If one system fails, none of them get the new version. The Mac runs on GitHub, or on Blacksmith if GitHub has no Mac free for 15 minutes. It takes the version after the one players have. For a bigger step, raise `RELEASE` in `src/update.blood` and `version` in `package.blood` first. Tags such as `v0.2.2` mark what players have. To release right away, run `gh workflow run nightly.yml`. Add `-f dry_run=true` to stop before signing it.
 
 The same workflow then applies new database migrations and deploys the website from `server/`, every night, even if the game hasn't changed. It waits for the new version, and doesn't deploy if a test of the server or the game failed.
 
@@ -103,7 +103,7 @@ Keep the old address working directly. Installed games use it for updates and au
 ## The browser version
 
 ```sh
-python3 tools/web.py              # build into build/web and serve it on localhost:8017
+python3 tools/web.py              # build into build/web and serve it on localhost:8017, with the replay viewer at /replay/
 python3 tools/web.py --no-serve   # only build
 ```
 
@@ -118,6 +118,46 @@ python3 tools/web.py --no-serve && blood build -o aim && node tests/web.mjs
 ```
 
 It draws on the CPU, so measure speed on a real GPU, with a window.
+
+## The replay viewer
+
+```sh
+python3 tools/web.py --no-serve --replay   # build only this, into build/replay
+node tests/replay.mjs                      # try it in a headless Chromium
+```
+
+`/replay/` on the website plays `.breezy` files and runs from the leaderboards in any browser with WebGL 2 and WebAssembly SIMD: Chrome and Edge 91, Firefox 89 and Safari 16.4, or later. It is a separate, smaller module than the game: about a quarter of the size, with no imports and no JSPI, because the page calls it once for each picture and it never waits.
+
+- `src/embed.blood` is a replay on a page. It opens, checks, simulates, plays and draws with the same code as the game, so the page has no copy of any of that. `src/embed/exports.blood` has what the page can call. Those exports have a namespace of their own, which is how the module leaves out the rest of the game.
+- `replay/engine.js` makes the calls. It also runs in Node. Each replay gets an instance of its own, so a file that breaks one can't touch another.
+- `replay/viewer.js` is `<breezy-replay>`, the picture with its controls and graphs. `web/painter.js` draws, as it does for the browser version. It only asks for pictures while something moves and is on the screen.
+- `replay/index.html` and `page.js` are the page around it: choosing files, drag and drop, and links.
+
+Any page on the website can show a replay:
+
+```html
+<script type="module" src="/replay/viewer.js"></script>
+<breezy-replay run="RUN_ID" start="12.5"></breezy-replay>
+```
+
+`src="FILE.breezy"` plays a hosted file instead, and `open(bytes)` one that the page already has. The top of `viewer.js` lists the rest. A file on another site needs CORS headers from there. The home page only loads the viewer once somebody presses play.
+
+### Files on other sites
+
+`/replay/?src=ADDRESS` plays a `.breezy` file from any `https://` address, so a link to our site can show a stranger's file. These keep that safe, so don't loosen one without the others:
+
+- The visitor's browser fetches the file, never our server. It sends no cookies, login or referrer, and stops after 8 MB.
+- The module has no imports, so a file that breaks it still can't reach the page, the network or another replay. `open_shared` checks the file as it does for one that a player double-clicks.
+- The page puts names and numbers from the file in as text, and never shows what the other server says went wrong. Its Content-Security-Policy refuses code from anywhere but our own site.
+- The picture and the title name the site it came from. Nothing about it says leaderboard, rank or player, because a file can claim any scenario name, and its inputs can come from a program.
+
+A file can still waste time. The longest and busiest that we could make, ten minutes with 12 targets, freezes its own tab for about four seconds. The other site also sees the visitor's IP address, as with any link to it.
+
+### Previews in chats
+
+For `/replay/?run=RUN`, the server puts the player, score, scenario and rank in the page's `og:` tags. It names players as the leaderboard does and says nothing about a run that is hidden or whose player left. The card is of the small kind, `summary`, with the icon beside it. Links to files on other sites get the general one, as our server never opens those.
+
+The tests check it against the digest that the desktop game gives. After changing how it looks or draws, also try Firefox and Safari, which the test doesn't cover.
 
 ## Checking replays on a server
 
@@ -168,7 +208,8 @@ After editing a shader in `assets/shaders`, run `glslc -O --target-env=vulkan1.3
 - `src/backup.blood` packs the player's data into one file and `src/restore.blood` puts it back ([how it works](backups.md#the-file)). `src/data_folder.blood` finds and moves the data folder, and `src/data_page.blood` has the page for all of it. If you save a new kind of file, add it to `part_of` or it won't be backed up.
 - `src/commands.blood` lists every command once for the CLI and MCP. `src/main.blood` serves both.
 - `src/online.blood` talks to the leaderboard server, which is the TypeScript in `server/` ([how it works](leaderboards.md)). `src/submissions.blood` uploads personal bests for players who joined. `src/account.blood` has their account and that choice, `src/logins.blood` adds and merges logins, `src/account_page.blood` has the page for it and `src/approval.blood` asks the player before an agent deletes it ([how it works](accounts.md)). `src/sharing.blood` writes and reads the replays that players send each other, `src/group_file.blood` does the same for scenario groups, and `src/links.blood` opens what the system hands to the game.
-- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `files.js` keeps files in IndexedDB, and `files.html` is the page for getting them out.
+- `src/web.blood` runs the game in a browser tab, and `web/` is the page around it: `window.js` has the canvas, input and frame timing, `painter.js` draws with WebGL, `files.js` keeps files in IndexedDB, and `files.html` is the page for getting them out.
+- `src/embed.blood` plays a replay on a web page, and `replay/` is that page and the element that others can use ([how it works](#the-replay-viewer)).
 - `src/bench.blood` measures performance. `src/page.blood` is its page. `src/speed_bench.blood` holds the small benchmarks for `blood bench`.
 
 See [performance benchmarks](benchmarks.md) for measuring changes, [making it faster](performance.md) for what limits FPS and input lag and what to try next, and the [CLI and MCP reference](agents.md) for replay storage and analysis.

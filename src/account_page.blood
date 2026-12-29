@@ -107,6 +107,20 @@ fn join_form(a: Account) -> Form {
         Button { act: .Join { saved: true }, x: 292.0, y: 180.0, w: 200.0, label: "Join with saved bests too" }] }
 }
 
+/// What a public profile shows, with a way to turn it on, or the link to the one there is.
+fn profile_form(a: Account, page: str) -> Form {
+    let lines = PROFILE_NOTICE.lines()
+    if !a.profile { return question("Make your profile public?", lines, "Make it public", .Confirm, false) }
+    lines.push(page.clone())
+    let s = question("Your profile is public", lines, "Turn off", .Confirm, false)
+    s.chosen = .CopyLink
+    s.buttons[0].label = "Back"
+    s.buttons[1].w = 92.0
+    s.buttons.push(Button { act: .CopyLink, x: 244.0, y: 180.0, w: 108.0, label: "Copy link" })
+    s.buttons.push(Button { act: .Open, x: 362.0, y: 180.0, w: 130.0, label: "Open in browser" })
+    s
+}
+
 fn account_form(a: Account, c: Choice, note: str) -> Form {
     let on = a.leaderboards == .Some(true)
     let rows: Vec<FormRow> = [
@@ -118,6 +132,8 @@ fn account_form(a: Account, c: Choice, note: str) -> Form {
         if !on { FormRow { title: "Runs on this computer", about: "They stay private, and stay here if you log out or delete your account." } }
         else if c.since.is_empty() { FormRow { title: "Runs on this computer", about: "Your saved personal bests count too." } }
         else { FormRow { title: "Runs on this computer", about: "Only runs finished since ${stamp_text(c.since)} UTC can be uploaded.", label: "Add saved bests", act: .AddSaved } }
+        FormRow { title: "Public profile: ${if a.profile { "on" } else { "off" }}", about: if !a.profile { "Nobody can see all your scores on one page." } else if a.banned { "Nobody can see it while this account is banned." } else if on { "Anyone can see all your leaderboard scores on one page." } else { "Out of sight while the leaderboards are off." }
+            label: if a.profile { "See profile" } else if on && !a.banned { "Make public" } else { "" }, act: .Profile }
         FormRow { title: "Your scores", about: "See what you have on the leaderboards, and delete any of it.", label: "See scores", act: .Scores }
         FormRow { title: "Your data", about: "Save everything the server has about you, with your replays.", label: "Export", act: .Export }
     ]
@@ -238,6 +254,15 @@ fn Game.account_page(mut g: Game, o: Online)
                 note = g.do_online(o, .Leave)
             }
             .Name => { note = g.do_online(o, .Name { hide: !a.anonymous }) }
+            .Profile => {
+                let page = o.profile_page(a)
+                match g.form(mut profile_form(a, page))? {
+                    .Confirm => { note = g.do_online(o, .Profile { on: !a.profile }) }
+                    .CopyLink => { g.share(page)?; note = "Copied $page" }
+                    .Open => { open_page(page)? }
+                    _ => {}
+                }
+            }
             .Scores => { note = g.scores_page(o)? }
             .Logins => { note = g.logins_page(o, mut a)? }
             .Export => { note = g.do_online(o, .Export { folder: o.export_folder() }) }

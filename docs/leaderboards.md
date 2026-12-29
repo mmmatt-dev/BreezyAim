@@ -19,11 +19,14 @@ Unless you have joined, nothing is submitted. If you logged in before joining be
 ./aim join-leaderboards                   # new personal bests become public
 ./aim leaderboard                         # list them
 ./aim leaderboard --scenario "NAME"       # the top 100
+./aim player PLAYER_ID                    # a public profile, by ID or link
 ./aim play-online "NAME"                  # one run, exactly as it is ranked
 ./aim watch-online RUN_ID
 ```
 
-The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the browser, and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. The browser version can only watch a replay that the website links to, as `/play/?replay=RUN_ID`. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
+The server's address opens a page about the game. `/leaderboards` there has the same leaderboards. Pick a scenario, then its difficulty. If several have the same name, the newest comes first. **Watch** beside a run plays its replay in the [replay viewer](playing.md#watching-in-a-browser), and **Open in app** opens it in the installed game. `/download` has the game for Windows, Mac and Linux, and `/play/` has the browser version. Agents have these commands as MCP tools too. `/replay/?run=RUN_ID` is a link to any run on a leaderboard, and `&t=12.5` starts it at 12.5 seconds. Older links to `/play/?replay=RUN_ID` lead there too. `/g/ID` is the page of a [shared group](scenario-groups.md#links).
+
+`/players/ID` is the page of a player who made their [profile public](accounts.md#public-profile), and names on the leaderboards link to it. It can be searched, filtered by difficulty and sorted by rank, date or scenario. `/api/players/ID` has the same as JSON. Ranks below 100 show as `100+`, because leaderboards list 100 runs.
 
 A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord or Steam ID and display name, and nothing else from there.
 
@@ -31,14 +34,18 @@ A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV
 
 The whole top 100 comes in one request, so scrolling sends none. The game keeps each leaderboard for five minutes, and asks for the list of leaderboards once a session unless a scenario is missing from it. **Refresh** or a new best loads one again sooner.
 
+A profile takes one request to the Worker and one batch of two indexed D1 queries: the player's best runs with their ranks, and the names of the leaderboards. Counting a rank stops after 100 runs, so popular leaderboards don't make it dearer. Filtering and sorting happen in the browser, and every link preview uses the same picture, `public/img/profile.png`.
+
 ## What the server accepts
 
 Anyone can write a program that talks to a public server, and any key hidden in the game could be taken out of it. So the server doesn't try to recognise the game. It only does things that are no use for anything else:
 
-- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour.
+- One address can make about 300 requests a minute in each of Cloudflare's locations. A home's IPv6 addresses count as one. Past that, the server answers without touching the database or the bucket.
+- Uploads need a login that has joined the leaderboards, and each player can send 60 an hour. Past that, an upload writes nothing.
 - A file must be a whole, undamaged replay of at most 256 KB, from a finished run that the aimbot didn't touch.
 - It must be of a scenario that an admin published, with the same settings.
 - It must beat any score that the player deleted there.
+- It must not be on the server already.
 - Only a personal best is stored, and only the best three for each player and leaderboard.
 
 - A [scenario group](scenario-groups.md#sharing-a-group) that a player makes a link to must be a group of at most 512 KB. It counts towards the 60 an hour, and each player can have 50 links.
@@ -77,11 +84,23 @@ Before deploying, run `npx wrangler r2 bucket create breezyaim-replays` after lo
 
 [Releasing a version](development.md#releasing-a-version) fills the releases bucket. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
 
+### Stopping floods before the Worker
+
+The Worker's own limit saves the database and buckets, but Cloudflare still counts each request that it refuses. A rate limiting rule on your domain stops those first. In the Cloudflare dashboard, open the domain, then **Security > Security rules**, and create a rate limiting rule. A free domain can have one:
+
+- **If** (edit the expression): `starts_with(http.request.uri.path, "/")`
+- **Counting** by IP address, 100 requests in 10 seconds
+- **Then** block, for 10 seconds
+
+It only covers your domain, not the `workers.dev` address.
+
 ### Upgrading an existing leaderboard
 
 From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
 
 Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice. `public/privacy.html` describes the official server, so change it for your own.
+
+Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it.
 
 ### The official server
 

@@ -175,11 +175,22 @@ Choose **Settings** in the scenario browser, then **Your data**, to back up your
 
 Click **Share replay** at the bottom of the scorecard. The game saves the run as a `.breezy` file in **BreezyAim replays** in your downloads and opens that folder, so you can send the file any way you like. To share an older run, open its scorecard from the scenario browser or select its row under **Your runs** first. A minute of play takes about 10 KB.
 
-To watch one that somebody sent you, double-click it. If the game is open, you can also drop the file on the scenario list. You don't need their scenario. Playback uses your own colours, keys and video settings, and the run never joins your scores or history.
+To watch one that somebody sent you, double-click it, or open it [in a browser](#watching-in-a-browser). If the game is open, you can also drop the file on the scenario list. You don't need their scenario. Playback uses your own colours, keys and video settings, and the run never joins your scores or history.
 
 The file has the inputs, seed, sensitivity, FOV and results of the run, and the scenario with its name. Your settings, your computer, when you played and the description of your own scenario stay out of it. The game plays the run again before showing it, and refuses a file whose score doesn't match.
 
-Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share or open replays yet.
+Double-clicking works once the [installed game](https://breezyaim.com/download) is new enough. **Update** in the scenario browser takes care of that. On Mac and Linux, versions before 0.2.5 can't update themselves, so install the new one once. The browser version can't share replays yet.
+
+### Watching in a browser
+
+Anyone can watch at [the replay viewer](https://breezyaim.com/replay/), with nothing to install and no login. It works in current versions of Chrome, Edge, Firefox and Safari, on phones too. Choose a `.breezy` file or drop it on the page. The file stays on your device. **Watch** on the website's leaderboards opens the same viewer.
+
+- It has the game's playback speeds, slow motion, zoom and mouse path, and the same shortcuts: **Space** plays, the arrows step, and holding **F** or **G** slows down or zooms in.
+- The timeline is blue where the player was on target and pink where they weren't. **Graphs** shows the score pace and the distance off target. Click either one to go to that moment.
+- For a run from the leaderboards, **Copy link** makes a link to the moment you're at, and **Open in app** shows it in the desktop game. To link to a moment yourself, add `&t=83.5` or `&t=1m23s`.
+- **Download** saves the replay as a `.breezy` file.
+- To link to a file that you host yourself, use `https://breezyaim.com/replay/?src=ADDRESS`. The address has to start with `https://`, and its site has to let other sites read the file (CORS), as raw files on GitHub do. The viewer shows which site it came from.
+- Links to leaderboard runs show the player, score and rank when you paste them in Discord and other chats.
 
 ### In a browser
 

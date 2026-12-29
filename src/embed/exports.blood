@@ -1,0 +1,79 @@
+/// What a web page can call to show a replay. `src/embed.blood` does the work, and `replay/engine.js` makes the calls.
+///
+/// A library gets the exports of its entry's namespace. So the game in a browser, the check for servers and this each have one of their own,
+/// which leaves the others out.
+namespace aim.embed
+
+/// What a handle leads to: one replay, or none and why.
+struct Slot { said: str, replay: Vec<aim.Embed> = [] }
+
+/// Open a `.breezy` file, or a run from the leaderboards with its `scene`. `aim_replay_said` tells how that went. The others take the
+/// handle that this returns, which is 0 if there is no room for one.
+@export("aim_replay_open") pub fn open(file: [u8], scene: [u8]) -> u64 {
+    let slot = try {
+        let e = if scene.is_empty() { aim.Embed.shared(file)? } else { aim.Embed.online(file, scene)? }
+        Slot { said: std.json.encode(e.facts()), replay: [move e] }
+    } catch { aim.Problem { message } => Slot { said: "{\"error\":${std.json.encode(message)}}" } }
+    match move std.hot.try_box_new(move slot) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+/// Copy as much as fits. Returns how many there are.
+fn put<T: std.Copy>(items: [T], mut out: [T]) -> u32 {
+    for i in 0..std.num.min(items.len(), out.len()) { out[i] = items[i] }
+    items.len().to_u32()
+}
+
+/// Take the replay out of its handle and put it back. A closure for `std.hot.with_box` can't write to the page's buffers.
+fn take(h: u64) -> Slot { std.hot.box_take<Slot>(h) }
+fn keep(h: u64, move s: Slot) { std.hot.box_put<Slot>(h, move s) }
+
+/// The run and its graphs as JSON, or an `error`.
+@export("aim_replay_said") pub fn said(h: u64, mut out: [u8]) -> u32 {
+    let s = take(h)
+    let n = put(std.bytes.of_str(s.said), mut out)
+    keep(h, move s)
+    n
+}
+
+/// One of the page's own controls.
+@export("aim_replay_act") pub fn act(h: u64, what: u32, value: f64) { std.hot.with_box_mut<Slot, ()>(h) { mut s => s.replay[0].act(what, value) } }
+
+/// 1 if the key does something here.
+@export("aim_replay_key") pub fn key(h: u64, sym: u32, mods: u32, down: u32) -> u32 {
+    std.hot.with_box_mut<Slot, u32>(h) { mut s => if s.replay[0].key(sym, mods, down != 0) { 1 } else { 0 } }
+}
+
+@export("aim_replay_let_go") pub fn let_go(h: u64) { std.hot.with_box_mut<Slot, ()>(h) { mut s => s.replay[0].let_go() } }
+
+/// Go on by `elapsed` nanoseconds and draw a picture of `w` by `high` pixels, `d` to each of the page's. Fills in its triangles, where the
+/// room is seen from and the `state` of everything around it.
+@export("aim_replay_frame") pub fn frame(h: u64, elapsed: f64, w: u32, high: u32, d: f64, mut state: [f64], mut eye: [f32], mut verts: [screen.Vertex]) {
+    let s = take(h)
+    s.replay[0].frame(std.f64.clamp(elapsed, 0.0, 1000000000.0).to_u64(), w, high, d)
+    s.replay[0].state(mut state)
+    let _ = put(s.replay[0].g.canvas.out, mut verts)
+    if s.replay[0].g.canvas.eye is .Some(e) {
+        let _ = put([e.across[0], e.across[1], e.across[2], e.down[0], e.down[1], e.down[2], e.deep[0], e.deep[1], e.deep[2], e.origin[0], e.origin[1], e.origin[2]], mut eye)
+    }
+    keep(h, move s)
+}
+
+/// The room behind every picture, and where each part of it ends. Ask after the first picture.
+@export("aim_replay_room") pub fn room(h: u64, mut corners: [screen.Corner], mut ends: [u32]) -> u32 {
+    let s = take(h)
+    let _ = put(s.replay[0].g.canvas.ends, mut ends)
+    let n = put(s.replay[0].g.canvas.corners, mut corners)
+    keep(h, move s)
+    n
+}
+
+/// The score if the whole run went like the moment at `ms`.
+@export("aim_replay_pace") pub fn pace(h: u64, ms: f64) -> f64 { std.hot.with_box<Slot, f64>(h) { s => s.replay[0].pace(std.f64.max(0.0, ms).to_u64()) } }
+
+/// The run as a `.breezy` file. 0 if it can't be one.
+@export("aim_replay_file") pub fn file(h: u64, mut out: [u8]) -> u32 {
+    let s = take(h)
+    let bytes = try { s.replay[0].s.shared()? } catch { aim.Problem { .. } => std.bytes.Bytes.new() }
+    keep(h, move s)
+    put(bytes.view_of(), mut out)
+}
