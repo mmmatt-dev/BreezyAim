@@ -253,14 +253,4 @@ export async function alone(work) {
     }
 }
 
-// A file dropped on the game, for the files page to open. In a database of its own, so that it is never part of the library.
-
-const passing = async act => {
-    const request = indexedDB.open('breezyaim-dropped', 1)
-    request.onupgradeneeded = () => request.result.createObjectStore('files')
-    const own = await done(request)
-    try { return await done(act(own.transaction('files', 'readwrite').objectStore('files'))) } finally { own.close() }
-}
-export const pass = file => passing(t => t.put(file, 'dropped'))
-export const passed = () => passing(t => t.get('dropped'))
-export const forget = () => passing(t => t.delete('dropped'))
+export { forget, pass, passed, practice } from './pass.js'

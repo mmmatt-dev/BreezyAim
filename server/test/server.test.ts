@@ -291,6 +291,8 @@ test('a run has a page that says what it is, and old links lead to it', async ()
     assert.equal(meta(linked.html, 'twitter:card'), 'summary')
     for (const [t, text] of [['12.5', 'Watch from 0:12'], ['1m', 'Watch the replay'], ['0:59', 'Watch from 0:59'], ['x', 'Watch the replay'], ['%3Cb%3E', 'Watch the replay']])
         assert.ok(meta((await runPage(`${id}?t=${t}`)).html, 'og:description').includes(`${text} `), t)
+    // Some apps open this address instead of the one that was sent, so it leads to the same moment.
+    for (const [t, same] of [['12.5', '?t=12.5'], ['0:59', '?t=59'], ['1m', ''], ['x', '']]) assert.equal(meta((await runPage(`${id}?t=${t}`)).html, 'og:url'), url + same)
     const { player, score, rank, best, scenario, board, duration_ms, ...rest } = (await details(id)).body
     assert.deepEqual([player, score, rank, best, scenario, board, duration_ms], [AWKWARD, 99.5, 1, null, 'Snapglide', boardId, 60000])
     assert.deepEqual(Object.keys(rest).sort(), ['at', 'run', 'unit'], 'nothing else about the player')

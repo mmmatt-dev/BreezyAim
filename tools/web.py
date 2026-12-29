@@ -57,7 +57,7 @@ def build():
 
 def build_viewer():
     compile_wasm("aim.embed.open", VIEWER/"replay.wasm")
-    for path in [*(ROOT/"replay").iterdir(), ROOT/"web/painter.js", ROOT/"web/keys.js", ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
+    for path in [*(ROOT/"replay").iterdir(), ROOT/"web/painter.js", ROOT/"web/keys.js", ROOT/"web/pass.js", ROOT/"assets/icon.png", *(ROOT/"assets/fonts").iterdir(), ROOT/"LICENSE", ROOT/"THIRD-PARTY-NOTICES.md"]:
         shutil.copy(path, VIEWER/path.name)
     # One file instead of three to wait for.
     text = {name: (ROOT/"assets/shaders"/file).read_text() for name, file in SHADERS.items()}
@@ -71,6 +71,9 @@ class Page(SimpleHTTPRequestHandler):
             path = path.removeprefix("/replay")
         else:
             self.directory = str(OUT)
+            # The website has the game here.
+            if path.startswith("/play/"):
+                path = path.removeprefix("/play")
         return super().translate_path(path)
 
     def end_headers(self):

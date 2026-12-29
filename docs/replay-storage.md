@@ -45,7 +45,7 @@ These come from strangers, so opening one checks more than a saved replay needs:
 - The run is simulated again and must give the results in the file.
 - The settings in it are thrown away unread, because some are paths to pictures.
 
-The [replay viewer](development.md#the-replay-viewer) on the website makes the same checks with the same code. It is watched from memory and never saved with the player's runs. Give a new layout its own `SHARED_FORMAT`, and keep reading the old one, because players keep these files.
+The [replay viewer](development.md#the-replay-viewer) on the website makes the same checks with the same code. It is watched from memory and never saved with the player's runs. Playing its scenario takes only the scenario, tuning and seed from it (`Saved.again`). Give a new layout its own `SHARED_FORMAT`, and keep reading the old one, because players keep these files.
 
 ## Older replays
 

@@ -10,10 +10,11 @@ struct Tool {
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
 const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_score:string show_progress:string show_marker:string health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string usage_stats:string reset:boolean"
 
-const TOOLS: [Tool; 58] = [
+const TOOLS: [Tool; 59] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
+    Tool { cli: "play-replay", mcp: "play_replay", about: "Play what a replay was played on once, with exactly its scenario and tuning but the player's own aim settings. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards. The replay itself is not kept or uploaded.", args: "run:string! same_seed:boolean sensitivity:number fov:number" },
     Tool { cli: "list", mcp: "list_scenarios", about: "List local tracking scenarios.", args: "" },
     Tool { cli: "families", mcp: "scenario_families", about: "Group related scenario versions.", args: "" },
     Tool { cli: "save-as", mcp: "save_scenario_as", about: "Save a standalone copy with its own scores. Omitted values use the current browser tuning.",
@@ -105,7 +106,7 @@ const DETAILS: [(str, str); 76] = [
     ("duration", "Seconds the run lasts, 1 to 600. Speed doesn't change it"),
     ("seed", "Unsigned seed, random if omitted"), ("fov", "Horizontal field of view in degrees"),
     ("sensitivity", "Degrees per mouse count"), ("events", "JSON array of mouse inputs in timestamp order"),
-    ("first", "Run to compare, as for run"), ("second", "Run to compare it with"), ("same_seed", "Use the seed of the linked replay"),
+    ("first", "Run to compare, as for run"), ("second", "Run to compare it with"), ("same_seed", "Use the seed of the replay, for the same target movements"),
     ("run", "Saved run ID or latest. To look at someone else's run, the link to its replay on the leaderboards or the path of its .breezy file"), ("scenario", "Scenario name from list"),
     ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
     ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),

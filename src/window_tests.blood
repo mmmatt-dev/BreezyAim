@@ -1713,6 +1713,13 @@ test "the GPU draws every screen" {
                 watched.draw(mut g.canvas, whole)
                 g.keep(mut booth, folder, e.0)?
             }
+            for open in [false, true] {
+                let received = Viewer { ns: 20043 * MS, end: r.run.score.elapsed * MS, graph: open, rise: if open { RISE } else { 0 }, offers: true }
+                g.start_canvas()
+                g.draw_run(r.run)
+                received.draw(mut g.canvas, whole)
+                g.keep(mut booth, folder, if open { "viewer-offers-graph" } else { "viewer-offers" })?
+            }
             g.mode = MODE_SESSION
             let chart = Chart {}
             chart.fit(r.run, 1000)

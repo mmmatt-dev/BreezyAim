@@ -39,6 +39,7 @@ export async function site() {
             ask.on('data', part => { body += part }).on('end', () => { posts.push([pathname, body, ask.headers]); reply.writeHead(200).end('{"counted":true}') })
             return
         }
+        if (ask.method !== 'GET') posts.push([pathname, '', ask.headers])
         if (pathname.startsWith('/api/')) return api[pathname] ? reply.writeHead(200).end(api[pathname]()) : reply.writeHead(404).end('{"error":"There is no such run"}')
         const [, part] = pathname.match(/^\/(play|replay)\//) ?? [], game = part === 'play'
         const folder = join(root, part ? { play: 'build/web', replay: 'build/replay' }[part] : 'server/public')

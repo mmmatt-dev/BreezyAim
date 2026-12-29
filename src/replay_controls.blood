@@ -253,6 +253,11 @@ fn Viewer.control(v: Viewer, x: f64, y: f64) -> Act {
         }
         return .None
     }
+    let above = y - v.offer_top()
+    if v.offers && above >= 0.0 && above < 22.0 {
+        if x >= OFFER_X && x < OFFER_X + OFFER_W { return .Practise { same_seed: false } }
+        if x >= OFFER_SEED_X && x < OFFER_SEED_X + OFFER_SEED_W { return .Practise { same_seed: true } }
+    }
     if y < 0.0 && y >= v.graph_top() && x >= v.track_left() - 7.0 && x <= 569.0 { return .Slide { row: 0 } }
     if y < 0.0 || y > 31.0 || x < 0.0 || x > PAGE_W { return .None }
     if x < 42.0 { return .Skip { forward: false } }
@@ -337,6 +342,10 @@ fn Canvas.gear(mut c: Canvas, x: f64, y: f64, rgb: u32) {
 }
 
 const GRAPH_H: f64 = 76.0
+const OFFER_X: f64 = 382.0
+const OFFER_W: f64 = 108.0
+const OFFER_SEED_X: f64 = 494.0
+const OFFER_SEED_W: f64 = 76.0
 const TAB_X: f64 = 152.0
 const TAB_W: f64 = 62.0
 const TAB_H: f64 = 16.0
@@ -374,6 +383,9 @@ fn Viewer.lift(v: Viewer) -> f64 {
 }
 
 fn Viewer.graph_top(v: Viewer) -> f64 { -16.0 - (GRAPH_H - 16.0) * v.lift() }
+
+/// The buttons to play it stay above the graph.
+fn Viewer.offer_top(v: Viewer) -> f64 { v.graph_top() - 26.0 }
 
 fn Viewer.track_left(v: Viewer) -> f64 { if !v.settings && v.rise > 0 { 152.0 } else { 14.0 } }
 
@@ -501,6 +513,10 @@ fn Viewer.draw(v: Viewer, mut c: Canvas, whole: Option<Overview>) {
     c.boost_preset(LEVEL_X, LEVEL_W, "${hundredths(v.zoom_presets[v.zoom_rate])}x", v.hot is .ZoomRate)
     if !expanded { v.draw_timeline(mut c, -6.0) }
     if v.settings { v.shortcuts(mut c) }
+    else if v.offers {
+        c.button(OFFER_X, v.offer_top(), OFFER_W, "Play scenario", ButtonStyle { hot: v.hot == Act.Practise { same_seed: false }, primary: true })
+        c.button(OFFER_SEED_X, v.offer_top(), OFFER_SEED_W, "Same seed", ButtonStyle { hot: v.hot == Act.Practise { same_seed: true } })
+    }
 }
 
 fn Viewer.draw_timeline(v: Viewer, mut c: Canvas, y: f64) {

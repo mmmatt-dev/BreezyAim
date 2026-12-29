@@ -270,8 +270,8 @@ try {
     assert.match(await preview(large), new RegExp(`${all - part} new, ${part} you have already`))
     assert.match(await restore(), new RegExp(`^Restored with ${all - part} runs\\.$`))
     assert.equal(await run(have), all)
-    assert.equal(await run(`document.getElementById('unfinished').hidden`), true)
-    assert.equal(await run(`document.querySelectorAll('#runs tbody tr').length`), 100)
+    // The list is drawn again just after the page is done.
+    await until('the page shows that it is finished', `document.getElementById('unfinished').hidden && document.querySelectorAll('#runs tbody tr').length === 100`)
     await click('more')
     await until('the older runs show', `document.querySelectorAll('#runs tbody tr').length === 200`)
     const again = await download(() => click('backup'))

@@ -191,6 +191,12 @@ async function watch(bytes, name) {
     box.append(viewer)
     box.setAttribute('aria-label', name)
     box.onclose = () => viewer.remove()
+    by('same').checked = false
+    by('practise').onclick = async () => {
+        viewer.pause()
+        try { await files.pass(new File([bytes], name)) } catch (e) { console.warn(e); box.close(); by('said').textContent = 'This browser could not pass the replay to the game.'; return }
+        location.href = `./${files.practice(by('same').checked)}`
+    }
     if (!box.open) box.showModal()
     try { await viewer.open(bytes) } catch (e) {
         box.close()

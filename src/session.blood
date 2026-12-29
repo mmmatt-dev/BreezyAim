@@ -375,9 +375,8 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     fixed = selected
                     ready = true
                 } else {
-                    let seed = if c.same_seed { rules.seed } else { random_seed()? }
                     try {
-                        if g.play_unlisted(home, mut runs, q, rules.scene().rules(seed, look)?)? is .Some(row) { latest = .Some(row); g.shelf.note = "Saved. This version isn't in your list" }
+                        if g.play_unlisted(home, mut runs, q, c.saved.again(c.same_seed, look)?)? is .Some(row) { latest = .Some(row); g.shelf.note = "Saved. This version isn't in your list" }
                     } catch { Problem { message } => { error = message.clone() }, _ => ? }
                 }
                 continue
@@ -503,7 +502,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     if is_backup(path) { backup = .Some(path); data = true; continue }
                     try {
                         if linked_group(path)? is .Some(file) { incoming.push(file); continue }
-                        if is_shared(path) { g.watch_online(read_shared(path)?, 0)?; continue }
+                        if is_shared(path) { if g.watch_received(read_shared(path)?, 0)? is .Some(c) { challenges.push(c) }; continue }
                         let added = import_scenario(home, path)?.member_key()
                         g.shelf.select(0)
                         list = catalogue(home, start)?
@@ -524,7 +523,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                         match g.arrival(home, link)? {
                             .Group { file } => { incoming.push(file.clone()) }
                             .Scenario { shared } => { offers.push(shared.clone()) }
-                            .None => { g.watch_from(home, link)? }
+                            .None => { if g.watch_from(home, link)? is .Some(c) { challenges.push(c) } }
                         }
                     } catch {
                         Problem { message } => { error = message.clone() }

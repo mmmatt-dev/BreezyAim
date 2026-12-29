@@ -26,11 +26,12 @@ main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #run input { width: 18px; height: 18px; margin: 0; accent-color: #3df27a; }
 #run .button { margin: 0; padding: 3px 12px; }
 #hint { width: 100%; }
+.file #hint { width: auto; }
 #hint:empty { display: none !important; }
 /* A phone that is small or on its side has no room for more than the replay. */
 @media (max-height: 480px), (max-width: 480px) and (max-height: 640px) { #run { display: none; } }
-/* The game needs a mouse. */
-@media (hover: none) and (pointer: coarse) { #again { display: none !important; } }
+/* The game needs a mouse. For a file there is nothing else to say. */
+@media (hover: none) and (pointer: coarse) { #again, #run.file { display: none !important; } }
 #welcome { width: min(100% - 32px, 640px); margin: auto; padding: 32px; background: #392a42; border: 3px dashed #6a5074; border-radius: 18px; text-align: center; }
 h1 { margin: 0 0 12px; font: 34px/1.2 Titan, system-ui, sans-serif; color: #ff5c9a; }
 code, .small { color: #c9bbd3; }

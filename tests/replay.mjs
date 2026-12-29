@@ -141,6 +141,21 @@ try {
     await until('the dropped file opens', `!!${viewer}.about && !${viewer}.hidden`)
     await sleep(200)
     assert.ok(await run(`${viewer}.about.digest === '${online.about.digest}' && ${part('link')}.hidden && ${part('app')}.hidden && !${part('save')}.hidden`))
+    // It can be played here, but a link can't lead the desktop game to it.
+    assert.deepEqual(await run(`[document.getElementById('run').hidden, document.getElementById('about').hidden, document.getElementById('play-app').hidden]`), [false, true, true])
+    assert.match(await about('hint'), /open the file there/)
+    assert.equal(await href('play-web'), '/play/#replay')
+    await run(`document.getElementById('same').click()`)
+    assert.equal(await href('play-web'), '/play/#replay-same-seed')
+    await shoot('file')
+    for (const [name, w, h] of [['file-phone', 390, 844], ['file-narrow', 700, 800]]) {
+        await size(w, h, w < 500)
+        await sleep(200)
+        await shoot(name)
+        assert.ok(await run(`document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight`), name)
+        assert.equal(await run(`!!document.getElementById('run').offsetHeight`), w >= 500)
+    }
+    await size(1280, 800)
     // The other way to choose one.
     await go('', `!document.getElementById('welcome').hidden`)
     writeFileSync(join(temp, 'mine.breezy'), file)

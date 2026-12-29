@@ -9,7 +9,9 @@ const note = document.getElementById('note')
 /** What to open first, when its page sent the visitor here, as the game's own links have it: a group or scenario to add, or a run whose scenario to play. */
 const asked = new URLSearchParams(location.search), kind = ['scenario', 'group'].find(name => asked.has(name)), more = new URLSearchParams(asked)
 more.delete(kind)
-const linked = kind ? `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20') : asked.has('run') ? `play/${asked.get('run')}${asked.get('seed') === 'same' ? '/same-seed' : ''}` : ''
+/** A replay that another page passed on, to play what it was played on. */
+const received = [false, true].find(same => location.hash === files.practice(same))
+const linked = received !== undefined ? `received${received ? '/same-seed' : ''}` : kind ? `${kind}/${asked.get(kind)}${more.size ? `?${more}` : ''}`.replaceAll('+', '%20') : asked.has('run') ? `play/${asked.get('run')}${asked.get('seed') === 'same' ? '/same-seed' : ''}` : ''
 
 /** Say why there is no game. */
 function stop(title, text) {
@@ -63,12 +65,18 @@ async function start() {
     if (!page) return stop('No WebGL 2', 'Turn on hardware acceleration in your browser, then try again.')
     await files.open()
     if (!await files.playing()) return stop('A backup is being restored', 'Wait until it is done in the other tab, then reload.')
+    const outside = new Map()
+    if (received !== undefined) {
+        const blob = await files.passed().catch(console.warn)
+        if (blob) outside.set('/outside/received.breezy', { blob })
+        await files.forget().catch(console.warn)
+    }
     // Reloading later is for playing, not for opening the link again.
     if (linked) history.replaceState(null, '', location.pathname)
     const module = await WebAssembly.compileStreaming(fetch('aim.wasm'))
     const away = errands(module, page.wake)
     const fine = await run(module, {
-        ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act)),
+        ...page.calls, ...sound.calls(memory), ...calls(line => { console.error(line); lines.push(line) }, act => patient(page, act), outside),
         aim_web_linked: () => held(linked),
         aim_web_login: (at, n) => { const what = text(at, n); return patient(page, gone => login(what, gone)) },
         aim_web_show: (at, n) => { window.open(text(at, n), '_blank', 'noopener') },

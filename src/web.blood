@@ -297,13 +297,22 @@ fn web_serve() needs { Browser, std.sys.Env, std.sys.Process, std.sys.Fs, std.sy
 
 fn send_reply(r: PageReply) needs { Browser } { Browser.reply(std.bytes.of_str(std.json.encode(r))) }
 
+/// How `web/main.js` names a replay file that another page handed over to play, in place of a link. The file is only in `OUTSIDE`, so it is
+/// never saved here.
+const RECEIVED: str = "received"
+
 fn web_session() needs { Browser, std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     let link = taken(Browser.linked().to_u64())
     let groups: Vec<GroupFile> = []
     let challenges: Vec<Challenge> = []
     let scenarios: Vec<SharedScenario> = []
     let problem = ""
-    if !link.is_empty() {
+    let received = std.text.from_utf8_lossy(link)
+    if received == RECEIVED || received == "$RECEIVED$WITH_SEED" {
+        try { challenges.push(Challenge { saved: open_shared("", read_outside("$OUTSIDE$RECEIVED$SHARED", MOST_SHARED, "replay")?)?, same_seed: received != RECEIVED }) } catch {
+            Problem { message } => { problem = message.clone() }
+        }
+    } else if !link.is_empty() {
         let link = "breezyaim://${std.text.from_utf8_lossy(link)}"
         try {
             if linked_play(link) is .Some(to) {

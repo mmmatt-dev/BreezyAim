@@ -266,3 +266,51 @@ test "a shared replay opens from the scorecard's button, the desktop and a drop 
         }
     } }
 }
+
+test "someone else's replay can be played from the viewer, with the player's own settings and scenarios left alone" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System, meter.System, updater.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let home = fresh("practise shared")?
+            defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+            keep_scenario(home, test_range())?
+            let theirs = make_rules(lookup(home, "Test range")?, Setup { speed: 87.65, size: 133.3, shape: "sphere", duration: .Some(1.0) }, 77, Look { sensitivity: 0.2, fov: 80.0, ..plain_look() })?
+            let runs = Runs { folder: "$home/runs" }
+            let row = runs.save(theirs, Look.defaults(), simulate(theirs, hold(900)).score, hold(900), "player")?
+            let file = share_run(home, runs.load(row.run)?, .Some("$home/theirs$SHARED"))?
+
+            // The first friend doesn't have the scenario. The other one does, with tuning of their own.
+            for known in [false, true] {
+                let friend = "$home/friend-$known"
+                std.sys.Fs.make_dir_all(friend)?
+                if known { keep_scenario(friend, test_range())?; write_tuning(friend, test_range(), Setup { speed: 120.0, shape: "sphere" })? }
+                let tuned = read_tuning(friend, test_range())?
+                let owned = library(friend)?.len()
+                for same in [true, false] {
+                    let g = Game.open(plain_look())?
+                    g.clip = file.clone()
+                    g.typed = [.Drop { x: 100.0, y: 100.0 }]
+                    // The viewer's two buttons, then the ready screen, and out of the scorecard and the list.
+                    g.live = []
+                    g.typed.push(tap(if same { 1128.0 } else { 936.0 }, 572.0))
+                    keys(mut g, [SPACE, ESCAPE, ESCAPE])
+                    g.typed.push(.Close)
+                    let .Some(mine) = play_session(mut g, friend, Launch { setup: Setup {}, look: plain_look() })? else { fail Problem { message: "Expected a run" } }
+                    assert mine.variant == theirs.variant && (mine.seed == 77) == same
+                    let kept = Runs.open(friend)?.load(mine.run)?
+                    assert kept.meta.rules.sensitivity == 0.05 && kept.meta.rules.fov == plain_look().fov && kept.meta.kind == "player"
+                }
+                // Only the friend's own two runs were added.
+                assert Runs.open(friend)?.rows.len() == 2 && library(friend)?.len() == owned && read_tuning(friend, test_range())? == tuned
+                assert !Runs.open(friend)?.rows.any({ r => r.digest == row.digest })
+                // Opened from the desktop, the file leads to the same choice.
+                let g = Game.open(plain_look())?
+                g.typed = [tap(1128.0, 572.0)]
+                assert g.watch_from(friend, file)? is .Some(c) && c.same_seed && c.saved.meta.rules.variant == theirs.variant
+                g.typed = [key(ESCAPE)]
+                assert g.watch_from(friend, file)?.is_none()
+                let again = load_any(friend, file)?.again(true, plain_look())?
+                assert again.variant == theirs.variant && again.seed == 77 && again.sensitivity == 0.05
+            }
+        }
+    } }
+}
