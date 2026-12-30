@@ -20,10 +20,8 @@
   "vars": {
     "DISCORD_URL": "https://discord.com",
     "DISCORD_CLIENT_ID": "",
-    "STEAM_URL": "https://steamcommunity.com",
-    "STEAM_API_URL": "https://api.steampowered.com",
     // Discord user IDs that can publish leaderboards, hide runs and ban players, separated by spaces.
     "ADMINS": ""
   }
-  // DISCORD_CLIENT_SECRET and STEAM_API_KEY are secrets: npx wrangler secret put DISCORD_CLIENT_SECRET
+  // DISCORD_CLIENT_SECRET is a secret: npx wrangler secret put DISCORD_CLIENT_SECRET
 }

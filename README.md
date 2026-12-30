@@ -99,7 +99,7 @@ This is where we want to take BreezyAim.
 - [CLI and MCP](docs/agents.md) covers agent setup, replay analysis and simulations.
 - [Online leaderboards](docs/leaderboards.md) covers joining, links to replays, moderating and hosting your own.
 - [Backups and your data](docs/backups.md) covers backing up, restoring, moving to another computer and syncing the data folder yourself.
-- [Accounts and privacy](docs/accounts.md) covers Discord and Steam logins, public profiles, what is uploaded and how to delete it.
+- [Accounts and privacy](docs/accounts.md) covers Discord login, public profiles, what is uploaded and how to delete it.
 - [Usage stats](docs/usage-stats.md) covers what the game counts anonymously and how to turn it off.
 - [Development](docs/development.md) covers building, testing and finding your way around the Blood source.
 

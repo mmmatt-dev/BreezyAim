@@ -9,7 +9,7 @@
 namespace aim
 
 /// Shown before anything opens the browser.
-const LOGIN_NOTICE: str = "Logging in makes nothing public. The server keeps your Discord or Steam ID and display name, and nothing else from there.\nJoining the leaderboards is a separate choice. You can play, save runs and watch replays without an account."
+const LOGIN_NOTICE: str = "Logging in makes nothing public. The server keeps your Discord ID and display name, and nothing else from there.\nJoining the leaderboards is a separate choice. You can play, save runs and watch replays without an account."
 /// What the player agrees to by joining.
 const PUBLIC_NOTICE: str = "Anyone can see your name, your best score on each leaderboard and its full replay: every input, the seed, your sensitivity and FOV.\nYour settings, computer and when you played are removed first. You can delete your scores or leave at any time."
 
@@ -23,7 +23,6 @@ struct Account {
     anonymous: bool = false, shown_as: str = ""
     /// Whether they have a public page with all their leaderboard scores.
     profile: bool = false
-    logins: Vec<Linked> = [], name_from: str = ""
 }
 
 /// Shown before a profile is turned on.
@@ -315,7 +314,6 @@ fn Online.account_command(o: Online, name: str, args: std.json.Value) -> str
     match name {
         "account" => {
             if o.login_id()?.is_empty() { return std.json.encode(AccountStatus { logged_in: false, about: LOGIN_NOTICE.replace("\n", " ") }) }
-            if text_arg(args, "name_from") is .Some(from) { let _ = o.change("{\"name_from\":${std.json.encode(from)}}")? }
             if args.get_view("anonymous").is_some() { let _ = o.change("{\"anonymous\":${flag(args, "anonymous")}}")? }
             if args.get_view("profile").is_some() { let _ = o.change("{\"profile\":${flag(args, "profile")}}")? }
             o.status(o.account()?, .None)
@@ -337,8 +335,6 @@ fn Online.account_command(o: Online, name: str, args: std.json.Value) -> str
             }
             o.delete_scores(if all { "" } else { o.find_mine(wanted ?? "")? })?.encode()
         }
-        "link" => o.link(args)?
-        "unlink" => o.status(o.unlink(text_arg(args, "with") == .Some("steam"))?, .None)
         "export-account" => std.json.encode(o.export(text_arg(args, "path") ?? o.export_folder())?)
         _ => o.delete_named(o.named_account(args)?)?
     }

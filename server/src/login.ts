@@ -2,7 +2,7 @@
  * Logging in from a game that has no safe place for a password or a client secret:
  *
  * 1. The game makes up a secret and opens /login with its hash, `code`.
- * 2. After Discord or Steam, the browser delivers a ticket to the desktop listener. CLI users confirm a matching code.
+ * 2. After Discord, the browser delivers a ticket to the desktop listener. CLI users confirm a matching code.
  * 3. The game redeems the secret and ticket together. The CLI polls with the secret alone.
  *
  * The browser version goes the same way, with a cookie in place of the desktop listener: the ticket stays in the browser that logged in,
@@ -42,9 +42,11 @@ function start(url: URL, env: Env) {
     const stats = !desktop && !web && url.searchParams.get('for') === 'stats'
     const code = stats ? 'stats' : url.searchParams.get('code')
     if (!stats && !isHash(code)) return again('This link is incomplete.')
-    // Versions from before Steam don't say.
     const name = stats ? 'discord' : url.searchParams.get('with') ?? 'discord'
-    if (!isProvider(name)) return again('This link is incomplete.')
+    if (!isProvider(name)) {
+        const why = 'This login is unavailable. Please use Discord.'
+        return web ? tell(code!, 'failed', 'Login didn’t work', why, 400) : again(why)
+    }
     const provider = PROVIDERS[name]
     if (!provider.ready(env)) {
         const why = `${provider.label} login is not set up on this server.`
@@ -172,11 +174,12 @@ export async function login(request: Request, url: URL, env: Env): Promise<Respo
         case 'GET /login/desktop':
         case 'GET /login/web':
         case 'GET /login': return start(url, env)
-        case 'GET /login/discord': return back('discord', request, url, env)
-        case 'GET /login/steam': return back('steam', request, url, env)
         case 'POST /login/confirm': return confirm(request, env)
         case 'POST /login/token': return collect(request, url, env)
-        default: return null
+        default: {
+            const provider = url.pathname.slice('/login/'.length)
+            return request.method === 'GET' && url.pathname.startsWith('/login/') && isProvider(provider) ? back(provider, request, url, env) : null
+        }
     }
 }
 

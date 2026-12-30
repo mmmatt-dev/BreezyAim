@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
-import { base, call, logIn, nextAddress, publish, run, sha, start, steamAnswer, stop, stored } from './local.ts'
+import { base, call, logIn, nextAddress, publish, run, sha, start, stop, stored } from './local.ts'
 
 before(start)
 after(stop)
@@ -24,7 +24,7 @@ function browser() {
     /** Through the provider and back. Returns the page that the window ends on. */
     const visit = async (code: string, account: string, more = '') => {
         const away = new URL((await ask('GET', `/login/web?code=${code}${more}`)).headers.get('location')!)
-        return ask('GET', more.includes('steam') ? steamAnswer(away, account) : `/login/discord?code=${account}&state=${away.searchParams.get('state')}`)
+        return ask('GET', `/login/${more.includes('with=other') ? 'other' : 'discord'}?code=${account}&state=${away.searchParams.get('state')}`)
     }
     const logIn = async (account: string) => {
         const secret = randomBytes(32).toString('hex')
@@ -108,18 +108,18 @@ test('a session needs its cookie and its ID, and ends when it should', async () 
 })
 
 test('a browser can add a login, but nobody can add one to their account from another browser', async () => {
-    const mine = browser(), session = await mine.logIn('94'), steam = '76561190000000094'
+    const mine = browser(), session = await mine.logIn('94'), other = '76561190000000094'
     const secret = randomBytes(32).toString('hex'), code = sha(secret).toString('hex')
-    assert.equal((await mine.ask('POST', '/api/link', session, { code, provider: 'steam' })).status, 200)
+    assert.equal((await mine.ask('POST', '/api/link', session, { code, provider: 'other' })).status, 200)
     // Someone else follows the link. Their login waits in their own browser, and the one who sent it can't redeem it.
     const theirs = browser()
-    assert.match(await (await theirs.visit(code, steam, '&with=steam&link=1')).text(), /\.done"/)
+    assert.match(await (await theirs.visit(code, other, '&with=other&link=1')).text(), /\.done"/)
     assert.deepEqual(await (await mine.ask('POST', '/api/links', session, { secret })).json(), { waiting: true })
 
     const again = randomBytes(32).toString('hex')
-    await mine.ask('POST', '/api/link', session, { code: sha(again).toString('hex'), provider: 'steam' })
-    await mine.visit(sha(again).toString('hex'), steam, '&with=steam&link=1')
-    assert.deepEqual((await (await mine.ask('POST', '/api/links', session, { secret: again })).json() as any).providers, ['discord', 'steam'])
+    await mine.ask('POST', '/api/link', session, { code: sha(again).toString('hex'), provider: 'other' })
+    await mine.visit(sha(again).toString('hex'), other, '&with=other&link=1')
+    assert.deepEqual((await (await mine.ask('POST', '/api/links', session, { secret: again })).json() as any).providers, ['discord', 'other'])
 
     // A login that fails says so to the game that waits for it.
     const lost = sha(randomBytes(32)).toString('hex')

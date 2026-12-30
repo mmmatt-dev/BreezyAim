@@ -89,8 +89,7 @@ fn question(title: str, about: Vec<str>, action: str, act: Act, deletes: bool) -
 }
 
 fn login_form(note: str) -> Form {
-    let s = question("You're not logged in", LOGIN_NOTICE.lines(), "Log in with Discord", .LogIn { steam: false }, false)
-    s.buttons.push(Button { act: .LogIn { steam: true }, x: 328.0, y: 180.0, w: 176.0, label: "Log in with Steam" })
+    let s = question("You're not logged in", LOGIN_NOTICE.lines(), "Log in with Discord", .LogIn, false)
     s.buttons[0].label = "Back"
     s.note = note.clone()
     s
@@ -128,7 +127,7 @@ fn account_form(a: Account, c: Choice, note: str) -> Form {
         if on { FormRow { title: "Leaderboards: on", about: "New personal bests are uploaded. Your scores and full replays are public.", label: "Turn off", act: .Leave } }
         else if a.leaderboards.is_some() { FormRow { title: "Leaderboards: off", about: "Nothing is uploaded, and nobody else can see your scores or replays.", label: "Join", act: .Join { saved: false } } }
         else { FormRow { title: "Leaderboards: not joined", about: "Nothing new is uploaded. Any scores you already had there stay until you choose.", label: "Choose", act: .Join { saved: false } } }
-        FormRow { title: "Shown as ${a.shown_as}", about: if a.anonymous { "Leaderboards show a number instead of your name." } else { "Leaderboards show your name from ${provider_name(a.name_from == "steam")}." }
+        FormRow { title: "Shown as ${a.shown_as}", about: if a.anonymous { "Leaderboards show a number instead of your name." } else { "Leaderboards show your name from Discord." }
             label: if a.anonymous { "Show name" } else { "Hide name" }, act: .Name }
         if !on { FormRow { title: "Runs on this computer", about: "They stay private, and stay here if you log out or delete your account." } }
         else if c.since.is_empty() { FormRow { title: "Runs on this computer", about: "Your saved personal bests count too." } }
@@ -142,7 +141,7 @@ fn account_form(a: Account, c: Choice, note: str) -> Form {
     let with = if a.providers.is_empty() { "" } else { " with " }
     for i in 0..a.providers.len() { with.push("${if i > 0 { " and " } else { "" }}${capital(a.providers[i])}") }
     Form { title: "Logged in as ${a.player}$with", rows: rows, chosen: if a.leaderboards.is_none() && !a.banned { .Join { saved: false } } else { .None }, note: note.clone()
-        buttons: [back_button("Back"), Button { act: .Logins, x: 234.0, y: 287.0, w: 92.0, label: "Logins" }, Button { act: .LogOut, x: 334.0, y: 287.0, w: 92.0, label: "Log out" }, Button { act: .DeleteAccount, x: 434.0, y: 287.0, w: 118.0, label: "Delete account" }] }
+        buttons: [back_button("Back"), Button { act: .LogOut, x: 334.0, y: 287.0, w: 92.0, label: "Log out" }, Button { act: .DeleteAccount, x: 434.0, y: 287.0, w: 118.0, label: "Delete account" }] }
 }
 
 /// One leaderboard on the page of scores. The server keeps up to three runs on each.
@@ -216,8 +215,8 @@ fn Game.account_page(mut g: Game, o: Online)
     while !g.closed {
         if o.login_id()?.is_empty() {
             known = .None
-            let .LogIn { steam } = g.form(mut login_form(note))? else { return }
-            note = try { if g.request(o, .SignIn { steam: steam }, "Log in with ${provider_name(steam)}")? is .Message { text } { text.clone() } else { "" } } catch { Problem { message } => message.clone() }
+            let .LogIn = g.form(mut login_form(note))? else { return }
+            note = try { if g.request(o, .SignIn, "Log in with Discord")? is .Message { text } { text.clone() } else { "" } } catch { Problem { message } => message.clone() }
             continue
         }
         if known.is_none() {
@@ -271,7 +270,6 @@ fn Game.account_page(mut g: Game, o: Online)
                 }
             }
             .Scores => { note = g.scores_page(o)? }
-            .Logins => { note = g.logins_page(o, mut a)? }
             .Export => { note = g.do_online(o, .Export { folder: o.export_folder() }) }
             .LogOut => { note = g.do_online(o, .SignOut) }
             .DeleteAccount => {
