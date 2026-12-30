@@ -126,8 +126,15 @@ try {
     await key('Enter', 'Enter', 13, '\r')
     await key('Enter', 'Enter', 13, '\r')
     await shoot('ready')
+    // Change the height too so ResizeObserver picks up the new density. Inject a known delta because DevTools
+    // can't tell us how many counts a physical mouse would have sent.
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: h - 1, deviceScaleFactor: 2, mobile: false })
+    await until('the canvas resizes', `devicePixelRatio === 2 && game.height !== ${h}`)
     await mouse('mousePressed', w / 2, h / 2, { button: 'left', buttons: 1, clickCount: 1 })
     await until('the mouse is ours', `document.pointerLockElement?.id === 'game'`)
+    await sleep(100)
+    await run(`dispatchEvent(new PointerEvent('pointerrawupdate', { movementX: 37, movementY: -19 }))`)
+    await send('Emulation.clearDeviceMetricsOverride')
     for (let i = 0; i < 100; i++) {
         await mouse('mouseMoved', w / 2 + 60 * Math.sin(i / 5), h / 2 + 10 * Math.cos(i / 3), { button: 'left', buttons: 1 })
         await sleep(16)
@@ -164,7 +171,17 @@ try {
     mkdirSync(join(temp, 'home/runs/scenarios'), { recursive: true })
     writeFileSync(join(temp, 'home/runs/scenarios', `${about.scene}.json`), scene)
     writeFileSync(join(temp, 'home/runs', name), Buffer.from(text, 'base64'))
-    const replayed = JSON.parse(execFileSync(join(root, 'aim'), ['summary', name.replace('.breezy', '')], { env: { ...process.env, AIM_HOME: join(temp, 'home') }, encoding: 'utf8' }))
+    const query = (command, ...args) => JSON.parse(execFileSync(join(root, 'aim'), [command, name.replace('.breezy', ''), ...args], {
+        env: { ...process.env, AIM_HOME: join(temp, 'home') }, encoding: 'utf8',
+    }))
+    const replayed = query('summary')
+    // Raw input is available in windows of up to 100 ms.
+    let found = false
+    for (let ms = 0; ms < 1000 && !found; ms += 100) {
+        const { events } = query('window', String(ms), String(ms + 100), '--raw')
+        found = events?.some(e => e.dx === 37 && e.dy === -19)
+    }
+    assert.ok(found, 'the replay keeps the reported movement at double density')
     assert.equal(replayed.verified, true)
     assert.equal(replayed.complete, true)
     assert.equal(replayed.speed, 1000)

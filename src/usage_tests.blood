@@ -96,6 +96,31 @@ test "a report that comes back after usage stats were turned off is forgotten to
     }
 }
 
+test "resetting settings keeps usage stats off unless explicitly changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("usage-reset")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let plain = Look.defaults()
+            let look = Look.defaults()
+            look.choices[USAGE_STATS] = 1
+            look.choices[MENU_SIZE] = (plain.choices[MENU_SIZE] + 1) % 3
+            look.reset(PAGE_INTERFACE, plain)
+            assert !look.shares_usage() && look.choices[MENU_SIZE] == plain.choices[MENU_SIZE]
+            look.sensitivity = 0.031
+            write_settings(home, look)?
+            settings_command(home, json("{\"reset\":true}"))?
+            let reset = read_settings(home)?
+            assert !reset.shares_usage() && reset.sensitivity == plain.sensitivity
+            settings_command(home, json("{\"reset\":true,\"usage_stats\":\"on\"}"))?
+            assert read_settings(home)?.shares_usage()
+            std.sys.Fs.write_atomic(settings_path(home), "{")?
+            settings_command(home, json("{\"reset\":true}"))?
+            assert !read_settings(home)?.shares_usage()
+        }
+    }
+}
+
 test "restoring a backup never turns usage stats back on" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let home = fresh("usage-backup")?
