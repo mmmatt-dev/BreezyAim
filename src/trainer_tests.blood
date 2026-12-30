@@ -348,14 +348,28 @@ test "settings convert units, keep each game's presets and reset" {
     }
 }
 
-fn ask(home: str, method: str, params: str) -> std.json.Value
+/// One message from an agent's app, and what the server sends back.
+fn hear(mut s: mcp.Session, home: str, line: str) -> str
         needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
-    json(answer(home, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}") ?? "")
+    if s.feed(std.bytes.of_str(line)) is .Some(.CallTool(asked)) { answer_call(mut s, home, asked) }
+    let out = ""
+    for sent in s.take_outbound() { out.push(std.text.from_utf8_lossy(sent.bytes.view_of())) }
+    out
 }
 
-fn tool(home: str, name: str, args: str) -> str
+fn ask(mut s: mcp.Session, home: str, method: str, params: str) -> str
         needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
-    ask(home, "tools/call", "{\"name\":\"$name\",\"arguments\":$args}").encode()
+    hear(mut s, home, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")
+}
+
+/// What newer apps put in every request.
+const MODERN: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+
+/// One tool call on its own.
+fn tool(home: str, name: str, args: str) -> str
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { mcp.Error } {
+    let s = mcp_session()?
+    ask(mut s, home, "tools/call", "{\"name\":\"$name\",\"arguments\":$args,$MODERN}")
 }
 
 test "MCP answers, reports errors and shares the CLI's commands" {
@@ -363,18 +377,31 @@ test "MCP answers, reports errors and shares the CLI's commands" {
         let home = fresh("mcp")?
         keep_scenario(home, fixture("Orbit")?)?
         defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
-        assert ask(home, "initialize", "{\"protocolVersion\":\"2025-06-18\"}").encode().contains("\"protocolVersion\":\"2025-06-18\"")
-        assert ask(home, "tools/list", "{}").get("result")?.get("tools")?.len() == TOOLS.len()
-        assert tool(home, "simulate", "{\"scenario\":\"Orbit\",\"seed\":7,\"speed\":90.5}").contains("\"isError\":false")
-        assert tool(home, "run_summary", "{\"run\":\"latest\"}").contains("\\\"verified\\\":true")
-        assert tool(home, "analyse_turns", "{\"run\":\"latest\"}").contains("\"isError\":false")
-        for bad in [("simulate", "{\"scenario\":\"Orbit\",\"speed\":-1}"), ("simulate", "{\"scenario\":\"Orbit\",\"sped\":1}"),
-            ("run_summary", "{}"), ("missing", "{}"), ("benchmark", "{\"suite\":\"none\"}")] {
-            assert tool(home, bad.0, bad.1).contains("\"isError\":true")
+        // Older apps greet the server first, and newer ones say who they are in every request.
+        for old in [true, false] {
+            let s = mcp_session()?
+            if old {
+                assert ask(mut s, home, "initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}").contains("\"protocolVersion\":\"2025-06-18\"")
+                assert hear(mut s, home, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_empty()
+            } else { assert ask(mut s, home, "server/discover", "{$MODERN}").contains("BreezyAim") }
+            let more = if old { "" } else { ",$MODERN" }
+            let about = if old { "{}" } else { "{$MODERN}" }
+            // All but deleting the account, which players do themselves.
+            let listed = json(ask(mut s, home, "tools/list", about))
+            assert listed.get("result")?.get("tools")?.len() == TOOLS.len() - 1
+            assert !listed.encode().contains("delete_account")
+            assert ask(mut s, home, "tools/call", "{\"name\":\"delete_account\",\"arguments\":{\"confirm\":\"Matt\"}$more}").contains("unknown tool")
+            for good in [("simulate", "{\"scenario\":\"Orbit\",\"seed\":7,\"speed\":90.5}", "digest"), ("run_summary", "{\"run\":\"latest\"}", "\\\"verified\\\":true"), ("analyse_turns", "{\"run\":\"latest\"}", "content")] {
+                let said = ask(mut s, home, "tools/call", "{\"name\":\"${good.0}\",\"arguments\":${good.1}$more}")
+                assert said.contains(good.2) && !said.contains("\"isError\":true") && !said.contains("\"error\"")
+            }
+            for bad in [("simulate", "{\"scenario\":\"Orbit\",\"speed\":-1}"), ("simulate", "{\"scenario\":\"Orbit\",\"sped\":1}"),
+                ("run_summary", "{}"), ("benchmark", "{\"suite\":\"none\"}")] {
+                assert ask(mut s, home, "tools/call", "{\"name\":\"${bad.0}\",\"arguments\":${bad.1}$more}").contains("\"isError\":true")
+            }
+            assert hear(mut s, home, "not JSON").contains("-32700")
+            assert ask(mut s, home, "unknown", about).contains("-32601")
         }
-        assert answer(home, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
-        assert (answer(home, "not JSON") ?? "").contains("-32600")
-        assert ask(home, "unknown", "{}").encode().contains("-32601")
         for t in TOOLS { assert !usage(t).is_empty() && json(t.schema()).is_object() }
     }
 }

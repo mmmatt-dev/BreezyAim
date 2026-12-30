@@ -71,7 +71,7 @@ Copies that others have downloaded can't be taken back, and someone could upload
 ./aim logout --everywhere
 ```
 
-Agents have the same as MCP tools, with underscores. `delete_account` needs the account's exact name and [the player's approval](#agents-and-deleting-an-account).
+Agents have the same as MCP tools, with underscores, except for [deleting the account](#agents-and-deleting-an-account).
 
 ## Accounts from before the choice
 
@@ -103,8 +103,4 @@ The installed game keeps a token that lasts until the player logs out. A web pag
 
 ## Agents and deleting an account
 
-Over MCP, `delete_account` asks the player in their own app, with [elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation). Only **Delete account** deletes anything. An app that can't ask is refused, and the player can still delete the account in the game. `src/approval.blood` does this, and one question can cover several things if a later tool needs that.
-
-Tested on 29 December 2026: Claude Code 2.1.358 and Codex 0.180.0 show the question. Antigravity 1.6.5 says it can, but [cancels it without showing it](https://github.com/google-antigravity/antigravity-cli/issues/2191), so nothing is deleted there until that is fixed.
-
-The command line has no such question. An agent that can run `aim delete-account` in a shell only has to know the account's name.
+MCP has no tool that deletes an account, because an agent could then do it without the player. They can do it in the game, under **Account**, or with `aim delete-account`. An agent that can run that in a shell only has to know the account's name.

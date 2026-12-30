@@ -180,7 +180,7 @@ test "agents can share and import links too" {
         let fields = [f.name.clone() for f in TOOLS[at].fields()]
         assert fields.len() == LINK_KEYS.split(" ").len() + 1 && LINK_KEYS.split(" ").all({ k => fields.contains(k) })
         std.sys.Fs.write_atomic("$home/mine.json", definition(fixture("Two Tap Draft")?))?
-        assert tool(home, "import_scenario", "{\"path\":\"$home/mine.json\",\"check\":true}").contains("are for links")
+        assert tool(home, "import_scenario", "{\"path\":\"$home/mine.json\",\"check\":true}")?.contains("are for links")
     }
 }
 

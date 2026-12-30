@@ -1,0 +1,38 @@
+/// The MCP server: the commands in `TOOLS`, for agents, over stdio. Blood's `mcp` package speaks the protocol.
+namespace aim
+
+fn mcp_session() -> mcp.Session fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = []
+    for t in TOOLS { if !t.mcp.is_empty() { tools.push(mcp.Tool.new(t.mcp.clone(), t.about.clone(), mcp.Schema.parse(t.schema())?)) } }
+    mcp.Session.new(mcp.Session.Config.new("BreezyAim", RELEASE.clone()), mcp.Catalog.new(tools: tools)?)?
+}
+
+/// Do what the agent asked and queue the answer.
+fn answer_call(mut s: mcp.Session, home: str, asked: mcp.Tool.Call)
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let result = try {
+        // The session refuses names that aren't in its list.
+        let at = std.slice.find_index(TOOLS) { t => t.mcp == asked.name } ?? { fail Problem { message: "Unknown tool ${asked.name}" } }
+        let args = std.json.Value.parse(asked.arguments_raw) ?? { fail Problem { message: "Invalid arguments" } }
+        check_args(TOOLS[at], args)?
+        note_command(home, "agent")
+        let said = if call(home, TOOLS[at].cli, args)? is .Some(done) { done } else { call_child(TOOLS[at], args)? }
+        mcp.Tool.Result.text(said.clone())
+    } catch {
+        Problem { message } => mcp.Tool.Result.error(message.clone())
+        std.sys.IoError { kind, path } => mcp.Tool.Result.error("${kind.message()}: $path")
+    }
+    let _ = s.reply_tool(asked.id, move result)
+}
+
+/// Until the agent's app closes the connection.
+fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem } {
+    try {
+        let s = mcp_session()?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut s)? is .Some(event) { if move event is .CallTool(asked) { answer_call(mut s, home, asked) } }
+    } catch {
+        mcp.Error { message, .. } => { fail Problem { message: message.clone() } }
+        mcp.stdio.Error { message, .. } => { fail Problem { message: message.clone() } }
+    }
+}
