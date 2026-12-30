@@ -364,7 +364,8 @@ test "agents and the command line can back up, look first and restore" {
             assert tool(new, "restore_backup", "{\"path\":\"$path\",\"check\":true}")?.contains("saved\\\":false") && snapshot(new)?.is_empty()
             assert !tool(new, "restore_backup", "{\"path\":\"$path\"}")?.contains("isError") && Runs.open(new)?.rows.len() == 3
             assert tool(new, "restore_backup", "{\"path\":\"$home/none$BACKUP\"}")?.contains("Could not read the backup")
-            assert tool(home, "data_folder", "{\"folder\":\"$new\"}")?.contains("AIM_HOME sets the data folder")
+            // Moving the folder waits for open windows, so the server does it in another process, which the MCP window test covers.
+            assert tool(home, "data_folder", "{}")?.contains("AIM_HOME")
         }
     }
 }

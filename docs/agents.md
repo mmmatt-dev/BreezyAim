@@ -16,7 +16,7 @@ For example, `~/.local/bin/breezyaim runs` lists your runs. `./aim help` lists e
 
 ## Connecting an agent
 
-Configure an MCP client with the absolute path to the game as its command and `["mcp"]` as its arguments. Write the path out in full, because many clients don't expand `~` or `%LOCALAPPDATA%`. In JSON, write each `\` in a Windows path as `\\`. See the [coaching skill](../.agents/skills/aim-trainer/SKILL.md) for a replay review workflow. MCP `play` runs one attempt. `browse` opens the persistent browser and `watch` plays a replay. These tools wait for the window to close. `preview_sound` plays audio without opening a window.
+Configure an MCP client with the absolute path to the game as its command and `["mcp"]` as its arguments. Write the path out in full, because many clients don't expand `~` or `%LOCALAPPDATA%`. In JSON, write each `\` in a Windows path as `\\`. See the [coaching skill](../.agents/skills/aim-trainer/SKILL.md) for a replay review workflow. MCP `play` runs one attempt. `browse` opens the persistent browser and `watch` plays a replay. These tools wait for the window to close, and `login` for the player, while the server keeps answering other tools. Only one of them runs at a time, so another waits its turn, and so does moving the data folder. If the client cancels a call that is still waiting, it never starts. A window that is already open stays until the player closes it. Wait for `benchmark` to finish before asking for anything else, because other work can slow the game it measures. `preview_sound` plays audio without opening a window.
 
 For example, in a client that uses `mcpServers`:
 
