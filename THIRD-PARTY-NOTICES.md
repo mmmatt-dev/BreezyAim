@@ -201,7 +201,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Blood
 
-The game is built with Blood 0.0.26. Its runtime, standard library and image package are part of the program, and the Blood skill in `.agents/skills/blood` comes from the same project.
+The game is built with Blood 0.0.27. Its runtime, standard library and image package are part of the program, and the Blood skill in `.agents/skills/blood` comes from the same project.
 
 ```text
 MIT License
@@ -241,6 +241,7 @@ Unicode character data and property tables used by `std/unicode.blood`, `std/uni
 `std/url/idna/data.blood`, and `pkg/regex/` are Copyright © 1991-2026 Unicode, Inc.
 Licensed under the Unicode License V3; the full text is in the Unicode licence at the end
 (copied into each packaged tool release archive).
+This notice also covers the normalization tables in `std/text/norm_data.blood`.
 
 #### notcurses — Apache License 2.0
 
