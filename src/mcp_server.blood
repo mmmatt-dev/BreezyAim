@@ -7,8 +7,26 @@ fn mcp_session() -> mcp.Session fails { mcp.Error } {
     mcp.Session.new(mcp.Session.Config.new("BreezyAim", RELEASE.clone()), mcp.Catalog.new(tools: tools)?)?
 }
 
-/// Do what the agent asked and queue the answer.
-fn answer_call(mut s: mcp.Session, home: str, asked: mcp.Tool.Call)
+/// A command that runs in a process of its own, because it needs a window or the server.
+struct Errand { id: mcp.CallId, at: u64, args: std.json.Value }
+struct Errand.Done { id: mcp.CallId, screen: bool, result: mcp.Tool.Result }
+
+/// These use the player's screen or sound, or wait for them to log in, so only one runs at a time. Moving the data folder waits for them
+/// too, or a run being played would be saved in the old one.
+fn Errand.on_screen(e: Errand) -> bool {
+    "browse play watch play-replay play-online watch-online guide preview preview-sound bench report login data-folder".split(" ").contains(TOOLS[e.at].cli)
+}
+
+fn Errand.run(e: Errand) -> Errand.Done needs { std.sys.Process } {
+    let result = try { mcp.Tool.Result.text(call_child(TOOLS[e.at], e.args)?) } catch {
+        Problem { message } => mcp.Tool.Result.error(message.clone())
+        std.sys.IoError { kind, path } => mcp.Tool.Result.error("${kind.message()}: $path")
+    }
+    Errand.Done { id: e.id, screen: e.on_screen(), result: move result }
+}
+
+/// Answer the agent, or return what has to run in a process of its own first.
+fn answer_call(mut s: mcp.Session, home: str, asked: mcp.Tool.Call) -> Option<Errand>
         needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
     let result = try {
         // The session refuses names that aren't in its list.
@@ -16,23 +34,109 @@ fn answer_call(mut s: mcp.Session, home: str, asked: mcp.Tool.Call)
         let args = std.json.Value.parse(asked.arguments_raw) ?? { fail Problem { message: "Invalid arguments" } }
         check_args(TOOLS[at], args)?
         note_command(home, "agent")
-        let said = if call(home, TOOLS[at].cli, args)? is .Some(done) { done } else { call_child(TOOLS[at], args)? }
+        let quick: Option<str> = if TOOLS[at].cli == "data-folder" && args.len() > 0 { .None } else { call(home, TOOLS[at].cli, args)? }
+        let .Some(said) = quick else { return .Some(Errand { id: asked.id, at: at, args: move args }) }
         mcp.Tool.Result.text(said.clone())
     } catch {
         Problem { message } => mcp.Tool.Result.error(message.clone())
         std.sys.IoError { kind, path } => mcp.Tool.Result.error("${kind.message()}: $path")
     }
     let _ = s.reply_tool(asked.id, move result)
+    .None
 }
 
-/// Until the agent's app closes the connection.
+/// Errands of one kind, which run one after another in the order they were asked for.
+struct ErrandLine { waiting: Vec<Errand> = [], busy: bool = false }
+
+fn ErrandLine.start_next(mut l: ErrandLine, jobs: std.sync.Channel<Errand>) {
+    if l.busy || l.waiting.is_empty() { return }
+    if (try l.waiting.remove(0)) is .Ok(e) { l.busy = jobs.try_send(move e).is_ok() }
+}
+
+/// Run errands until there are no more, and tell the server about each.
+fn run_errands(jobs: std.sync.Channel<Errand>, done: std.sync.Channel<Errand.Done>, waker: mcp.stdio.Waker) needs { std.sys.Process } {
+    loop {
+        let e = jobs.recv() ?? { return }
+        let _ = done.try_send(e.run())
+        waker.wake()
+    }
+}
+
+/// Until the agent's app closes the connection and everything it asked for is done. Errands run beside this, so a game window can stay
+/// open for as long as the player likes while the agent asks for other things.
 fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem } {
     try {
         let s = mcp_session()?
-        let runner = mcp.stdio.Runner.new()
-        while runner.next(mut s)? is .Some(event) { if move event is .CallTool(asked) { answer_call(mut s, home, asked) } }
+        let inbox = mcp.stdio.Inbox.new()?
+        defer { mcp.stdio.Inbox.release(move inbox) }
+        let sink = inbox.sink()
+        defer { std.sync.Sink.release(move sink) }
+        let waker = inbox.waker()
+        defer { mcp.stdio.Waker.release(move waker) }
+        let windows = std.sync.Channel.new<Errand>(0)
+        defer { std.sync.Channel.release(move windows) }
+        let others = std.sync.Channel.new<Errand>(0)
+        defer { std.sync.Channel.release(move others) }
+        let done = std.sync.Channel.new<Errand.Done>(0)
+        defer { std.sync.Channel.release(move done) }
+        scope {
+            let reader = fork { mcp.stdio.pump_stdin(sink) }
+            let first = fork { run_errands(windows, done, waker) }
+            let second = fork { run_errands(others, done, waker) }
+            // Nothing can stop the reader, or a window the player has open, so if the app stopped listening, leave without them.
+            let heard = answer_all(mut s, home, inbox, windows, others, done) catch {
+                mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("aim: $message"); std.sys.Process.exit(1); false }
+            }
+            if !heard { std.sys.Process.exit(0) }
+            windows.close()
+            others.close()
+            std.tasks.Task.join_ok(move reader)
+            std.tasks.Task.join_ok(move first)
+            std.tasks.Task.join_ok(move second)
+        }
     } catch {
         mcp.Error { message, .. } => { fail Problem { message: message.clone() } }
         mcp.stdio.Error { message, .. } => { fail Problem { message: message.clone() } }
     }
+}
+
+/// Whether the app got every answer.
+fn answer_all(mut s: mcp.Session, home: str, inbox: mcp.stdio.Inbox, windows: std.sync.Channel<Errand>, others: std.sync.Channel<Errand>, done: std.sync.Channel<Errand.Done>) -> bool
+        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { mcp.stdio.Error } {
+    let runner = mcp.stdio.Runner.new()
+    let screen = ErrandLine {}
+    let rest = ErrandLine {}
+    let listening = true
+    loop {
+        if listening {
+            match runner.next_from(mut s, inbox)? {
+                .Event(.CallTool(asked)) => {
+                    if answer_call(mut s, home, asked) is .Some(e) { if e.on_screen() { screen.waiting.push(move e) } else { rest.waiting.push(move e) } }
+                }
+                // What hasn't started never does, so no window opens that nobody waits for. An open one stays until the player closes it.
+                .Event(.Cancelled { call: .Some(id), .. }) => {
+                    screen.waiting.retain({ e => e.id != id })
+                    rest.waiting.retain({ e => e.id != id })
+                }
+                .Stopped(.BrokenPipe) => { return false }
+                .Stopped(_) | .Cancelled => { listening = false }
+                _ => ()
+            }
+        } else if screen.busy || rest.busy {
+            // The app may have closed only its own end, and still read the answers.
+            let .Ok(d) = try done.recv() else { return true }
+            finish(mut s, mut screen, mut rest, move d)
+        }
+        while done.try_recv() is .Ok(d) { finish(mut s, mut screen, mut rest, move d) }
+        screen.start_next(windows)
+        rest.start_next(others)
+        if !runner.flush(mut s)? { return false }
+        if !listening && !screen.busy && !rest.busy { return true }
+    }
+}
+
+fn finish(mut s: mcp.Session, mut screen: ErrandLine, mut rest: ErrandLine, move d: Errand.Done) {
+    let Errand.Done { id, screen: on_screen, result } = move d
+    if on_screen { screen.busy = false } else { rest.busy = false }
+    let _ = s.reply_tool(id, move result)
 }

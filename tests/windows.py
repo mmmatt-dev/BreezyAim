@@ -6,7 +6,7 @@
 
 It makes a signing key of its own, so it can't show whether the real one still matches the game. `tools/release.py sign` checks that.
 """
-import argparse, contextlib, json, os, pathlib, shutil, subprocess, sys
+import argparse, contextlib, json, os, pathlib, shutil, subprocess, sys, threading
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -41,6 +41,24 @@ def replays(exe):
     # Before the player has a run of their own.
     code, said, error = play(exe, 'bench', '--suite=play', '--seconds=0.5', '--repeat=1', '--json', AIM_HOME=str(HERE / 'new home'), AIM_HEADLESS='1')
     check('benchmark', code == 0 and json.loads(said)['result']['play']['fps'] > 0, error or said)
+
+
+def agents(exe):
+    """An agent gets answers while a window is open. Windows can hold up a new program while something reads our input."""
+    ask = lambda id, tool, **args: json.dumps({'jsonrpc': '2.0', 'id': id, 'method': 'tools/call', 'params': {'name': tool, 'arguments': args,
+        '_meta': {'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {}}}}) + '\n'
+    game = subprocess.Popen([*run_with, str(exe), 'mcp'], env={**env, 'AIM_HOME': str(HERE / 'agent home'), 'AIM_HEADLESS': '1'},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
+    late = threading.Timer(120, game.kill)
+    late.start()
+    # The connection stays open until both answers are here, so the server is reading all along.
+    game.stdin.write(ask(1, 'benchmark', suite='play', seconds=0.5, start=1, repeat=1) + ask(2, 'list_scenarios'))
+    game.stdin.flush()
+    said = [json.loads(game.stdout.readline() or '{}') for _ in range(2)]
+    check('agents get answers while a window is open', [m.get('id') for m in said] == [2, 1] and not any(m['result'].get('isError') for m in said), str(said)[:500])
+    game.stdin.close()
+    check('the server for agents closes with their app', game.wait(30) == 0)
+    late.cancel()
 
 
 def backups(exe):
@@ -128,6 +146,7 @@ def main():
         older.write_bytes(offers.edited(exe.read_bytes(), trust))
         newer.write_bytes(offers.edited(exe.read_bytes(), trust | {now: after}))
         replays(exe)
+        agents(exe)
         backups(exe)
         updates(older, newer, after)
 
