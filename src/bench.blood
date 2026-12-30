@@ -981,6 +981,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
             let drawn = charts(shots, all, seconds)
             let reading = Reading { name: mode.0.clone(), limit: if mode.0.ends_with("FPS limit") { limit } else { 0 },
                 fps: p.fps, lag: p.input_to_screen_ms.p50, slow: p.input_to_screen_ms.p99,
+                to_frame: p.input_to_frame_ms.p50, to_frame_p99: p.input_to_frame_ms.p99,
                 peaks: drawn.worst_ms.clone(), bucket_ms: drawn.bucket_ms, cpu: .None, gpu: .None, watts: .None, repeats: p.repeated_refreshes, refreshes: p.refreshes }
             // Watching the GPU can disturb frames, so it gets a run of its own.
             if !lab && length >= COOL_MS + 4500 {
@@ -998,7 +999,7 @@ fn measure_windows(home: str, plan: Plan, save: bool, tools: Vec<(str, Timing)>,
             if mode.0 == "Uncapped" { comparison.refresh_ms = if CAN_FOLLOW { timed[0].refresh.to_f64() / MS.to_f64() } else if shots[0].hz > 0.0 { round_to(1000.0 / shots[0].hz, 3) } else { 0.0 } }
             comparison.rows.push(reading)
             rows.push((mode.0.clone(), object_json(row)))
-            lines.push((mode.0.clone(), object_json([("frame_tail", std.json.encode(drawn.frame_tail)), ("screen_tail", std.json.encode(drawn.screen_tail))])))
+            lines.push((mode.0.clone(), object_json([("frame_tail", std.json.encode(drawn.frame_tail)), ("input_tail", std.json.encode(drawn.input_tail)), ("screen_tail", std.json.encode(drawn.screen_tail))])))
         }
         result.push(("modes", object_json(rows)))
         extra = "{\"modes\":${object_json(lines)}}"

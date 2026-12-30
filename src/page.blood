@@ -204,17 +204,19 @@ function tails(host, name, rows, height = 260) {
 
 if (r.modes) {
   const names = Object.keys(r.modes), key = i => `<i class="key" style="background:var(--s${i + 1})"></i>`;
+  const screen = names.some(n => r.modes[n].input_to_screen_ms?.p50 != null);
+  const delay = screen ? 'input_to_screen_ms' : 'input_to_frame_ms';
   const cols = [['FPS', m => count(m.fps)], ['Handed over', m => count(m.handed_fps)], ['Frame p99', m => ms(m.frame_ms.p99)], ['Frame p99.9', m => ms(m.frame_ms['p99.9'])],
-    ['Lag p50', m => ms(m.input_to_screen_ms.p50)], ['Lag p99', m => ms(m.input_to_screen_ms.p99)], ['Lag p99.9', m => ms(m.input_to_screen_ms['p99.9'])],
+    ...['p50', 'p99', 'p99.9'].map(p => [`${screen ? 'Lag' : 'Input'} ${p}`, m => ms(m[delay]?.[p])]),
     ['Repeated', m => m.refreshes ? `${count(m.repeated_refreshes)} of ${count(m.refreshes)}` : '–'], ['CPU', m => m.use ? few(m.use.cpu_pct) + '%' : '–'], ['GPU', m => m.use?.gpu_pct == null ? '–' : few(m.use.gpu_pct) + '%']];
   add(`<section><h2>Ways to time frames</h2><p>The same ${c.seconds} seconds of play in full screen with each video setting. Lower and flatter is better. Further right is rarer: at 99.9% only one sample in a thousand is slower.</p>
     <div class="legend">${names.map((n, i) => `<span>${key(i)}${esc(n)}</span>`).join('')}</div><div></div>
     <div class="wide"><table><tr><th></th>${cols.map(x => `<th class="n">${x[0]}</th>`).join('')}</tr>
     ${names.map((n, i) => `<tr><td>${key(i)}${esc(n)}</td>${cols.map(x => `<td class="n">${x[1](r.modes[n])}</td>`).join('')}</tr>`).join('')}</table></div>
-    <p class="soft">Lag is from moving the mouse to the first picture that shows it. It leaves out the mouse and the monitor themselves. Handed over is how many of the frames went to the desktop each second. The others were already out of date by then. Repeated counts refreshes that showed the last picture again, which means nothing when the picture tears. CPU is of one core.</p></section>`);
+    <p class="soft">${screen ? 'Lag is from moving the mouse to the first picture that shows it. It leaves out the mouse and the monitor themselves.' : 'Mouse-to-screen timing is unavailable. Input measures mouse to frame. That frame can still wait or be dropped.'} Handed over is how many of the frames went to the desktop each second. The others were already out of date by then. Repeated counts refreshes that showed the last picture again, which means nothing when the picture tears. CPU is of one core.</p></section>`);
   const host = page.lastElementChild.querySelector('.legend + div');
-  for (const [name, k] of [['Input to screen, ms (log scale)', 'screen_tail'], ['Frame time, ms (log scale)', 'frame_tail']]) {
-    const rows = names.map((n, i) => [esc(n), 's' + (i + 1), charts.modes[n][k]]).filter(x => x[2].length > 1);
+  for (const [name, k] of [screen ? ['Input to screen, ms (log scale)', 'screen_tail'] : ['Input to frame, ms (log scale)', 'input_tail'], ['Frame time, ms (log scale)', 'frame_tail']]) {
+    const rows = names.map((n, i) => [esc(n), 's' + (i + 1), charts.modes[n][k] ?? []]).filter(x => x[2].length > 1);
     if (rows.length) tails(host, name, rows, 300);
   }
 }
