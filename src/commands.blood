@@ -130,7 +130,7 @@ const DETAILS: [(str, str); 80] = [
     ("before", "Benchmark to compare, as for result"), ("after", "Benchmark to compare it with"),
     ("similar", "Also use every other benchmark with exactly the same setup as each of the two. That gives an interval without repeats, and covers changes from one benchmark to the next"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder. For a backup, a .breezybackup file, or a folder to put one in. For benchmarks, a .breezybench file"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
-    ("limit", "How many to return"), ("reset", "Restore the defaults first"),
+    ("limit", "How many to return"), ("reset", "Restore defaults first, keeping your usage stats choice"),
     ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
     ("anonymous", "Show a number instead of the player's name on leaderboards. Turn off with --anonymous=false"), ("everywhere", "End the logins on all computers"),
     ("saved", "Also upload the personal bests already saved on this computer"), ("all", "Every leaderboard"),

@@ -92,7 +92,7 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 5. For Steam logins, get a [Steam Web API key](https://steamcommunity.com/dev/apikey) and run `npx wrangler secret put STEAM_API_KEY`. Without it, only Discord works.
 6. Run `npx wrangler d1 migrations apply DB --remote`, then `npx wrangler deploy` again.
 
-The releases bucket has the downloads, the browser version at `/play/` and the replay viewer at `/replay/`, which **Watch** on the website needs. To fill in the last two, run `python3 tools/web.py --no-serve` and `python3 tools/release.py web` from the project folder. [Releasing a version](development.md#releasing-a-version) adds the downloads. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
+The releases bucket has the downloads, the browser version at `/play/` and the replay viewer at `/replay/`, which **Watch** on the website needs. To fill in the last two, install Binaryen for `wasm-opt`, then run `python3 tools/web.py --no-serve --fallback` and `python3 tools/release.py web` from the project folder. [Releasing a version](development.md#releasing-a-version) adds the downloads. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
 
 To use your server, start the desktop game with `AIM_SERVER=https://YOUR-ADDRESS`. It has to use HTTPS, except on your own computer. The browser version always uses the site it came from. Your server gets the [usage stats](usage-stats.md) of games that use it, shown to its admins at `/stats`. Change `public/privacy.html`, which describes the official server.
 

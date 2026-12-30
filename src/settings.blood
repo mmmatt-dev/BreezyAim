@@ -390,6 +390,13 @@ fn whole_arg(args: std.json.Value, key: str) -> Option<u64> {
 fn settings_command(home: str, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem, std.sys.IoError } {
     let reset = flag(args, "reset")
     let look = if reset { Look.defaults() } else { read_settings(home)? }
+    if reset {
+        // Reset also recovers broken settings. If the previous choice is unreadable, don't start reporting.
+        try { look.choices[USAGE_STATS] = read_settings(home)?.choices[USAGE_STATS] } catch {
+            Problem { .. } => { look.choices[USAGE_STATS] = 1 }
+            _ => ?
+        }
+    }
     let .Object { keys, values } = args else { fail Problem { message: "Expected settings" } }
     // The unit and DPI decide how the other values are read.
     for key in ["unit", "dpi"] {

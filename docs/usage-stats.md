@@ -4,7 +4,7 @@ BreezyAim counts how many people play, on which systems and versions, and which 
 
 ## Turning them off
 
-Set **Settings > Interface > Usage stats** to **Off**, or run `./aim settings --usage_stats=off`. The game says that usage stats are on the first time it opens, with a **Turn off** button, and counts nothing before that. While they're off, nothing is counted or sent, and what was waiting to be sent is forgotten.
+Set **Settings > Interface > Usage stats** to **Off**, or run `./aim settings --usage_stats=off`. The game says that usage stats are on the first time it opens, with a **Turn off** button, and counts nothing before that. Resetting settings keeps your usage stats choice. While they're off, nothing is counted or sent, and what was waiting to be sent is forgotten.
 
 The game also sends nothing when `DO_NOT_TRACK=1` is set, without a window, or in a copy that you built yourself. `AIM_SERVER` makes your own build report to that server. The browser version and the website follow Global Privacy Control and Do Not Track.
 

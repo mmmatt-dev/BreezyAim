@@ -621,7 +621,7 @@ fn Look.change(mut l: Look, row: u64, up: bool, monitors: u64) {
 fn Look.reset(mut l: Look, page: u64, plain: Look) {
     for row in FIRST[page]..FIRST[page + 1] {
         let at = ROWS[row].at
-        if at == AIM_VALUE { continue }
+        if at == AIM_VALUE || (page == PAGE_INTERFACE && at == USAGE_STATS) { continue }
         match ROWS[row].kind { .Pick | .Colour => { l.choices[at] = plain.choices[at] }, .Bind => { l.keys[at] = plain.keys[at] }, _ => { l.numbers[at] = plain.numbers[at] } }
     }
     if page == PAGE_ARENA { l.images = plain.images.clone() }
