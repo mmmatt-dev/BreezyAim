@@ -2,6 +2,7 @@
 namespace aim
 
 struct Tool {
+    /// `mcp` is empty for a command that only the player should run.
     cli: str, mcp: str, about: str,
     /// `name:type`, with `!` for a required (and positional) argument.
     args: str
@@ -81,7 +82,7 @@ const TOOLS: [Tool; 62] = [
     Tool { cli: "my-scores", mcp: "my_scores", about: "List the player's scores on the server, public or not, and the ones they deleted.", args: "" },
     Tool { cli: "delete-score", mcp: "delete_score", about: "Permanently delete the player's scores and replays on one leaderboard, or on all. Only a better score is uploaded there again. Runs on this computer stay. Ask the player first.", args: "scenario:string all:boolean restore:boolean" },
     Tool { cli: "export-account", mcp: "export_account", about: "Save everything the server has about the player, with their replays, in a new folder.", args: "path:string" },
-    Tool { cli: "delete-account", mcp: "delete_account", about: "Permanently delete the player's account and everything the server has about them. Runs on this computer stay. Never do this unless the player asked for exactly this. Over MCP the player has to approve it in their app.", args: "confirm:string!" },
+    Tool { cli: "delete-account", mcp: "", about: "Permanently delete the player's account and everything the server has about them. Runs on this computer stay. Never do this unless the player asked for exactly this.", args: "confirm:string!" },
     Tool { cli: "leaderboard", mcp: "leaderboard", about: "Show an online leaderboard, or list them all. Each entry has the url of its replay, which others can watch in a browser and which the commands that look at a run also take. Add ?t=12.5 to it for a moment.", args: "scenario:string" },
     Tool { cli: "player", mcp: "player_profile", about: "Show a player's public profile: their best score on each leaderboard, its rank, and the run ID and url of its replay. The rank is null below the top 100. Only works for players who made their profile public, which leaderboard entries mark with profile.", args: "player:string!" },
     Tool { cli: "play-online", mcp: "play_online", about: "Play a leaderboard's scenario once, exactly as it is ranked. A new personal best is submitted if the player has joined the leaderboards. Takes a scenario, or a link to a replay to play what it was played on, with same_seed for the same target movements.", args: "scenario:string! seed:integer same_seed:boolean sensitivity:number fov:number" },
@@ -171,6 +172,7 @@ fn detail(name: str) -> str {
     name.replace("_", " ")
 }
 
+/// What it takes, as JSON Schema.
 fn Tool.schema(t: Tool) -> str {
     let fields = ""
     let required = ""
@@ -187,7 +189,7 @@ fn Tool.schema(t: Tool) -> str {
             required.push(std.json.encode(a.name))
         }
     }
-    "{\"name\":\"${t.mcp}\",\"description\":${std.json.encode(t.about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}}"
+    "{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required],\"additionalProperties\":false}"
 }
 
 fn check_args(t: Tool, args: std.json.Value) fails { Problem } {

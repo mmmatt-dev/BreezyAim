@@ -357,14 +357,14 @@ test "agents and the command line can back up, look first and restore" {
         defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
         provide { std.sys.Env.Fixed(alone(home)) } {
             lived_in(home)?
-            assert tool(home, "back_up", "{}").contains("\"isError\":false") && std.sys.Fs.list("$home/backups")?.len() == 1
+            assert !tool(home, "back_up", "{}")?.contains("isError") && std.sys.Fs.list("$home/backups")?.len() == 1
             let path = "$home/backups/${std.sys.Fs.list("$home/backups")?[0].name}"
-            assert tool(home, "back_up", "{\"include\":\"runs,passwords\"}").contains("Unknown part")
-            assert tool(home, "back_up", "{\"path\":\"$home/a.txt\"}").contains("ends in")
-            assert tool(new, "restore_backup", "{\"path\":\"$path\",\"check\":true}").contains("saved\\\":false") && snapshot(new)?.is_empty()
-            assert tool(new, "restore_backup", "{\"path\":\"$path\"}").contains("\"isError\":false") && Runs.open(new)?.rows.len() == 3
-            assert tool(new, "restore_backup", "{\"path\":\"$home/none$BACKUP\"}").contains("Could not read the backup")
-            assert tool(home, "data_folder", "{\"folder\":\"$new\"}").contains("AIM_HOME sets the data folder")
+            assert tool(home, "back_up", "{\"include\":\"runs,passwords\"}")?.contains("Unknown part")
+            assert tool(home, "back_up", "{\"path\":\"$home/a.txt\"}")?.contains("ends in")
+            assert tool(new, "restore_backup", "{\"path\":\"$path\",\"check\":true}")?.contains("saved\\\":false") && snapshot(new)?.is_empty()
+            assert !tool(new, "restore_backup", "{\"path\":\"$path\"}")?.contains("isError") && Runs.open(new)?.rows.len() == 3
+            assert tool(new, "restore_backup", "{\"path\":\"$home/none$BACKUP\"}")?.contains("Could not read the backup")
+            assert tool(home, "data_folder", "{\"folder\":\"$new\"}")?.contains("AIM_HOME sets the data folder")
         }
     }
 }

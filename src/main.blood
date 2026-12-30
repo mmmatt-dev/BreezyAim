@@ -202,67 +202,6 @@ fn call_child(t: Tool, args: std.json.Value) -> str needs { std.sys.Process } fa
     std.text.from_utf8_lossy(out.stdout).trim()
 }
 
-fn answer(home: str, line: str) -> Option<str>
-        needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
-    let refused = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}"
-    let msg = std.json.Value.parse(line) ?? { return .Some(refused) }
-    let .Some(method) = text_arg(msg, "method") else { return .Some(refused) }
-    let .Some(id) = msg.get_view("id") else { return .None }
-    let head = "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},"
-    let params = (try msg.get("params")).ok() ?? std.json.Value.Null
-    let result = match method {
-        "initialize" => {
-            let versions = "2025-11-25 2025-06-18 2025-03-26 2024-11-05"
-            let asked = text_arg(params, "protocolVersion") ?? ""
-            let version = if option_index(versions, asked).is_some() { asked } else { option_at(versions, 0) }
-            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"BreezyAim\",\"version\":\"$RELEASE\"}}"
-        }
-        "ping" => "{}"
-        "tools/list" => {
-            let list = ""
-            for t in TOOLS {
-                if !list.is_empty() { list.push(",") }
-                list.push(t.schema())
-            }
-            "{\"tools\":[$list]}"
-        }
-        "tools/call" => {
-            let failed = false
-            let args = (try params.get("arguments")).ok() ?? (std.json.Value.parse("{}") ?? std.json.Value.Null)
-            let name = text_arg(params, "name") ?? ""
-            let text = try {
-                let at = std.slice.find_index(TOOLS) { t => t.mcp == name } ?? { fail Problem { message: "Unknown tool $name" } }
-                check_args(TOOLS[at], args)?
-                // `Mcp.hear` asks the player before it gets here.
-                if name == NEEDS_APPROVAL { fail Problem { message: CANT_ASK.clone() } }
-                note_command(home, "agent")
-                if call(home, TOOLS[at].cli, args)? is .Some(done) { done } else { call_child(TOOLS[at], args)? }
-            } catch {
-                Problem { message } => { failed = true; message.clone() }
-                std.sys.IoError { kind, path } => { failed = true; "${kind.message()}: $path" }
-            }
-            "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}"
-        }
-        _ => { return .Some("$head\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}") }
-    }
-    .Some("$head\"result\":$result}")
-}
-
-fn serve(home: str) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    let waiting = std.bytes.Bytes.new()
-    let m = Mcp {}
-    while std.sys.Stdio.read_in(mut waiting)? > 0 {
-        loop {
-            let end = std.bytes.find_byte(waiting, 0, waiting.len(), '\n')
-            if end == waiting.len() { break }
-            let line = std.text.from_utf8_lossy(waiting.view_of()[0..end])
-            waiting = std.bytes.Bytes.from_vec(waiting.view_of()[end + 1..].to_vec())
-            if line.trim().is_empty() { continue }
-            if m.hear(home, line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
-        }
-    }
-}
-
 fn run_cli(first: str, given: Vec<str>) -> str
         needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     let home = first.clone()

@@ -72,7 +72,7 @@ test "a group keeps its order, and nothing like a playlist gets in" {
             let said = call(friend, "group", json("{\"action\":\"move\",\"group\":\"Warm up\",\"scenario\":\"${step.0}\",\"position\":${step.1}}"))? ?? ""
             assert said.contains("\"members\":${std.json.encode(step.2.to_vec())}")
         }
-        for bad in [0u64, 4] { assert tool(friend, "edit_scenario_group", "{\"action\":\"move\",\"group\":\"Warm up\",\"scenario\":\"Two taps\",\"position\":$bad}").contains("Use a position") }
+        for bad in [0u64, 4] { assert tool(friend, "edit_scenario_group", "{\"action\":\"move\",\"group\":\"Warm up\",\"scenario\":\"Two taps\",\"position\":$bad}")?.contains("Use a position") }
         let moved = group_named(friend, "Warm up")?.members
         assert take_group(friend, open_group(write_group(library(home)?, g, "x")?)?, .Replace)?.idle() && group_named(friend, "Warm up")?.members == moved
         // The browser lists a group in its order, and without sections.
@@ -288,10 +288,10 @@ test "exporting says what it can't include, and keeps the group's ID" {
             // The rest of the commands, as an agent would.
             let friend = "$home/friend"
             let path = std.json.encode("$home/shared/warm-up.breezy")
-            assert tool(friend, "import_scenario_group", "{\"path\":$path,\"check\":true}").contains("\\\"saved\\\":false") && !std.sys.Fs.exists(friend)?
-            assert tool(friend, "import_scenario_group", "{\"path\":$path}").contains("\\\"saved\\\":true") && tool(friend, "list_scenario_groups", "{}").contains("Practice Lite")
-            assert tool(friend, "import_scenario", "{\"path\":$path}").contains("import-group")
-            for bad in ["{\"group\":\"None\"}", "{\"group\":\"Warm up\",\"path\":\"$home/x.json\"}"] { assert tool(home, "export_scenario_group", bad).contains("\"isError\":true") }
+            assert tool(friend, "import_scenario_group", "{\"path\":$path,\"check\":true}")?.contains("\\\"saved\\\":false") && !std.sys.Fs.exists(friend)?
+            assert tool(friend, "import_scenario_group", "{\"path\":$path}")?.contains("\\\"saved\\\":true") && tool(friend, "list_scenario_groups", "{}")?.contains("Practice Lite")
+            assert tool(friend, "import_scenario", "{\"path\":$path}")?.contains("import-group")
+            for bad in ["{\"group\":\"None\"}", "{\"group\":\"Warm up\",\"path\":\"$home/x.json\"}"] { assert tool(home, "export_scenario_group", bad)?.contains("\"isError\":true") }
         }
         // Scenarios from before IDs can't be told apart on another computer.
         let old = Scenario { name: "Old", source: "custom" }
