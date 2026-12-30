@@ -11,7 +11,7 @@ All of this works the same in the [browser version](playing.md#in-a-browser). "T
 | | On the server | Public |
 |---|---|---|
 | Not logged in | Nothing about you. [Usage stats](usage-stats.md) only add to totals | Nothing |
-| Logged in | Discord or Steam ID, display name there, when the account and its logins began, hashes of logins, your choices, uploads in the last hour you uploaded | Nothing |
+| Logged in | Discord ID, display name there, when the account and its logins began, hashes of logins, your choices, uploads in the last hour you uploaded | Nothing |
 | Joined | Also your best three runs on each leaderboard, with their replays | Name or number, best score, when it was uploaded, and full replays with every input, the seed, sensitivity and FOV |
 | Made the profile public | Also that choice | One page with the same scores, ranks and replays |
 | Left | The same, kept for if you return | Nothing |
@@ -25,7 +25,7 @@ A better run can push out the third best. The server then deletes that replay, b
 
 ## Joining
 
-The button under a leaderboard is always the next step: a Discord or Steam login, then **Join leaderboards**. **Account** is beside it once you're logged in, whether you join or not. Joining there takes one click and uploads your saved and future personal bests. The lines above the button say so.
+The button under a leaderboard is always the next step: a Discord login, then **Join leaderboards**. **Account** is beside it once you're logged in, whether you join or not. Joining there takes one click and uploads your saved and future personal bests. The lines above the button say so.
 
 Under **Account** you can choose **Join with new runs** instead. Then only runs finished after joining on this computer count. If you join on one computer and log in on another, the second one also starts from that moment, so it never publishes its history by itself.
 
@@ -38,12 +38,11 @@ Under **Account > Public profile**, or with `./aim account --profile`, a player 
 - The address uses the player's number, so it survives a new name. **Hide name** hides it there too.
 - A score that is deleted or hidden by a moderator is gone from the page as well, and the next best takes its place if the leaderboard shows one.
 - Without a profile, after leaving the leaderboards, while banned and after deleting the account, the address gives the same "no public profile" answer. Joining again brings a public profile back.
-- When two accounts merge, the profile of the one that stays keeps its address. The other address stops working. If the other account had scores but no public profile, the profile is turned off, so that its scores don't appear there unasked.
 - Search engines are asked not to list profiles. Chat apps can keep a preview they already made.
 
 ## Shared scenarios and groups
 
-A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [group with one in it](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Links to built-in scenarios need no account and store nothing. `./aim my-links` lists the rest. Leaving the leaderboards doesn't take them down, but **Stop sharing link** does. Deleting the account deletes them. An export has them, and merging two accounts keeps every link working.
+A link to a [scenario of your own](scenario-groups.md#sharing-a-scenario) or a [group with one in it](scenario-groups.md#sharing-a-group) needs an account but not the leaderboards, because the player makes each one. Its page shows the player's name, or the number if they hide it. Links to built-in scenarios need no account and store nothing. `./aim my-links` lists the rest. Leaving the leaderboards doesn't take them down, but **Stop sharing link** does. Deleting the account deletes them. An export has them.
 
 ## Leaving, deleting and exporting
 
@@ -58,10 +57,7 @@ Copies that others have downloaded can't be taken back, and someone could upload
 ## Commands
 
 ```sh
-./aim login --with steam                       # or discord, the default
-./aim link steam [--merge]                     # add a login to this account
-./aim unlink steam
-./aim account --name-from steam                # which login the name comes from
+./aim login
 ./aim account                                  # who is logged in and what is shared
 ./aim account --anonymous                      # hide the name. --anonymous=false shows it again
 ./aim account --profile                        # a public page with your scores. --profile=false turns it off
@@ -100,24 +96,10 @@ The installed game keeps a token that lasts until the player logs out. A web pag
 
 - The token is in an `HttpOnly`, `SameSite` cookie that no script can read. The game only gets the session's ID, a hash of that token, and sends it in the `X-BreezyAim-Session` header. The server wants both, so another site can't make requests as the player, and the ID is worthless without the cookie.
 - It lasts 90 days from the last time the game asked about the account. `tokens.expires` says when it ends, and is NULL for the installed game.
-- The login opens in a window of its own at `/login/web`. The page there puts a one-time ticket in another cookie, tells the game on a `BroadcastChannel` that it's done, and closes. Only the browser that logged in, with the game that started it, can redeem that ticket. Adding a login goes the same way.
+- The login opens in a window of its own at `/login/web`. The page there puts a one-time ticket in another cookie, tells the game on a `BroadcastChannel` that it's done, and closes. Only the browser that logged in, with the game that started it, can redeem that ticket.
 - After an expired session or **Log out everywhere** elsewhere, the game says that the login has ended and asks for a new one. Runs stay.
 - Logging out offline forgets the session in the browser at once. The server's side of it, useless without the ID, goes at the next login or when it expires.
 - Tabs share the login, so logging out in one counts for all of them.
-
-## Several logins
-
-Players log in with Discord or Steam. Under **Account > Logins** they can add the other one, so that either gets them into the same account, and choose which name to show. The last login can't be removed.
-
-- To add a login, the game first tells the server which account it is for (`POST /api/link`). The browser then proves who the player is with the other provider, and only the same game with that account's token can redeem it (`POST /api/links`). Names are never matched, and a link that someone sends you can't add your login to their account by itself.
-- If the login already has an account, the player is asked before the two are merged. The best three runs on each leaderboard stay, and so does the higher score to beat after a deletion. The other account and its logins on other computers end.
-- A merge never makes something public. If the other account hid its name, this one hides it too. If it had scores but no public profile, this one's is turned off. If it had left the leaderboards with scores on the server, this one leaves as well.
-- Banned accounts can't add, remove or merge logins.
-- Admins are recognised by Discord ID only.
-
-`server/src/providers.ts` has the providers and `server/src/links.ts` the rest. Another provider needs an entry in `PROVIDERS` and buttons in the game.
-
-Steam uses [OpenID 2.0](https://steamcommunity.com/dev). The game doesn't have to be on Steam. Steam is asked about every answer that a browser brings back, and then for the player's name, which takes a [Steam Web API key](https://steamcommunity.com/dev/apikey). If the game is sold there one day, [session tickets](https://partner.steamgames.com/doc/features/auth) could replace the browser.
 
 ## Agents and deleting an account
 

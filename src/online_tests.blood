@@ -90,9 +90,9 @@ test "leaderboard controls work without local scores, and the next step is alway
             let list: Vec<Entry> = [entry("A", 0)]
             g.typed.push(tap(640.0, 124.0))
             g.typed.push(tap(550.0, 644.0))
-            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn { steam: false }, .. }
+            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn, .. }
             g.typed.push(tap(640.0, 644.0))
-            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn { steam: true }, .. }
+            assert g.browse(mut list, 0, "")? is .Online { act: .LogIn, .. }
             assert g.shelf.board.open && g.shelf.board.pending
             g.shelf.board.logged_in = true
             g.typed.push(tap(550.0, 644.0))
@@ -242,7 +242,7 @@ test "desktop login ignores stray requests and accepts a matching loopback callb
         scope {
             let worker = fork { p.serve(server) }
             defer { stop_serving(port); std.tasks.Task.join_ok(move worker) }
-            let answer = o.await_login(socket, secret, false, stop)?
+            let answer = o.await_login(socket, secret, stop)?
             assert answer is .Message { text } && text == "Logged in as Matt"
         }
         assert std.sys.Fs.read_text(o.token_path())? == "Authorization: Bearer $token\n"
@@ -250,7 +250,7 @@ test "desktop login ignores stray requests and accepts a matching loopback callb
         assert std.sys.Net.recv(browser, mut response)? > 0
         assert std.text.from_utf8_lossy(response).starts_with("HTTP/1.1 200")
         stop.store(true, .Release)
-        let cancelled = o.await_login(socket, secret, false, stop)?
+        let cancelled = o.await_login(socket, secret, stop)?
         assert cancelled is .Message { text } && text == "Login cancelled"
     }
 }

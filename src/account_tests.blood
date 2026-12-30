@@ -1,7 +1,7 @@
 /// Accounts, against the pretend server of `submission_tests.blood`. The real one has tests of its own in `server/test`.
 namespace aim
 
-fn example_account() -> Account { Account { player_id: 7, player: "Matt", providers: ["discord"], leaderboards: .Some(true), chosen: .Some(5), shown_as: "Matt", logins: [Linked { provider: "discord", name: "Matt" }], name_from: "discord" } }
+fn example_account() -> Account { Account { player_id: 7, player: "Matt", providers: ["discord"], leaderboards: .Some(true), chosen: .Some(5), shown_as: "Matt" } }
 
 fn example_score(board: str, score: f64, listed: bool) -> Submitted {
     Submitted { board: board.clone(), scenario: "Snapglide ${std.text.upper(board)}", unit: "percent", run: "", score: score, at: 0, listed: listed }
@@ -395,31 +395,4 @@ test "an agent can't delete an account without the player's yes in their own app
         }
         assert done.len() == 3 && done[2] == "DELETE /api/account logged in"
     } }
-}
-
-test "a login is added, or offers a merge that hides what the other account hid" {
-    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System } {
-        let home = fresh("links")?
-        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
-        let offer = r#"{"merge":{"player_id":9,"player":"Gamer","scores":3}}"#
-        let asked = with_server(listening()?, home, "", ["{\"waiting\":true}", "{\"waiting\":true}", offer, LEFT_OUT.clone(), TAKES_PART.clone()]) { o =>
-            join_as(o, "a", "")?
-            o.begin_link(sha("s"), true)?
-            assert o.finish_link("s", "t", .None)? is .Waiting
-            assert o.finish_link("s", "t", .None)? is .Merge { offer } && offer.player_id == 9 && offer.player == "Gamer" && offer.scores == 3
-            assert o.choice().takes_part()
-            assert o.finish_link("s", "t", .Some(9))? is .Added { .. }
-            assert !o.choice().takes_part()
-            assert o.unlink(true)?.player == "Matt"
-        }
-        assert std.text.join(asked, ", ") == "POST /api/link logged in, POST /api/links logged in, POST /api/links logged in, POST /api/links logged in, DELETE /api/links logged in"
-    } }
-    let a = example_account()
-    let one = logins_form(a, "")
-    assert one.rows.len() == 2 && one.rows[0].label.is_empty() && one.rows[1].act == Act.Link { steam: true }
-    a.logins.push(Linked { provider: "steam", name: "Gamer" })
-    let two = logins_form(a, "")
-    assert two.rows.len() == 3 && two.rows[1].act == Act.Unlink { steam: true } && two.rows[2].act == Act.UseName { steam: true }
-    a.banned = true
-    assert logins_form(a, "").rows[1].label.is_empty()
 }

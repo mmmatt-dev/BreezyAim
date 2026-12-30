@@ -1,4 +1,4 @@
-// Logs in and uses the leaderboards in the browser version, against the real Worker on this computer with stand-ins for Discord and Steam.
+// Logs in and uses the leaderboards in the browser version, against the real Worker on this computer with a stand-in for Discord.
 //
 //   python3 tools/web.py --no-serve && (cd server && npm ci) && node tests/online.mjs [FOLDER FOR PICTURES]
 //
@@ -190,23 +190,6 @@ try {
         await click(...back)
         await settled('the saved best is on the leaderboard', entries, e => e.length === 1)
 
-        // Link Steam, whose account has nothing yet.
-        who.steam = '76561190000000005'
-        await click(...account)
-        await sleep(800)
-        await click(...at(280, 295))
-        await sleep(500)
-        await shoot('logins')
-        await click(...row(1))
-        await sleep(500)
-        await shoot('link-steam')
-        const linked = () => server.stored(async env => (await env.DB.prepare("SELECT COUNT(*) n FROM identities WHERE player = (SELECT player FROM identities WHERE provider = 'discord' AND account = '2')").first()).n)
-        await settled('Steam is linked', linked, n => n === 2)
-        await sleep(1500)
-        await shoot('linked')
-        await key('Escape', 'Escape', 27)
-        await key('Escape', 'Escape', 27)
-
         // A link to the player's own scenario.
         await run(`window.copied = ''`)
         await click(...at(465, 298))
@@ -338,31 +321,12 @@ try {
     } else {
         // Join on the way in, as the lines above the button say.
         who.discord = '2'
-        who.steam = '76561190000000005'
-        await server.logIn(who.steam, 'steam')
-        const players = () => server.stored(async env => (await env.DB.prepare('SELECT COUNT(DISTINCT player) n FROM identities').first()).n)
         await click(...board)
         await click(...left)
         const firstLogin = await settled('the login arrives', login, id => /^[0-9a-f]{64}$/.test(id ?? ''))
         await sleep(1500)
         await click(...left)
         await settled('the player has joined', choice, c => c?.on === true && c.since === '')
-        await click(...account)
-        await sleep(800)
-        await click(...at(280, 295))
-        await sleep(500)
-        // Somebody already played with that Steam login, so the game asks before it merges the two accounts.
-        await click(...row(1))
-        await sleep(1500)
-        await shoot('merge')
-        assert.equal(await players(), 2)
-        await click(...second)
-        await settled('the accounts are merged', players, n => n === 1)
-        await sleep(800)
-        await shoot('merged')
-        await key('Escape', 'Escape', 27)
-        await key('Escape', 'Escape', 27)
-
         // Reloading keeps the login. Then the server ends it, and the game says so and plays on.
         await run(`document.title = 'leaving'`)
         await send('Page.reload')
@@ -381,11 +345,11 @@ try {
         await shoot('expired')
         assert.equal(await login(), null)
         assert.equal(await choice(), null)
-        // From there, log in with Steam. It's the same account.
-        await click(...third)
-        await settled('the Steam login arrives', login, id => !!id && id !== firstLogin)
+        // Sign back in with Discord.
+        await click(...second)
+        await settled('the Discord login arrives', login, id => !!id && id !== firstLogin)
         await sleep(1500)
-        await shoot('steam')
+        await shoot('signed-in-again')
         assert.equal((await choice()).on, true)
 
         // Log out. The server forgets the session too.

@@ -33,7 +33,7 @@ export async function finishLink(request: Request, env: Env) {
     const code = await hash(secret), digest = await ticketDigest(request, ticket)
     const row = await env.DB.prepare('SELECT provider, account, name FROM logins WHERE code = ? AND player = ? AND link = 1 AND account IS NOT NULL AND (confirmed = 1 OR ticket = ?) AND expires > ?')
         .bind(code, player.id, digest, Date.now()).first<{ provider: ProviderName, account: string, name: string }>()
-    if (!row) return json({ waiting: true })
+    if (!row || !isProvider(row.provider)) return json({ waiting: true })
     // Whoever takes the row away may use it.
     const used = async () => {
         const { meta } = await env.DB.prepare('DELETE FROM logins WHERE code = ? AND player = ?').bind(code, player.id).run()
@@ -93,11 +93,11 @@ export async function unlink(request: Request, env: Env) {
     const { provider } = await readJson(request)
     if (!player.logins.some(login => login.provider === provider)) throw new Refused(404, 'You have no such login')
     const [gone] = await env.DB.batch([
-        env.DB.prepare(`DELETE FROM identities WHERE player = ?1 AND provider = ?2 AND (SELECT count(*) FROM identities WHERE player = ?1) > 1
-            AND EXISTS (SELECT 1 FROM players WHERE id = ?1 AND banned = 0)`).bind(player.id, provider),
+        env.DB.prepare(`DELETE FROM identities WHERE player = ?1 AND provider = ?2 AND EXISTS (SELECT 1 FROM identities WHERE player = ?1 AND provider <> ?2 AND provider IN (${Object.keys(PROVIDERS).map(() => '?').join(', ')}))
+            AND EXISTS (SELECT 1 FROM players WHERE id = ?1 AND banned = 0)`).bind(player.id, provider, ...Object.keys(PROVIDERS)),
         env.DB.prepare(`UPDATE players SET name_from = i.provider, name = coalesce(i.name, players.name) FROM identities i
             WHERE players.id = ?1 AND i.player = ?1 AND NOT EXISTS (SELECT 1 FROM identities WHERE player = ?1 AND provider = players.name_from)`).bind(player.id),
     ])
-    if (!gone!.meta.changes) throw new Refused(409, 'This is your only login. Add another one first, or delete the account')
+    if (!gone!.meta.changes) throw new Refused(409, 'You need to keep a working login')
     return me(request, env)
 }

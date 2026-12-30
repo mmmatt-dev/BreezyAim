@@ -4,7 +4,7 @@ This is a prototype, hosted at https://breezyaim.com. `AIM_SERVER` points the ga
 
 In the scenario browser of the installed game or the [browser version](playing.md#in-a-browser), select **Leaderboard** beside **Your runs**. Rankings match the selected scenario and its exact settings. Scroll with the mouse wheel to see the whole top 100. Use **Watch** to verify and open a replay, the chain beside it to copy a link to the [replay's page](#links-to-replays), or **Refresh** to check for new scores. You can watch without logging in. On the results screen, switch between **Your runs** and **Leaderboard** in the right panel.
 
-Choose **Discord login** or **Steam login** under a leaderboard and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. In the browser version, the login opens in a new window that closes when it's done. There is no code to confirm. Logging in makes nothing public. To take part, choose **Join leaderboards** in the same place. Your saved personal bests upload at once and new ones as you play, and anyone can see them with their full replays. Under **Account** you can instead join with new runs only, hide your name, delete scores or leave. [Accounts and privacy](accounts.md) explains each of these.
+Choose **Discord login** under a leaderboard and authorize BreezyAim in a browser on the same computer. The browser returns to the game through a temporary local connection. In the browser version, the login opens in a new window that closes when it's done. There is no code to confirm. Logging in makes nothing public. To take part, choose **Join leaderboards** in the same place. Your saved personal bests upload at once and new ones as you play, and anyone can see them with their full replays. Under **Account** you can instead join with new runs only, hide your name, delete scores or leave. [Accounts and privacy](accounts.md) explains each of these.
 
 - The run is saved on your computer first and uploaded in the background, so you can go straight into the next one.
 - The results screen shows your rank, or that your earlier best still stands. If the upload fails, the run stays saved. The game checks your bests again the next time you open it.
@@ -28,7 +28,7 @@ The server's address opens a page about the game. `/leaderboards` there has the 
 
 `/players/ID` is the page of a player who made their [profile public](accounts.md#public-profile), and names on the leaderboards link to it. It can be searched, filtered by difficulty and sorted by rank, date or scenario. `/api/players/ID` has the same as JSON. Ranks below 100 show as `100+`, because leaderboards list 100 runs.
 
-A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord or Steam ID and display name, and nothing else from there.
+A submitted run is public. Its replay has your inputs, seed, sensitivity and FOV. Your settings, computer and the time you played are removed first. The server stores your Discord ID and display name, and nothing else from there.
 
 ## Links to replays
 
@@ -89,8 +89,7 @@ A scenario's ID includes the simulation's version, so a change to scoring starts
 2. Create an application in the [Discord developer portal](https://discord.com/developers/applications). Under OAuth2, add the redirect `https://YOUR-ADDRESS/login/discord`.
 3. In `wrangler.jsonc`, set `DISCORD_CLIENT_ID` to the application's client ID and `ADMINS` to your own Discord user ID. To copy that, turn on Developer Mode in Discord and right-click your name.
 4. Run `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste the client secret there. Never put it in a file that is committed.
-5. For Steam logins, get a [Steam Web API key](https://steamcommunity.com/dev/apikey) and run `npx wrangler secret put STEAM_API_KEY`. Without it, only Discord works.
-6. Run `npx wrangler d1 migrations apply DB --remote`, then `npx wrangler deploy` again.
+5. Run `npx wrangler d1 migrations apply DB --remote`, then `npx wrangler deploy` again.
 
 The releases bucket has the downloads, the browser version at `/play/` and the replay viewer at `/replay/`, which **Watch** on the website needs. To fill in the last two, install Binaryen for `wasm-opt`, then run `python3 tools/web.py --no-serve --fallback` and `python3 tools/release.py web` from the project folder. [Releasing a version](development.md#releasing-a-version) adds the downloads. Your own copy of the game also needs your own `UPDATE_KEY`, from `python3 tools/release.py key`.
 
@@ -108,9 +107,16 @@ It only covers your domain, not the `workers.dev` address.
 
 ### Upgrading an existing leaderboard
 
-From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
+Before upgrading a server that offered Steam login, make sure every Steam player has linked Discord. Run this query in D1 while the previous version is still available. If the result is nonzero, keep that version running until those players have linked Discord.
 
-Migrations `0004_accounts.sql` and `0005_steam.sql` separate accounts from the leaderboards and add Steam. Apply them before deploying the Worker that needs it. The old Worker keeps working in between. Existing players then have to [choose](accounts.md#accounts-from-before-the-choice) before they can upload again, with a version of the game that has the choice.
+```sql
+SELECT count(*) FROM identities s WHERE s.provider = 'steam'
+  AND NOT EXISTS (SELECT 1 FROM identities d WHERE d.player = s.player AND d.provider = 'discord');
+```
+
+Pause logins during the upgrade. Migration `0010_retire_steam.sql` checks again and stops if anyone would lose access. It removes Steam identities and pending Steam links, keeping Discord accounts, scores and replays. Players who used a Steam name are shown by number until they choose to show their Discord name. Deploy the Discord-only Worker and remove the old `STEAM_API_KEY` secret before reopening logins.
+
+From `server/`, create the private replay bucket, apply `npx wrangler d1 migrations apply DB --remote`, then run `npx wrangler deploy`. Once the new Worker serves all traffic, run `node migrate-replays.mjs --remote`. It copies one replay at a time, including hidden runs, and reads it back before clearing the D1 bytes. Downloads still work during the move. You can rerun the command after an interruption. Once files move, keep a Worker version that understands R2.
 
 Migration `0006_profiles.sql` adds public profiles, off for everyone. Apply it before deploying the Worker that needs it. The same goes for `0007_replaced_runs.sql`, which remembers where [links to replays that are gone](#links-to-replays) should lead, and for `0008_usage.sql`, which holds the totals of [usage stats](usage-stats.md).
 
@@ -120,7 +126,7 @@ Migration `0009_sessions.sql` lets logins expire, for [the browser version's ses
 
 `wrangler.jsonc` is for your own copy. The **Nightly** workflow [deploys the official server](development.md#releasing-a-version). To do it by hand, its database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
 
-Accounts are separate from how players log in. See [several logins](accounts.md#several-logins).
+Accounts are separate from how players log in. See [accounts and privacy](accounts.md).
 
 ## Working on it
 
@@ -128,7 +134,7 @@ Accounts are separate from how players log in. See [several logins](accounts.md#
 cd server
 npm ci
 cp .dev.vars.example .dev.vars
-npm test          # the real Worker and database, with stand-ins for Discord and Steam
+npm test          # the real Worker and database, with a stand-in for Discord
 npm run check     # types
 npm run dev       # http://localhost:8787
 ```

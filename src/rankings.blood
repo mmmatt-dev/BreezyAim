@@ -49,18 +49,17 @@ fn Rankings.count(r: Rankings) -> u64 { if r.board is .Some(b) { b.entries.len()
 fn Rankings.first(r: Rankings) -> u64 { first_row(r.scroll, r.count(), BOARD_ROWS) }
 
 /// The next step for this player, always in the same place: log in, join, then look after the account.
-fn Rankings.step(r: Rankings) -> Act { if !r.logged_in { .LogIn { steam: false } } else if !r.joined { .Join { saved: true } } else { .Account } }
+fn Rankings.step(r: Rankings) -> Act { if !r.logged_in { .LogIn } else if !r.joined { .Join { saved: true } } else { .Account } }
 
 fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
-    if r.step() is .Account {
-        out.push(area(.Account, 201.0, 293.0, 111.0, 18.0))
+    if !r.logged_in || r.step() is .Account {
+        out.push(area(r.step(), 201.0, 293.0, 111.0, 18.0))
         out.push(area(.RefreshBoard, 317.0, 293.0, 58.0, 18.0))
     } else {
         // The account is there for those who don't join too.
-        let second = if r.logged_in { Act.Account } else { Act.LogIn { steam: true } }
-        let w = if r.logged_in { 82.0 } else { 68.0 }
+        let w = 82.0
         out.push(area(r.step(), 201.0, 293.0, w, 18.0))
-        out.push(area(second, 204.0 + w, 293.0, 126.0 - w, 18.0))
+        out.push(area(.Account, 204.0 + w, 293.0, 126.0 - w, 18.0))
         out.push(area(.RefreshBoard, 333.0, 293.0, 42.0, 18.0))
     }
     let .Some(b) = r.board else { return }
@@ -102,7 +101,7 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     r.buttons(mut buttons)
     for b in buttons {
         let label = match b.act {
-            .LogIn { steam } => "${provider_name(steam)} login"
+            .LogIn => "Discord login"
             .Join => if b.act == r.loading { "Joining..." } else { "Join leaderboards" }
             .Account => "Account"
             .RefreshBoard => if r.pending { "Loading..." } else { "Refresh" }
@@ -189,11 +188,7 @@ enum Request {
     Scenario { link: ScenarioLink }
     ShareScenario { base: Scenario, setup: Setup, seed: Option<u64> }
     StopLink { id: str }
-    SignIn { steam: bool }
-    Link { steam: bool }
-    Merge { offer: MergeOffer }
-    Unlink { steam: bool }
-    UseName { steam: bool }
+    SignIn
     SignOut
     Account
     Join { saved: bool }
@@ -206,7 +201,7 @@ enum Request {
     Export { folder: str }
     DeleteAccount { account: Account }
 }
-enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Scenario { shared: SharedScenario }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }, Merge { offer: MergeOffer }
+enum Answer { Replay { saved: Saved }, Group { file: GroupFile }, Scenario { shared: SharedScenario }, Message { text: str }, Account { account: Account }, Scores { all: Submissions }
     /// For the player's downloads, in a browser tab.
     Download { name: str, raw: Vec<u8> }
 }
@@ -241,14 +236,7 @@ fn Online.request(o: Online, job: Request, stop: std.sync.Atomic<bool>) -> Answe
         .Scenario { link } => .Scenario { shared: o.scenario(link)? }
         .ShareScenario { base, setup, seed } => .Message { text: o.share_scenario(base, setup, seed)? }
         .StopLink { id } => { o.stop_link(id)?; .Message { text: "The link no longer works" } }
-        .SignIn { steam } => o.window_login(BrowserLogin { steam: steam }, stop)?
-        .Link { steam } => o.window_login(BrowserLogin { steam: steam, link: true }, stop)?
-        .Merge { offer } => {
-            let .Added { account } = o.finish_link(offer.secret, offer.ticket, .Some(offer.player_id))? else { fail Problem { message: "Login expired. Try again." } }
-            .Message { text: if account.leaderboards == .Some(true) { "Merged. All your scores are in this account now." } else { "Merged. The leaderboards aren't on for this account. Join to show your scores." } }
-        }
-        .Unlink { steam } => { let _ = o.unlink(steam)?; .Message { text: "Your ${provider_name(steam)} login is removed." } }
-        .UseName { steam } => { let a = o.change("{\"name_from\":\"${provider_id(steam)}\"}")?; .Message { text: "Your name is now ${a.player}." } }
+        .SignIn => o.window_login(stop)?
         .SignOut => .Message { text: if o.logout()?.contains(STILL_PUBLIC) { "Logged out. $STILL_PUBLIC" } else { "Logged out. Your runs on this computer are still here." } }
         .Account => .Account { account: o.account()? }
         .Join { saved } => { if o.join(saved)?.banned { fail Problem { message: "This account is banned" } }; .Message { text: if saved { "You're on the leaderboards. Your saved bests are on their way." } else { "You're on the leaderboards. Your next personal best goes up by itself." } } }
@@ -281,7 +269,7 @@ fn Game.message_page(mut g: Game, heading: str, title: str, info: str, buttons: 
 /// there the page waits instead, and gives up on Escape.
 fn Game.request(mut g: Game, o: Online, job: Request, title: str) -> Answer
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
-    let info = if job is .SignIn { steam } | .Link { steam } { "Finish logging in with ${provider_name(steam)} in ${if std.os.target() is .Wasm { "the new window" } else { "your browser" }}. Press Esc to cancel." } else { "Contacting the server..." }
+    let info = if job is .SignIn { "Finish logging in with Discord in ${if std.os.target() is .Wasm { "the new window" } else { "your browser" }}. Press Esc to cancel." } else { "Contacting the server..." }
     if g.shelf.board.loading == .None { g.online_page(title, info, [], .None)? }
     let done = std.sync.Atomic.new(false)
     let stop = std.sync.Atomic.new(false)
@@ -369,9 +357,8 @@ fn Game.run_online_action(mut g: Game, id: str, act: Act)
     if act is .LogIn | .Join {
         defer { g.shelf.board.look(o.choice()) }
         if act is .Join { return g.ask_join(o)? }
-        let .LogIn { steam } = act else { return }
-        let title = "Log in with ${provider_name(steam)}"
-        let said = g.request(o, .SignIn { steam: steam }, title)?
+        let title = "Log in with Discord"
+        let said = g.request(o, .SignIn, title)?
         if o.login_id()?.is_empty() { if said is .Message { text } { g.shelf.board.notice = text.clone() }; return }
         // They may have joined already, on another computer.
         if !g.closed { let _ = g.request(o, .Account, title)? }
