@@ -2176,6 +2176,24 @@ fn example_modes() -> VideoComparison {
     b
 }
 
+test "Performance Lab keeps mouse to frame separate from mouse to screen" {
+    let b = example_modes()
+    for i in 0..b.rows.len() { b.rows[i].lag = .None }
+    assert !b.frame_only() && b.initial_view(plain_look()).metric == DRAWING
+    b.rows[0].to_frame = .Some(0.5)
+    b.rows[0].to_frame_p99 = .Some(3.1)
+    b.rows[1].to_frame = .Some(1.0)
+    b.rows[1].to_frame_p99 = .Some(2.0)
+    let saved = std.json.decode<VideoComparison>(std.json.encode(b))?
+    assert saved.frame_only() && saved.initial_view(plain_look()).metric == 0
+    assert saved.advice(0).starts_with("Uncapped") && saved.advice(1).starts_with("Enhanced VSync")
+    assert saved.bottleneck().0.contains("could not")
+    assert comparison_buttons(saved, 0).any({ button => button.label == "Input p50" })
+    b.rows[2].lag = .Some(5.0)
+    assert !b.frame_only() && b.advice(0).starts_with("Tearing")
+    assert b.rows[0].value(0, b.frame_only()).is_none()
+}
+
 test "video presets and benchmark measurements" {
     let l = plain_look()
     l.numbers[FPS_LIMIT] = 144
@@ -2189,7 +2207,7 @@ test "video presets and benchmark measurements" {
     if std.os.target() is .Windows { assert can_tear() && l.profile() == .Preset { n: 2 } }
     assert b.advice(0).starts_with("Tearing")
     assert b.advice(2).contains("unavailable")
-    assert b.rows[0].value(2).is_none()
+    assert b.rows[0].value(2, false).is_none()
     assert grouped(999) == "999" && grouped(42059) == "42,059" && roughly(42459) == 42000 && roughly(87) == 87
     let quick = b.bottleneck()
     assert quick.0.contains("no longer") && quick.1.contains("0.023 ms") && quick.1.contains("44,000 FPS")

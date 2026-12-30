@@ -54,13 +54,20 @@ struct VideoComparison {
 @derive(std.Json)
 struct Reading {
     name: str, limit: u32 = 0, fps: u64, lag: Option<f64>, slow: Option<f64>, watts: Option<f64>
+    to_frame: Option<f64> = .None, to_frame_p99: Option<f64> = .None
     peaks: Vec<f64>, bucket_ms: u64 = 100, cpu: Option<f64>, gpu: Option<f64>, repeats: u64, refreshes: u64
 }
 
 const METRICS: [str; 4] = ["Typical lag", "Lag p99", "GPU power", "Drawing"]
 /// The tab about this PC's uncapped frames. The others compare the modes.
 const DRAWING: u64 = 3
-fn Reading.value(r: Reading, metric: u64) -> Option<f64> {
+/// Use the same endpoint for every mode, even when only one mode reports presentation.
+fn VideoComparison.frame_only(b: VideoComparison) -> bool {
+    !b.rows.any({ r => r.lag.is_some() || r.slow.is_some() }) && b.rows.any({ r => r.to_frame.is_some() })
+}
+
+fn Reading.value(r: Reading, metric: u64, frame_only: bool) -> Option<f64> {
+    if frame_only && metric < 2 { return if metric == 0 { r.to_frame } else { r.to_frame_p99 } }
     match metric { 0 => r.lag, 1 => r.slow, _ => r.watts }
 }
 
@@ -110,12 +117,17 @@ fn Reading.apply_video(r: Reading, mut l: Look) {
 }
 
 fn VideoComparison.advice(b: VideoComparison, v: u64) -> str {
+    let frame_only = b.frame_only()
     let best = ""
     let low = 1e9
     for r in b.rows {
-        if r.value(v) is .Some(value) && value < low { low = value; best = r.name.clone() }
+        if r.value(v, frame_only) is .Some(value) && value < low { low = value; best = r.name.clone() }
     }
     if v == 2 { return if best.is_empty() { "GPU power measurement unavailable on this setup." } else { "$best used the least GPU power among measured modes." } }
+    if frame_only {
+        if best.is_empty() { return "Too few mouse movements for this percentile." }
+        return "$best had the lowest mouse-to-frame delay at p${if v == 0 { "50" } else { "99" }}."
+    }
     if best.is_empty() { return "No presentation timing available. Compare frame times." }
     if v == 1 { return "$best had the lowest delay at the 99th percentile." }
     if best == "Tearing" { return "Tearing had the lowest reported lag. Fast turns may split edges." }
@@ -131,7 +143,7 @@ fn VideoComparison.initial_view(b: VideoComparison, l: Look) -> CompareView {
         else if l.numbers[FPS_LIMIT] > 0 { r.limit == l.numbers[FPS_LIMIT] }
         else { r.name == "Uncapped" }
     }) ?? 0
-    CompareView { selected: selected, metric: if b.rows.find_index({ r => r.lag.is_some() }).is_none() { DRAWING } else { 0 } }
+    CompareView { selected: selected, metric: if b.frame_only() || b.rows.any({ r => r.lag.is_some() }) { 0 } else { DRAWING } }
 }
 
 fn comparison_buttons(b: VideoComparison, metric: u64) -> Vec<Button> {
@@ -142,8 +154,10 @@ fn comparison_buttons(b: VideoComparison, metric: u64) -> Vec<Button> {
     list.push(Button { act: .History, x: if b.rows.is_empty() { 244.0 } else { 372.0 }, y: if b.rows.is_empty() { 281.0 } else { 11.0 }, w: 80.0, label: "History" })
     if b.rows.is_empty() { return list }
     list.push(Button { act: .CopyResults, x: 460.0, y: 11.0, w: 100.0, label: "Copy results" })
+    let frame_only = b.frame_only()
     for i in 0..4u64 {
-        list.push(Button { act: .Tab { n: i }, x: 16.0 + 89.0 * i.to_f64(), y: 49.0, w: 85.0, label: METRICS[i].clone() })
+        let label = if frame_only && i < 2 { if i == 0 { "Input p50" } else { "Input p99" } } else { METRICS[i].clone() }
+        list.push(Button { act: .Tab { n: i }, x: 16.0 + 89.0 * i.to_f64(), y: 49.0, w: 85.0, label: move label })
     }
     if metric != DRAWING { for i in 0..b.rows.len() {
         list.push(Button { act: .Pick { n: i }, x: 16.0, y: 96.0 + 24.0 * i.to_f64(), w: 352.0, label: "" })
@@ -167,7 +181,10 @@ fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
         if !(std.os.target() is .MacOs) { c.text(16.0, 196.0, "Low lag allows tearing. Fast turns can split target edges.", t.muted) }
     } else {
         c.text(16.0, 33.0, "${b.when}   /   ${b.width} x ${b.height}", t.muted)
+        let frame_only = b.frame_only()
         let hint = match v.metric {
+            0 if frame_only => "Median mouse-to-frame delay. Lower is better."
+            1 if frame_only => "Mouse to frame. Only 1% of movements took longer."
             0 => "Median delay to reported presentation. Lower is better."
             1 => "Only 1% of movements took longer. Lower is better."
             2 => "Average GPU watts across the PC. Lower uses less energy."
@@ -189,14 +206,14 @@ fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
             if b.uncapped() is .Some(r) && r.fps >= 10000 { c.text(16.0, 176.0, "Many of those frames look the same as the one before.", t.muted) }
         } else {
             let high = 0.001
-            for r in b.rows { high = std.f64.max(high, r.value(v.metric) ?? 0.0) }
+            for r in b.rows { high = std.f64.max(high, r.value(v.metric, frame_only) ?? 0.0) }
             for i in 0..b.rows.len() {
                 let r = b.rows[i]
                 let y = 96.0 + 24.0 * i.to_f64()
                 let active = i == v.selected
                 c.box(16.0, y, 352.0, 22.0, 5.0, if active { c.chosen() } else if v.hot == (Act.Pick { n: i }) { t.button } else { t.tile })
                 c.text(23.0, y + 7.0, r.name, if active { t.main } else { WHITE })
-                if r.value(v.metric) is .Some(val) {
+                if r.value(v.metric, frame_only) is .Some(val) {
                     let unit = if v.metric < 2 { " ms" } else if v.metric == 2 { " W" } else { "" }
                     c.box(128.0, y + 8.0, std.f64.max(1.0, 158.0 * val / high), 6.0, 0.5, if active { t.main } else { t.muted })
                     c.text_to(361.0, y + 7.0, "${plain(round_to(val, 2))}$unit", WHITE)
@@ -222,7 +239,9 @@ fn Canvas.comparison(mut c: Canvas, b: VideoComparison, v: CompareView) {
         let gpu = if r.gpu is .Some(x) { "${plain(round_to(x, 0))}%" } else { "N/A" }
         c.text(390.0, 155.0, "CPU $cpu   GPU $gpu", WHITE)
         if r.refreshes > 0 { c.text(390.0, 172.0, "${r.repeats} repeats / ${r.refreshes}", t.muted) }
-        let notes = if v.metric == DRAWING { b.bottleneck() } else {
+        let notes = if v.metric == DRAWING { b.bottleneck() } else if frame_only {
+            (b.advice(v.metric), "Input delay ends at the first game frame with the movement.", "Mouse-to-screen timing is unavailable. A frame can still wait or be dropped.")
+        } else {
             (b.advice(v.metric), "Lag ends at desktop feedback. It excludes the mouse and monitor.", "With tearing, feedback can arrive before the centre updates.")
         }
         c.loud(16.0, 203.0, notes.0, t.main)
