@@ -40,5 +40,5 @@ Package {
         macos: Link { frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "AudioToolbox", "Foundation", "Security"] }
     }
     windows: Windows { icon: "assets/icon.ico", product: "BreezyAim", description: "BreezyAim" }
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
 }
