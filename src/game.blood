@@ -733,7 +733,11 @@ fn Game.draw_review(mut g: Game, run: Run, trail: Trail) {
 fn Game.draw_scene(mut g: Game, run: Run, trail: Trail, meter_top: f64) {
     g.draw_arena(run, true, trail)
     if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
-    if run.magazine > 0.0 { g.canvas.magazine(run) }
+    if run.magazine > 0.0 {
+        // Above the controls of a replay.
+        let up = if g.mode == MODE_WATCH { 68.0 * viewer_place(g.canvas).s } else { 26.0 * g.canvas.d }
+        g.canvas.magazine(run, g.look.numbers[HUD_OPACITY], up)
+    }
     g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top, lab: g.lab_mode, offset: g.lab_offset }, g.pace.text)
     if g.warns() { g.canvas.toast("Aimbot runs aren't scored", g.look) }
 }

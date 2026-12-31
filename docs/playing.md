@@ -17,7 +17,7 @@ In a session, click the **Seed** number at the bottom of the ready screen, type 
 
 The crosshair starts on the target at the beginning of each attempt. If several targets are present, the game centres the one closest to your initial aim. If the room starts empty, you aim at the first target yourself. Respawns never move your crosshair.
 
-Hold **left click** to start and fire, or press **Space** to start without firing. A coral marker points towards a target outside your view.
+Hold **left click** to start and fire, or press **Space** to start without firing. A coral marker points towards a target outside your view. If the gun has limited ammo, what's left is in the bottom right corner.
 
 | During a run | Default control |
 | --- | --- |

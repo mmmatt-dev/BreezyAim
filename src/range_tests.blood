@@ -55,11 +55,24 @@ test "with refill only shots that miss use up ammo" {
     // Every click kills. Without a refill the fourth finds an empty gun.
     let s = stand(.Some(whole(100)), gun, Scoring { by: "kills", each: 1.0 })
     assert play_through(s, clicks)?.score.kills < 6
-    s.weapon = .Some(Weapon { refill: .Some(1.0), ..gun })
+    s.weapon = .Some(Weapon { refill: .Some(1.0), ..gun.clone() })
     let again = read_sheet(std.bytes.of_str(definition(s)))?
     assert again.weapon == s.weapon
     let kept = play_through(again, clicks)?
     assert kept.score.kills == 6 && kept.gun.rounds == 3.0 && !kept.gun.reloading
+    // More than one wins back an earlier miss, so misses spread out never empty the gun.
+    s.weapon = .Some(Weapon { refill: .Some(2.0), ..gun.clone() })
+    let config = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let mixed = Run.new(config)
+    let shots: Vec<Input> = []
+    for i in 0..12u64 { shots.push(trigger(i * 100 + 10, true)); shots.push(trigger(i * 100 + 40, false)) }
+    for i in 0..12u64 {
+        mixed.aim.yaw = mixed.target.yaw + if i % 2 == 1 { 1.0 } else { 0.0 }
+        mixed.aim.pitch = mixed.target.pitch
+        mixed.advance(config, shots, (i + 1) * 100)
+        assert !mixed.gun.reloading
+    }
+    assert mixed.score.shots == 12 && mixed.score.kills == 6
     // Look away and the same clicks empty it.
     clicks.insert(0, move_at(0, 4000.0, 0.0))?
     let c = make_rules(again, Setup {}, 5, Look.defaults())?.engine()

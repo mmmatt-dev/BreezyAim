@@ -203,7 +203,7 @@ A scenario without any of these has one target that never dies, a gun that hits 
 | `weapon` `fires` | `beam` does damage all the time you hold the trigger, `auto` shoots again and again while you hold it, and `click` shoots once for each click. |
 | `weapon` `damage`, `rate` | Damage for each shot, or each second of a beam. The most shots in a second. |
 | `weapon` `ammo`, `reload` | Shots before it has to reload, or seconds of fire for a beam, and how many seconds that takes. It reloads by itself when empty, or with **E**. |
-| `weapon` `refill` | Shots that each kill puts back, up to a full magazine. With one-hit targets, 1 means only misses use up ammo. |
+| `weapon` `refill` | Shots that each kill puts back, up to a full magazine. With one-hit targets, 1 means only misses use up ammo. With 2, a kill also wins back an earlier miss, so only several misses close together force a reload. |
 | `weapon` `jam` | Seconds that it won't fire after a miss. Not for a beam. |
 | `score` `by`, `each` | What earns points: `damage`, `hits`, `kills` or `time`, and how many for each point of damage, hit, kill or second. |
 | `score` `by` set to `moving` | Enables player movement for beam weapons. `each` gives the points for 350 cm traveled while hitting. |

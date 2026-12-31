@@ -138,7 +138,7 @@ fn Embed.frame(mut e: Embed, elapsed: u64, w: u32, h: u32, d: f64) {
     e.g.canvas.start(w, h)
     e.g.draw_arena(e.run, true, e.trail)
     if e.run.score.movement { e.g.canvas.footing(e.run, 100) }
-    if e.run.magazine > 0.0 { e.g.canvas.magazine(e.run) }
+    if e.run.magazine > 0.0 { e.g.canvas.magazine(e.run, 100, 26.0 * d) }
 }
 
 /// The field of view across a page that is narrower than the player's screen. It cuts off the sides, where showing all of them would
