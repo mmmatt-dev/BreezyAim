@@ -107,6 +107,13 @@ pub struct Window {
     events: Vec<screen.Event>, taken: u64 = 0
     /// When we last looked for input. With `timed`, `landed` keeps that and when it was shown for each frame.
     pub read: u64 = 0, pub timed: bool = false, pub landed: Vec<(u64, u64)> = []
+    /// Whether the driver says when frames are shown, and whether to draw just in time for each refresh.
+    pub times: bool = false, pub in_time: bool = false
+    beat: screen.linux.Beat = screen.linux.Beat {}, trust: screen.linux.Trust = screen.linux.Trust {}, pub lag: screen.linux.Lag = screen.linux.Lag {}
+    /// When uncapped play gives Windows the next frame, or 0, and whether we have looked if the last one was late. The refresh that one was for.
+    at: u64 = 0, checked: bool = false, due: u64 = 0
+    /// When to listen to the driver again after it stopped answering.
+    again: u64 = 0
     /// The time between refreshes, or 0, and how many frames the driver has yet to answer for.
     pub refresh: u64 = 0, pub waiting: u64 = 0
 }
@@ -250,7 +257,50 @@ pub fn Window.pump(mut w: Window, ms: i32) needs { Win, std.Unsafe, std.sys.Cloc
 }
 
 /// A frame was `shown`.
-fn Window.saw(mut w: Window, sent: Sent, shown: u64) { if w.timed { w.landed.push((sent.read, shown)) } }
+fn Window.saw(mut w: Window, sent: Sent, shown: u64) {
+    let sound = shown >= sent.read && shown < w.read + 1000000000 && screen.linux.steady(w.refresh)
+    w.trust.hear(sound)
+    if !sound { return }
+    w.beat.saw(shown, w.refresh, sent.target, sent.given, true)
+    w.lag.saw(sent.read, shown)
+    if w.timed { w.landed.push((sent.read, shown)) }
+}
+
+/// Draw just in time for each refresh, or not. What the last run learned is kept as long as that stays the same.
+pub fn Window.pace(mut w: Window, pace: screen.Pacing) {
+    if pace.in_time != w.in_time { w.beat = screen.linux.Beat {} }
+    w.trust = screen.linux.Trust {}
+    w.in_time = pace.in_time
+    w.at = 0
+    w.checked = false
+}
+
+/// Whether the driver still says when frames are shown. A hidden window hears nothing, so try again after two seconds.
+fn Window.hears(mut w: Window, now: u64) -> bool {
+    if !w.trust.blind && w.trust.unheard(now) { w.trust.lose(); w.again = now + 2000000000 }
+    if w.trust.blind && now >= w.again { w.trust = screen.linux.Trust {}; w.beat.running = false; w.at = 0 }
+    !w.trust.blind
+}
+
+/// Whether the frame drawn at `now` is the one for Windows. If the last one should be on the screen by now and is not, it waits in
+/// line and this one would wait behind it, so leave out a refresh.
+fn Window.is_time(mut w: Window, now: u64) -> bool {
+    if w.at == 0 { w.at = w.beat.next(now) ?? now }
+    if now < w.at { return false }
+    if !w.checked {
+        w.checked = true
+        if w.beat.behind(now, w.due) is .Some(later) { w.at = later; return false }
+    }
+    true
+}
+
+/// Windows got a frame at `now`.
+fn Window.gave(mut w: Window, now: u64) {
+    w.trust.ask(now)
+    w.due = w.beat.target
+    w.at = 0
+    w.checked = false
+}
 
 fn Window.drain(mut w: Window) needs { Win, std.Unsafe, std.sys.Clock } {
     w.read = std.sys.Clock.now()

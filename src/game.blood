@@ -127,7 +127,7 @@ fn open_desk(look: Look) -> Desk needs { Stage, std.sys.Clock, std.sys.Env, std.
             window.fill(true, look.numbers[DISPLAY])
             window.settle()?
         }
-        let view = screen.Screen.open(window, SHEET_W, SHEET_H, letters)?
+        let view = screen.Screen.open(mut window, SHEET_W, SHEET_H, letters)?
         Desk { window: move window, view: move view }
     } catch { screen.Broken { what, code } => { fail refused(what, code) } }
 }

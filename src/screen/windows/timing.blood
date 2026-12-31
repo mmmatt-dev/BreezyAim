@@ -130,6 +130,9 @@ fn Timing.ask(mut t: Timing, read: u64, target: u64, now: u64) -> u64 needs { st
     t.chained
 }
 
+/// The GPU had drawn frame `id` at `at`. What it had to spare counts from there.
+fn Timing.finished(mut t: Timing, id: u64, at: u64) { if t.waiting.find_index({ f => f.id == id }) is .Some(i) { t.waiting[i].given = at } }
+
 /// Take the answers that have come, oldest first. Each is a frame and when it was shown. Those that Windows left out because a
 /// newer one came in time have no answer, or one without a time.
 fn Timing.hear(mut t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain, mut out: Vec<(Sent, u64)>) needs { Timed, std.Unsafe } fails { screen.Broken } {
