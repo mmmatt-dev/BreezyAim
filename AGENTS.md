@@ -14,14 +14,6 @@ An aim trainer where your agents can analyse your runs and help you improve your
 
 Read the [Blood skill](.agents/skills/blood/SKILL.md) before writing Blood. Check `blood --help` and `blood guide list` first for built-in tools like the profiler, benchmarks and fuzzer.
 
-## Keep Blood up to date
-
-Upgrades have a thread of their own, so don't start one as part of other work. Carry on with the version in `package.blood`, even while an upgrade is under way elsewhere. If yours has already started, finish it, but check `main` and open PRs before filing so there aren't two.
-
-To upgrade, run `blood update`, then update the pin in `package.blood`, the lockfile, the Blood skill and Blood's part of `THIRD-PARTY-NOTICES.md`. Verify the upgrade and commit it separately.
-
-An upgrade can change rounding and stop saved and leaderboard replays from matching. If `src/golden_tests.blood` fails, don't update its numbers. Keep the old behaviour in our own code, as `simulation_angle` does, or hold the upgrade and tell Matt.
-
 ## When to use GitHub runs
 
 Matt releases the game himself by starting the Release workflow. Never start a real release unless he asks. It runs every test before it sends anything to players, so most changes don't need a run of their own.
