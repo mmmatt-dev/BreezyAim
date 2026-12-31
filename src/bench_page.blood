@@ -62,11 +62,9 @@ fn BenchComparison.form(c: BenchComparison, group: str, note: str) -> Form {
     if c.differences.is_empty() { rows.push(FormRow { title: "Same setup", about: if c.not_recorded.is_empty() { "Any change shows how much results vary by themselves." } else { "As far as both say. The older one leaves some of it out." } }) }
     for m in c.measurements { if headline(m.path) && !m.path.ends_with("handed_fps") { rows.push(FormRow { title: "${capital(m.name)}: ${if m.verdict == "unknown" { "can't tell" } else { m.verdict }}", about: m.line() }) } }
     for why in c.left_out { rows.push(FormRow { title: "Not compared", about: why.clone() }) }
-    for n in c.notes {
-        let lines = broken(n, 48)
-        for i in 0..(lines.len() + 1) / 2 { rows.push(FormRow { title: lines[2 * i].clone(), about: lines.get_cloned(2 * i + 1) ?? "" }) }
-    }
-    let s = Form { heading: LAB.clone(), title: "${when_text(c.before.when)} to ${when_text(c.after.when)}, ${suite_name(c.after.suite)}", rows: rows, note: note.clone()
+    let foot: Vec<str> = []
+    for n in c.notes { for line in broken(n, 112) { foot.push(line.clone()) } }
+    let s = Form { heading: LAB.clone(), title: "${when_text(c.before.when)} to ${when_text(c.after.when)}, ${suite_name(c.after.suite)}", rows: rows, note: note.clone(), foot: foot
         buttons: [back_button("Back"), Button { act: .CopyResults, x: 124.0, y: 287.0, w: 96.0, label: "Copy" }] }
     if !group.is_empty() { s.buttons.push(Button { act: .Confirm, x: 228.0, y: 287.0, w: 200.0, label: group.clone() }) }
     s
@@ -78,16 +76,16 @@ const MOST_PAST: u64 = 200
 fn Game.history_page(mut g: Game, home: str) needs { Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Problem } {
     adopt_benchmarks(home)
     let note = ""
-    let at = 0.0
+    let page: u64 = 0
     while !g.closed {
         let list = try { list_benchmarks(home, .None, MOST_PAST)? } catch { std.sys.IoError { kind, .. } => { fail Problem { message: "Could not read the history: ${kind.message()}" } } }
         let title = if list.total == 0 { "No results yet. Run a benchmark, or drop a $BENCH_FILE file here" } else { "${count_of(list.total, "result")}${if list.total > MOST_PAST { ", the newest $MOST_PAST shown" } else { "" }}. Drop a $BENCH_FILE file to add more" }
         if !list.damaged.is_empty() && note.is_empty() { note = "${count_of(list.damaged.len(), "result")} can't be read" }
         let s = history_form(list, "Open", title, note)
-        s.scroll = at
+        s.page = page
         if list.total > 0 { s.buttons.push(Button { act: .Export, x: 456.0, y: 287.0, w: 96.0, label: "Export all" }) }
         let act = g.form(mut s)?
-        at = s.scroll
+        page = s.page
         note = ""
         try {
             match act {

@@ -1,0 +1,112 @@
+namespace aim
+
+test "a click of the wheel glides three rows without going back, and a touchpad moves the list at once" {
+    let s = Scroll {}
+    let row = 32.0
+    assert s.wheel(1.0, 50, 6, row, 1000 * MS, true) && s.moving() && s.at == 0.0
+    let last = 0.0
+    let frames: u64 = 0
+    let now = 1000 * MS
+    while s.moving() {
+        now += 8 * MS
+        assert s.advance(now) && s.at >= last && s.at <= 3.0
+        last = s.at
+        frames += 1
+        // A second click on the way adds to the first.
+        if frames == 5 { assert s.wheel(1.0, 50, 6, row, now, true); break }
+    }
+    while s.moving() {
+        now += 8 * MS
+        s.advance(now)
+        assert s.at >= last && s.at <= 6.0
+        last = s.at
+        frames += 1
+    }
+    assert s.at == 6.0 && frames > 10 && frames < 60 && !s.advance(now + MS)
+    // Nothing further to go.
+    assert s.wheel(-9.0, 50, 6, row, now + 1000 * MS, false) && s.at == 0.0 && !s.wheel(-1.0, 50, 6, row, now + 1000 * MS, true) && !s.moving()
+    assert !s.wheel(1.0, 6, 6, row, now + 1000 * MS, true)
+    // Small steps add up, and one that happens to be whole doesn't glide.
+    let pad = Scroll {}
+    for i in 0..100u64 { assert pad.wheel(0.01, 50, 6, row, (1000 + i) * MS, true) && !pad.moving() }
+    assert std.f64.abs(pad.at - 3.0) < 0.000001
+    assert pad.wheel(1.0, 50, 6, row, 1101 * MS, true) && !pad.moving()
+}
+
+test "a list shows every row that is partly in view, on whole pixels, and never past its end" {
+    let rows = Scroll { at: 2.4, row: 32.0 }.rows(50, 6)
+    assert rows.first == 2 && rows.end == 9 && !rows.whole() && rows.at * 32.0 == 77.0
+    let end = Scroll { at: 44.0, row: 32.0 }.rows(50, 6)
+    assert end.first == 44 && end.end == 50 && end.whole()
+    // It has become shorter since.
+    let short = Scroll { at: 44.0, row: 32.0 }.rows(8, 6)
+    assert short.first == 2 && short.end == 8
+    let few = Scroll { at: 3.0 }.rows(2, 6)
+    assert few.first == 0 && few.end == 2
+    assert Scroll {}.rows(0, 6).end == 0
+}
+
+test "rows are cut at the edges of their list, for the eye and for clicks" {
+    let c = Canvas.new()
+    c.start(100, 100)
+    c.fill(0.0, 0.0, 100.0, 5.0, WHITE)
+    let start = c.out.len()
+    c.image(10.0, 10.0, 20.0, 40.0, 0.0, 0.0, 1.0, 1.0, ink(WHITE, GLYPH))
+    c.fill(10.0, 80.0, 20.0, 10.0, WHITE)
+    c.trim_rows(start, 20.0, 40.0)
+    // What came before stays, and what is wholly outside goes.
+    assert c.out.len() > start && c.out.len() % 3 == 0 && c.out[0].y == 0.0
+    let area: f32 = 0.0
+    for i in 0..(c.out.len() - start) / 3 {
+        let a = c.out[start + 3 * i]
+        let b = c.out[start + 3 * i + 1]
+        let d = c.out[start + 3 * i + 2]
+        area += std.f32.abs((b.x - a.x) * (d.y - a.y) - (d.x - a.x) * (b.y - a.y)) / 2.0
+        for v in [a, b, d] {
+            assert v.y >= 20.0 && v.y <= 40.0
+            // The texture stays where it was.
+            assert std.f32.abs(v.v - (v.y - 10.0) / 40.0) < 0.0001 && std.f32.abs(v.u - (v.x - 10.0) / 20.0) < 0.0001
+        }
+    }
+    assert std.f32.abs(area - 400.0) < 0.01
+    let b: Vec<Button> = [Button { act: .Back, x: 0.0, y: 10.0, w: 10.0, label: "", h: 20.0 }.within(15.0, 25.0)]
+    let p = Place { x: 0.0, y: 0.0, s: 1.0 }
+    assert hit(b, p, 5.0, 14.0) == .None && hit(b, p, 5.0, 15.0) == .Back && hit(b, p, 5.0, 26.0) == .None
+}
+
+fn rows_form(count: u64) -> Form {
+    let s = Form { title: "Rows", buttons: [back_button("Back")] }
+    for i in 0..count { s.rows.push(FormRow { title: "Row $i", about: "About it", label: "Open", act: .Pick { n: i } }) }
+    s
+}
+
+test "every row of a page of rows fits and can be clicked, however many there are" {
+    for count in [1u64, 6, 7, 17, 18, 19, 36, 200] {
+        let s = rows_form(count)
+        let seen: u64 = 0
+        for page in 0..s.pages() {
+            s.page = page
+            let buttons = s.all_buttons()
+            for i in 0..buttons.len() {
+                let b = buttons[i]
+                if b.act is .Pick { n } { assert n == seen && b.y >= FORM_TOP && b.y + b.h <= 273.0 && b.x + b.w <= 556.0; seen += 1 }
+                for j in 0..i { let o = buttons[j]; assert b.x >= o.x + o.w || o.x >= b.x + b.w || b.y >= o.y + o.h || o.y >= b.y + b.h }
+            }
+            assert buttons.any({ b => b.act is .Page { .. } }) == (count > FORM_PAGE)
+        }
+        assert seen == count
+    }
+    // Sentences below the rows leave space for fewer, and stay above the note.
+    let long = rows_form(18)
+    for i in 0..5u64 { long.foot.push("Line $i") }
+    assert long.room() == 12 && long.pages() == 2 && FORM_TOP + SMALL_STEP * 6.0 + 6.0 + FOOT_STEP * 5.0 <= 273.0
+    // Round from either end, and back to the last page when rows have gone.
+    let s = rows_form(40)
+    s.turn(false)
+    assert s.page == 2 && s.span() == (36, 40)
+    s.turn(true)
+    assert s.page == 0
+    s.page = 2
+    s.rows.truncate(20)
+    assert s.span() == (18, 20)
+}

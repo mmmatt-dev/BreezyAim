@@ -121,7 +121,7 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     addEventListener('contextmenu', e => e.preventDefault())
     addEventListener('wheel', e => {
         e.preventDefault()
-        push(WHEEL, Math.sign(e.deltaX), -Math.sign(e.deltaY), 0, 0, e.timeStamp)
+        push(WHEEL, Math.sign(e.deltaX), Math.sign(e.deltaY), 0, 0, e.timeStamp)
     }, { passive: false })
 
     function hold(on) {

@@ -2,6 +2,9 @@
 namespace aim
 
 const BOARD_ROWS: u64 = 10
+const BOARD_TOP: f64 = 73.0
+const BOARD_STEP: f64 = 18.0
+const BOARD_END: f64 = BOARD_TOP + BOARD_STEP * 10.0
 
 @derive(std.Json)
 struct Standing { rank: u64, player: str, score: f64, run: str }
@@ -15,7 +18,7 @@ const KEEP_BOARD: u64 = 300000 * MS
 
 struct Rankings {
     pending: bool = false, ticket: u64 = 0
-    open: bool = false, loading: Act = .None, unavailable: bool = false, id: str = "", scroll: f64 = 0.0, board: Option<Board> = .None
+    open: bool = false, loading: Act = .None, unavailable: bool = false, id: str = "", scroll: Scroll = Scroll {}, board: Option<Board> = .None
     /// Boards already loaded, and when. Looking through scenarios then asks the server for each only once in a while.
     kept: Map<str, KeptBoard> = Map.new()
     published: Option<Vec<str>> = .None, logged_in: bool = false, notice: str = ""
@@ -46,7 +49,7 @@ fn score_tab(online: bool) -> Button {
 fn Rankings.count(r: Rankings) -> u64 { if r.board is .Some(b) { b.entries.len() } else { 0 } }
 
 /// Every row came with the board, so scrolling never contacts the server.
-fn Rankings.first(r: Rankings) -> u64 { first_row(r.scroll, r.count(), BOARD_ROWS) }
+fn Rankings.rows(r: Rankings) -> Rows { r.scroll.rows(r.count(), BOARD_ROWS) }
 
 /// The next step for this player, always in the same place: log in, join, then look after the account.
 fn Rankings.step(r: Rankings) -> Act { if !r.logged_in { .LogIn } else if !r.joined { .Join { saved: true } } else { .Account } }
@@ -63,11 +66,12 @@ fn Rankings.buttons(r: Rankings, mut out: Vec<Button>) {
         out.push(area(.RefreshBoard, 333.0, 293.0, 42.0, 18.0))
     }
     let .Some(b) = r.board else { return }
-    let first = r.first()
-    for n in first..std.num.min(b.entries.len(), first + BOARD_ROWS) {
-        let y = 73.0 + (n - first).to_f64() * 18.0
-        out.push(area(.CopyReplay { n: n }, 319.0, y, 17.0, 16.0))
-        out.push(area(.WatchOnline { n: n }, 338.0, y, 37.0, 16.0))
+    if b.entries.is_empty() { return }
+    let rows = r.rows()
+    for n in rows.first..rows.end {
+        let y = rows.y(n, BOARD_TOP, BOARD_STEP)
+        out.push(area(.CopyReplay { n: n }, 319.0, y, 17.0, 16.0).within(BOARD_TOP, BOARD_END))
+        out.push(area(.WatchOnline { n: n }, 338.0, y, 37.0, 16.0).within(BOARD_TOP, BOARD_END))
     }
 }
 
@@ -99,7 +103,9 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     let t = c.t
     let buttons: Vec<Button> = []
     r.buttons(mut buttons)
+    let rows = r.rows()
     for b in buttons {
+        let start = c.out.len()
         let label = match b.act {
             .LogIn => "Discord login"
             .Join => if b.act == r.loading { "Joining..." } else { "Join leaderboards" }
@@ -111,6 +117,7 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
         }
         c.chip(b, label, hot, b.act == r.loading || b.act is .Join)
         if b.act is .CopyReplay { c.chain(b.x + b.w / 2.0, b.y + b.h / 2.0) }
+        if !rows.whole() && b.act is .CopyReplay | .WatchOnline { c.trim_rows(start, BOARD_TOP, BOARD_END) }
     }
     if !r.notice.is_empty() { c.fit_note(202.0, 278.0, 172.0, cut(ascii(r.notice), 65), t.second) }
     else if r.step() is .Join {
@@ -142,10 +149,10 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
     c.note(225.0, 60.0, "Player", t.muted)
     c.note_to(315.0, 60.0, if b.unit == "points" { "Points" } else { "Score" }, t.muted)
     if b.entries.is_empty() { c.note_in(288.0, 140.0, "No scores yet. Be the first!", WHITE) }
-    let first = r.first()
-    for i in first..std.num.min(first + BOARD_ROWS, b.entries.len()) {
+    let start = c.out.len()
+    for i in rows.first..rows.end {
         let e = b.entries[i]
-        let y = 78.0 + (i - first).to_f64() * 18.0
+        let y = rows.y(i, BOARD_TOP, BOARD_STEP) + 5.0
         if i % 2 == 0 { c.pane(201.0, y - 5.0, 116.0, 16.0, 4.0, ink(WHITE, see_through(9))) }
         c.note(204.0, y, "#${e.rank}", if e.rank == 1 { GOLD } else { t.second })
         c.fit_note(225.0, y, 52.0, cut(ascii(e.player), 18), WHITE)
@@ -153,7 +160,9 @@ fn Canvas.rankings(mut c: Canvas, r: Rankings, hot: Act) {
         let w = std.f64.min(36.0, width(BODY, score, NOTE))
         c.fit_note(315.0 - w, y, w, score, t.main)
     }
-    c.scrollbar(377.5, 73.0, 178.0, first, BOARD_ROWS, b.entries.len())
+    if !rows.whole() { c.trim_rows(start, BOARD_TOP, BOARD_END) }
+    c.scrollbar(377.5, 73.0, 178.0, rows.at, BOARD_ROWS, b.entries.len())
+    let first = std.f64.round_ties_even(rows.at).to_u64()
     if b.entries.len() > BOARD_ROWS { c.note_in(288.0, 259.0, "${first + 1} - ${std.num.min(first + BOARD_ROWS, b.entries.len())} of ${b.entries.len()}", WHITE) }
 }
 

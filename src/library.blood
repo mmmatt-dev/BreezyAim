@@ -144,14 +144,14 @@ struct Shelf {
     /// Only one section is open at a time, unless a search or group has already narrowed the list. `top` is the first line in view.
     by_level: bool = false, open: str = "", top: u64 = 0
     /// How far the recent runs of this setup have scrolled.
-    recent: f64 = 0.0, recent_of: str = ""
+    recent: Scroll = Scroll {}, recent_of: str = ""
 }
 
 /// Only the run index is needed. Never load or simulate a replay on pointer motion.
 fn Shelf.scores(mut s: Shelf, runs: Runs) {
     s.index = Map.new()
     s.records.clear()
-    s.recent = 0.0
+    s.recent = Scroll {}
     let i = runs.rows.len()
     while i > 0 {
         i -= 1
@@ -252,16 +252,6 @@ fn next_version(entries: Vec<Entry>, visible: Vec<u64>, at: u64, up: bool) -> u6
     let i = list.find_index({ n => n == at }) ?? { return at }
     list[(i + (if up { 1 } else { list.len() - 1 })) % list.len()]
 }
-
-/// Move a list by the wheel, a few rows a click. True if other rows are in view.
-fn scroll(mut at: f64, dy: f64, count: u64, shown: u64) -> bool {
-    let old = std.f64.floor(at)
-    at = std.f64.clamp(at + 3.0 * dy, 0.0, count.saturating_sub(shown).to_f64())
-    std.f64.floor(at) != old
-}
-
-/// The first row in view, even if the list has become shorter.
-fn first_row(at: f64, count: u64, shown: u64) -> u64 { std.num.min(at.to_u64(), count.saturating_sub(shown)) }
 
 fn Shelf.select(mut s: Shelf, group: u64) {
     s.group = group

@@ -902,7 +902,11 @@ test "the browser and scorecard" {
             for i in 0..20u64 { many.push(entry("S$i", i)) }
             keys(mut g, [0xff55, UP, RETURN])
             assert g.browse(mut many, 0, "")? is .Play { at: 14 }
+            // Down goes to the next one, and up from the first to the last.
             g.typed.push(.Wheel { dx: 0.0, dy: 1.0, at: 0 })
+            keys(mut g, [RETURN])
+            assert g.browse(mut many, 0, "")? is .Play { at: 1 }
+            g.typed.push(.Wheel { dx: 0.0, dy: -1.0, at: 0 })
             keys(mut g, [RETURN])
             assert g.browse(mut many, 0, "")? is .Play { at: 19 }
 
@@ -1533,6 +1537,10 @@ test "the GPU draws every screen" {
             let past = [(history_form(BriefList { total: 2, results: [new.brief(), old.brief()] }, "Open", "2 results. Drop a $BENCH_FILE file to add more", ""), "history")
                 (new.form(""), "history-result"), (compare_benchmarks(old, new, [], [])?.form("Add matching results", "Copied every measurement"), "history-compare")]
             for f in past { g.draw_form(f.0, .None)?; g.keep(mut booth, folder, "performance-${f.1}")? }
+            let long = BriefList { total: 40, results: [] }
+            for i in 0..40u64 { long.results.push(if i % 2 == 0 { new.brief() } else { old.brief() }) }
+            g.draw_form(history_form(long, "Open", "40 results. Drop a $BENCH_FILE file to add more", ""), .Pick { n: 1 })?
+            g.keep(mut booth, folder, "performance-history-long")?
             g.mode = MODE_SESSION
             g.look = plain_look()
 
@@ -1576,7 +1584,7 @@ test "the GPU draws every screen" {
             for i in 0..30u64 { scores.runs.push(Past { id: "20261223T15${59 - i}17151284Z-0d6d6f", score: [838.0f64, 846.0, 829.0, 857.0, 812.0, 821.0, 790.0, 804.0, 773.0, 765.0][i * 7 % 10] }) }
             g.shelf.index.insert(breezy[8].variant.clone(), g.shelf.records.len())
             g.shelf.records.push(scores)
-            g.shelf.recent = 9.0
+            g.shelf.recent = Scroll { at: 9.0 }
             g.draw_browser(breezy, 8, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-types")?
             g.draw_browser(breezy, 8, .Info { n: 8 }, Editor {}, "")?
@@ -1585,7 +1593,10 @@ test "the GPU draws every screen" {
             g.draw_browser(breezy, 11, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-difficulty")?
             g.shelf.by_level = false
-            g.shelf.recent = 0.0
+            g.shelf.recent = Scroll { at: 9.4, row: 32.0 }
+            g.draw_browser(breezy, 8, .None, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-gliding")?
+            g.shelf.recent = Scroll {}
             g.shelf.paused = "Paused   Orbit   0:12 / 1:00"
             g.draw_browser(list, 0, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-paused")?
@@ -1601,6 +1612,9 @@ test "the GPU draws every screen" {
                 g.draw_browser(list, 0, .WatchOnline { n: 0 }, Editor {}, "")?
                 g.keep(mut booth, folder, state.0)?
             }
+            g.shelf.board.scroll = Scroll { at: 0.6, row: 36.0 }
+            g.draw_browser(list, 0, .None, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-leaderboard-gliding")?
             g.shelf.board = Rankings {}
             g.shelf.overlay = .Groups
             g.draw_browser(list, 0, .None, Editor {}, "")?
@@ -1760,6 +1774,9 @@ test "the GPU draws every screen" {
                 g.draw_form(e.1, .None)?
                 g.keep(mut booth, folder, e.0)?
             }
+            for i in 0..12u64 { all.scores.push(Submitted { scenario: "${["Snapglide", "Swiftglide", "Slowglide"][i / 4]} ${["Novice", "Easy", "Normal", "Hard"][i % 4]}", ..example_score("d$i", 90.0 - i.to_f64(), i % 3 > 0) }) }
+            g.draw_form(scores_form(all, "Deleted your score on Orbit"), .DeleteScore { n: 1 })?
+            g.keep(mut booth, folder, "account-scores-long")?
             g.draw_results(r, chart, .None, .Some(23000))?
             g.keep(mut booth, folder, "results-hover")?
             chart.shared = .Some(SharedNote { run: r.shown_id(), text: "Saved in Downloads/$SHARE_FOLDER" })
