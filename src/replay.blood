@@ -78,16 +78,18 @@ fn damaged() -> Problem { Problem { message: "Damaged replay" } }
 fn notes_dictionary() -> std.compress.zstd.Dict { std.compress.zstd.Dict.raw_content(std.bytes.of_str(NOTES_MODEL)) }
 
 fn Look.saved(look: Look) -> str {
-    // Sensitivity and FOV belong to the rules.
+    // Sensitivity and FOV belong to the rules, and a HUD widget in its usual place goes without saying.
     let parts: Vec<str> = []
-    for field in look.fields() { if field.0 != "sensitivity" && field.0 != "fov" { parts.push("${std.json.encode(field.0)}:${field.1}") } }
+    for field in look.fields() { if field.0 != "sensitivity" && field.0 != "fov" && field.1 != "\"default\"" { parts.push("${std.json.encode(field.0)}:${field.1}") } }
     "{${std.text.join(parts, ",")}}"
 }
 
 /// How the run looked when it was played. Older runs may lack newer settings.
 fn Meta.look(m: Meta) -> Look fails { Problem } {
     let look = Look.defaults()
-    look.read(std.json.Value.parse(m.look) ?? std.json.Value.Null, false)?
+    let saved = std.json.Value.parse(m.look) ?? std.json.Value.Null
+    look.read(saved, false)?
+    look.split_map(saved)
     look.sensitivity = m.rules.sensitivity
     look.fov = m.rules.fov
     look

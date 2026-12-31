@@ -297,6 +297,7 @@ fn view_run(mut g: Game, c: Config, events: [Input], title: str, start_ms: u64, 
             let fov = index.seek(mut shown, c, events, v.ns)
             g.look.fov = v.fov(fov)
             index.trace(mut trail, v, shown, c, events)
+            g.canvas.controls = v.covers(g.canvas)
             g.draw_review(shown, trail)
             g.look.fov = fov
             // Most replays never open it, so it is only worked out then.

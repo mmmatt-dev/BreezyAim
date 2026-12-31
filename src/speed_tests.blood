@@ -84,6 +84,10 @@ test "a HUD kept from the last picture looks like a new one" {
         g.look.numbers[at] = if at == HUD_SIZE { 5 } else { 60 }
         assert redraws(mut g, run)
     }
+    for at in 0..WIDGETS.len() {
+        g.look.hud[at] = HudSpot { placed: true, x: 2500, y: 9000, size: 150 }
+        assert redraws(mut g, run)
+    }
     run.assisted = true
     assert redraws(mut g, run)
     g.mode = MODE_WATCH
@@ -111,7 +115,7 @@ test "a run is drawn again whenever something in its picture changes, and only t
     let g = bench_game(1, 0)
     let run = Run.new(bench_config())
     run.advance(bench_config(), [], 700)
-    for change in 0..18u64 {
+    for change in 0..19u64 {
         match change {
             0 => { run.aim.yaw += 0.01 }
             1 => { run.aim.pitch -= 0.01 }
@@ -131,6 +135,7 @@ test "a run is drawn again whenever something in its picture changes, and only t
             14 => { g.mode = MODE_WATCH }
             15 => { g.duration = 90000 }
             16 => { g.usable[1] = true }
+            17 => { g.look.hud[HUD_TIME] = HudSpot { placed: true, x: 100, y: 9000 } }
             // A menu draws over it.
             _ => { g.start_canvas(); g.canvas.clear(); g.canvas.backdrop() }
         }

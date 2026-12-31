@@ -813,8 +813,8 @@ test "Performance Lab has room for window startup and leaves longer CLI measurem
         let look = Look.defaults()
         let last = HudState { lab: LAB_MODES, offset: lab_duration() - USE_MS - COOL_MS }
         score.elapsed = COOL_MS
-        assert look.progress(score, COOL_MS + USE_MS, last, " ").ends_with("4 s left")
+        assert look.time_text(score, COOL_MS + USE_MS, last, " ").ends_with("4 s left")
         score.elapsed += USE_MS
-        assert look.progress(score, COOL_MS + USE_MS, last, " ").ends_with("0 s left")
+        assert look.time_text(score, COOL_MS + USE_MS, last, " ").ends_with("0 s left")
     }
 }

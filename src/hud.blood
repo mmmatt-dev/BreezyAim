@@ -1,0 +1,390 @@
+/// Where the player keeps each part of the HUD, and the editor where they drag them about.
+namespace aim
+
+const HUD_TIME: u64 = 0
+const HUD_SCORE: u64 = 1
+const HUD_PROGRESS: u64 = 2
+const HUD_FPS: u64 = 3
+const HUD_AMMO: u64 = 4
+const HUD_MAP: u64 = 5
+const HUD_MESSAGE: u64 = 6
+/// Each widget's setting and name.
+const WIDGETS: [(str, str); 7] = [("hud_time", "Timer"), ("hud_score", "Score"), ("hud_progress", "Progress bar"), ("hud_fps", "FPS meter"), ("hud_ammo", "Ammo"), ("hud_map", "Movement map"), ("hud_message", "Warnings")]
+/// The choice that hides each. Warnings always show.
+const SWITCHES: [u64; 6] = [SHOW_TIME, SHOW_SCORE, SHOW_PROGRESS, FPS_METER, SHOW_AMMO, SHOW_MAP]
+
+/// All the way across or down, in hundredths of a per cent.
+const FULL_WAY: u32 = 10000
+const SMALLEST: u32 = 50
+const LARGEST: u32 = 300
+
+/// Where a widget goes and its size in per cent. 0 puts its left or top edge at that edge of the screen, `FULL_WAY` its right or
+/// bottom edge at the other, and half centres it. So it is always on the screen, whatever the window's size and its own.
+/// Until it is `placed` it stays where the game usually has it.
+@derive(Copy, Eq) struct HudSpot { placed: bool = false, x: u32 = 0, y: u32 = 0, size: u32 = 100 }
+
+fn HudSpot.scale(s: HudSpot) -> f64 { s.size.to_f64() / 100.0 }
+
+fn HudSpot.same_place(a: HudSpot, b: HudSpot) -> bool { a.placed == b.placed && a.x == b.x && a.y == b.y }
+
+/// As files and tools write it: `default`, or how far across and down in per cent, then any size but 100.
+fn HudSpot.text(s: HudSpot) -> str {
+    let out = if s.placed { "${digits(s.x.to_f64() / 100.0, 5)},${digits(s.y.to_f64() / 100.0, 5)}" } else { "default" }
+    if s.size != 100 { out.push(",${s.size}") }
+    out
+}
+
+fn read_spot(text: str) -> Option<HudSpot> {
+    let parts = text.split(",")
+    let out = HudSpot {}
+    let rest: u64 = 1
+    if parts[0].trim() != "default" {
+        if parts.len() < 2 { return .None }
+        let at: [u32; 2] = [0, 0]
+        for i in 0u64..2 {
+            let n = std.num.parse_f64(parts[i].trim()) ?? { return .None }
+            if !(n >= 0.0 && n <= 100.0) { return .None }
+            at[i] = std.f64.round(n * 100.0).to_u32()
+        }
+        out = HudSpot { placed: true, x: at[0], y: at[1] }
+        rest = 2
+    }
+    if parts.len() > rest + 1 { return .None }
+    if parts.len() == rest + 1 {
+        let n = std.num.parse_u64(parts[rest].trim()) ?? { return .None }
+        if n < SMALLEST.to_u64() || n > LARGEST.to_u64() { return .None }
+        out.size = n.to_u32()
+    }
+    .Some(out)
+}
+
+/// How near a widget gets to the edges. The progress bar touches them.
+fn Canvas.margin(c: Canvas, widget: u64) -> f64 { if widget == HUD_PROGRESS { 0.0 } else { 8.0 * c.d } }
+
+/// The left and top of a widget this large, or the `usual` ones if the player never moved it.
+fn Canvas.put(mut c: Canvas, widget: u64, spot: HudSpot, w: f64, h: f64, usual: (f64, f64)) -> (f64, f64) {
+    let at = usual
+    if spot.placed {
+        let edge = c.margin(widget)
+        at.0 = edge + std.f64.max(0.0, c.w - w - 2.0 * edge) * spot.x.to_f64() / FULL_WAY.to_f64()
+        at.1 = edge + std.f64.max(0.0, c.h - h - 2.0 * edge) * spot.y.to_f64() / FULL_WAY.to_f64()
+    }
+    // All that a replay's controls would cover moves up as far, so that it stays apart.
+    if c.controls is .Some(k) && at.1 + h > k[1] && at.0 < k[2] && at.0 + w > k[0] { at.1 = std.f64.max(0.0, at.1 - (c.h - k[1])) }
+    c.boxes[widget] = [at.0, at.1, w, h]
+    at
+}
+
+/// How far along its `room` something at `at` is.
+fn share_of(at: f64, room: f64) -> u32 { if room <= 0.0 { FULL_WAY / 2 } else { std.f64.round(std.f64.clamp(at / room, 0.0, 1.0) * FULL_WAY.to_f64()).to_u32() } }
+
+/// The spot that puts a widget with this box at `left`, `top`, or as near as it can go.
+fn Canvas.spot_at(c: Canvas, widget: u64, left: f64, top: f64, size: u32) -> HudSpot {
+    let box = c.boxes[widget]
+    let edge = c.margin(widget)
+    HudSpot { placed: true, x: share_of(left - edge, c.w - box[2] - 2.0 * edge), y: share_of(top - edge, c.h - box[3] - 2.0 * edge), size: size }
+}
+
+fn box_holds(box: [f64; 4], x: f64, y: f64, spare: f64) -> bool {
+    box[2] > 0.0 && x >= box[0] - spare && x < box[0] + box[2] + spare && y >= box[1] - spare && y < box[1] + box[3] + spare
+}
+
+fn Look.shows(l: Look, widget: u64) -> bool { widget >= SWITCHES.len() || l.choices[SWITCHES[widget]] == 0 }
+
+// The editor.
+
+const HUD_PANEL_W: f64 = 176.0
+const HUD_PANEL_H: f64 = 292.0
+const HUD_ROWS: f64 = 30.0
+const HUD_ROW: f64 = 20.0
+const HUD_TRACK: f64 = 44.0
+const HUD_TRACK_W: f64 = 84.0
+
+/// `grip` is where in the widget the player holds it. `guides` are the lines it has snapped to, down and across the screen.
+struct Layout {
+    chosen: u64 = HUD_AMMO, hot: Act = .None, over: Option<u64> = .None, grip: Option<(f64, f64)> = .None, sliding: bool = false
+    guides: [Option<f64>; 2] = [.None; 2]
+}
+
+fn Layout.buttons(l: Layout, look: Look) -> Vec<Button> {
+    let out: Vec<Button> = []
+    for i in 0..WIDGETS.len() {
+        let y = HUD_ROWS + HUD_ROW * i.to_f64()
+        out.push(Button { act: .Widget { n: i }, x: 8.0, y: y, w: 124.0, h: HUD_ROW, label: "" })
+        if i < SWITCHES.len() { out.push(Button { act: .ShowWidget { n: i }, x: 132.0, y: y, w: 36.0, h: HUD_ROW, label: "" }) }
+    }
+    out.push(Button { act: .Slide { row: 0 }, x: HUD_TRACK - 4.0, y: 174.0, w: HUD_TRACK_W + 8.0, label: "" })
+    if look.hud[l.chosen] != (HudSpot {}) { out.push(Button { act: .ResetWidget, x: 8.0, y: 200.0, w: 78.0, label: "Reset" }) }
+    if look.hud != ([HudSpot {}; 7]) { out.push(Button { act: .Reset, x: 90.0, y: 200.0, w: 78.0, label: "Reset all" }) }
+    out.push(Button { act: .Back, x: 8.0, y: 262.0, w: 78.0, label: "Cancel" })
+    out.push(Button { act: .Apply, x: 90.0, y: 262.0, w: 78.0, label: "Done" })
+    out
+}
+
+/// The panel goes in the first corner where it covers no widget.
+fn Canvas.layout_place(c: Canvas) -> Place {
+    let s = results_place(c).s
+    // The menu's own size could be too large for a short window.
+    s = std.f64.min(s, std.f64.min(c.h / (HUD_PANEL_H + 16.0), c.w / (HUD_PANEL_W + 16.0)))
+    let w = HUD_PANEL_W * s
+    let h = HUD_PANEL_H * s
+    let gap = 8.0 * s
+    let first = Place { x: gap, y: gap, s: s }
+    for at in [(gap, gap), (gap, c.h - h - gap), (c.w - w - gap, c.h - h - gap), (c.w - w - gap, gap)] {
+        let free = true
+        for i in 0..WIDGETS.len() {
+            let b = c.boxes[i]
+            // The progress bar is as wide as the screen and thin, so it never gets in the way.
+            if i != HUD_PROGRESS && b[2] > 0.0 && b[0] < at.0 + w + gap && b[0] + b[2] > at.0 - gap && b[1] < at.1 + h + gap && b[1] + b[3] > at.1 - gap { free = false }
+        }
+        if free { return Place { x: at.0, y: at.1, s: s } }
+    }
+    first
+}
+
+/// Every widget that isn't hidden, with something to show in those that this run doesn't have.
+fn Game.draw_widgets(mut g: Game, scene: Option<view Run>) {
+    g.canvas.boxes = [[0.0; 4]; 7]
+    // Make it lay the letters out again, for their boxes.
+    g.canvas.hud.sign = .None
+    let ammo = Ammo { rounds: 6.0, magazine: 8.0, part: 0.75 }
+    let standing = Footing { x: 0.3, z: 0.2, yaw: 0.5 }
+    let score = Score { elapsed: 21600, tracked: 0, fired: 0, hit: 13953600000, events: 0, digest: 0, error_sum: 0.0 }
+    let duration: u64 = 60000
+    if scene is .Some(run) {
+        if run.magazine > 0.0 { ammo = run.ammo() }
+        if run.score.movement { standing = run.standing() }
+        score = run.score.clone()
+        duration = g.duration
+    }
+    if g.look.shows(HUD_MAP) { g.canvas.footing(standing, g.look) }
+    if g.look.shows(HUD_AMMO) { g.canvas.magazine(ammo, g.look) }
+    g.canvas.hud(g.look, g.canvas.w / 2.0, score, duration, HudState {}, "360 FPS  INPUT LAG 1.9 MS\nFRAME TIME 0.31 MS (P99)")
+    g.canvas.toast("Aimbot runs aren't scored", g.look)
+}
+
+/// Where the widget goes with this spot. Leaves it there.
+fn Game.try_spot(mut g: Game, widget: u64, spot: HudSpot, scene: Option<view Run>) -> [f64; 4] {
+    g.look.hud[widget] = spot
+    let drawn = g.canvas.out.len()
+    g.draw_widgets(scene)
+    while g.canvas.out.len() > drawn { let _ = g.canvas.out.pop() ?? { break } }
+    g.canvas.boxes[widget]
+}
+
+/// Move the chosen widget's left and top edge here, or to what is near: its usual place, the middle of the screen or the middle of another widget.
+fn Game.move_widget(mut g: Game, mut l: Layout, left: f64, top: f64, pointer: (f64, f64), scene: Option<view Run>) {
+    let i = l.chosen
+    let size = g.look.hud[i].size
+    let near = 7.0 * g.canvas.d
+    l.guides = [.None; 2]
+    let usual = g.try_spot(i, HudSpot { size: size }, scene)
+    if std.f64.abs(usual[0] - left) < near && std.f64.abs(usual[1] - top) < near { return }
+    // The timer and score share a line when one is dropped on the other.
+    if i == HUD_TIME || i == HUD_SCORE {
+        let other = HUD_TIME + HUD_SCORE - i
+        if g.look.shows(other) {
+            let together = HudSpot { size: size, ..g.look.hud[other] }
+            let a = g.try_spot(i, together, scene)
+            let b = g.canvas.boxes[other]
+            let x = std.f64.min(a[0], b[0])
+            let y = std.f64.min(a[1], b[1])
+            let line: [f64; 4] = [x, y, std.f64.max(a[0] + a[2], b[0] + b[2]) - x, std.f64.max(a[1] + a[3], b[1] + b[3]) - y]
+            if box_holds(line, pointer.0, pointer.1, near) { return }
+        }
+    }
+    // Placed on its own, so that its box and the others' are as they will be.
+    let box = g.try_spot(i, g.canvas.spot_at(i, left, top, size), scene)
+    let x = left
+    let y = top
+    let best = (near, near)
+    let middles: Vec<(f64, f64)> = [(g.canvas.w / 2.0, g.canvas.h / 2.0)]
+    for j in 0..WIDGETS.len() {
+        let b = g.canvas.boxes[j]
+        if j != i && j != HUD_PROGRESS && b[2] > 0.0 { middles.push((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)) }
+    }
+    for m in middles {
+        let dx = std.f64.abs(left + box[2] / 2.0 - m.0)
+        let dy = std.f64.abs(top + box[3] / 2.0 - m.1)
+        if dx < best.0 && i != HUD_PROGRESS { best.0 = dx; x = m.0 - box[2] / 2.0; l.guides[0] = .Some(m.0) }
+        if dy < best.1 { best.1 = dy; y = m.1 - box[3] / 2.0; l.guides[1] = .Some(m.1) }
+    }
+    let _ = g.try_spot(i, g.canvas.spot_at(i, x, y, size), scene)
+}
+
+/// One step with the arrow keys, which never snaps.
+fn Game.nudge_widget(mut g: Game, l: Layout, dx: f64, dy: f64) {
+    let box = g.canvas.boxes[l.chosen]
+    if box[2] <= 0.0 { return }
+    g.look.hud[l.chosen] = g.canvas.spot_at(l.chosen, box[0] + dx, box[1] + dy, g.look.hud[l.chosen].size)
+}
+
+fn Game.resize_widget(mut g: Game, widget: u64, size: i64) {
+    g.look.hud[widget].size = std.num.clamp(size, SMALLEST.to_i64(), LARGEST.to_i64()).to_u32()
+}
+
+fn Game.draw_layout(mut g: Game, l: Layout, scene: Option<view Run>) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.start_canvas()
+    if scene is .Some(run) { g.draw_arena(run, true, Trail {}) } else {
+        g.canvas.room(camera(0.34, 0.0, g.look.fov, g.canvas.w, g.canvas.h), g.look, g.usable)
+        g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, false, g.canvas.d)
+    }
+    g.draw_widgets(scene)
+    let d = g.canvas.d
+    let line = ink(g.canvas.t.second, SOLID)
+    if l.grip.is_some() {
+        if l.guides[0] is .Some(x) { g.canvas.line(x, 0.0, x, g.canvas.h, d, line) }
+        if l.guides[1] is .Some(y) { g.canvas.line(0.0, y, g.canvas.w, y, d, line) }
+    }
+    for i in 0..WIDGETS.len() {
+        let b = g.canvas.boxes[i]
+        if b[2] <= 0.0 { continue }
+        let chosen = i == l.chosen
+        let edge = if chosen { line } else { ink(WHITE, see_through(if l.over == .Some(i) { 80 } else { 28 })) }
+        let wide = if chosen { 2.0 * d } else { d }
+        // Kept on the screen, for the progress bar.
+        let x0 = std.f64.max(d, b[0] - 5.0 * d)
+        let y0 = std.f64.max(d, b[1] - 5.0 * d)
+        let x1 = std.f64.min(g.canvas.w - d, b[0] + b[2] + 5.0 * d)
+        let y1 = std.f64.min(g.canvas.h - d, b[1] + b[3] + 5.0 * d)
+        g.canvas.line(x0, y0, x1, y0, wide, edge)
+        g.canvas.line(x1, y0, x1, y1, wide, edge)
+        g.canvas.line(x1, y1, x0, y1, wide, edge)
+        g.canvas.line(x0, y1, x0, y0, wide, edge)
+    }
+    // Out of the way while something is on the move.
+    if l.grip.is_none() { g.canvas.layout_panel(l, g.look) }
+    g.show()?
+}
+
+fn Canvas.layout_panel(mut c: Canvas, l: Layout, look: Look) {
+    let p = c.layout_place()
+    c.frame(p.x, p.y, p.s)
+    c.card(0.0, 0.0, HUD_PANEL_W, HUD_PANEL_H, c.t.panel)
+    c.heading(10.0, 11.0, "HUD layout", 1.2, c.t.main)
+    for i in 0..WIDGETS.len() {
+        let y = HUD_ROWS + HUD_ROW * i.to_f64()
+        let on = look.shows(i)
+        c.box(8.0, y, 160.0, HUD_ROW - 1.5, 5.0, if i == l.chosen { c.chosen() } else if l.hot == (Act.Widget { n: i }) { c.t.button } else { c.t.tile })
+        c.text(15.0, y + 6.0, WIDGETS[i].1, if on { WHITE } else { c.t.dim })
+        if i >= SWITCHES.len() { c.text_to(163.0, y + 6.0, "Always", c.t.dim); continue }
+        c.box(141.0, y + 4.0, 22.0, 11.0, 5.5, if on { c.t.second } else if l.hot == (Act.ShowWidget { n: i }) { c.t.muted } else { c.t.dim })
+        c.box(if on { 153.5 } else { 142.5 }, y + 5.5, 8.0, 8.0, 4.0, if on { DARK } else { WHITE })
+    }
+    let size = look.hud[l.chosen].size
+    c.text(12.0, 181.0, "Size", WHITE)
+    c.slider(HUD_TRACK, 174.0, HUD_TRACK_W, std.f64.floor((size - SMALLEST).to_f64() * HUD_TRACK_W / (LARGEST - SMALLEST).to_f64()), c.t.well, l.hot is .Slide || l.sliding)
+    c.text_to(168.0, 181.0, "$size%", WHITE)
+    let help = [("Drag to move, scroll to resize", ""), ("Arrows  Nudge", "Shift  Further"), ("Tab  Next", "Space  Show or hide")]
+    for i in 0..help.len() {
+        let y = 228.0 + 10.0 * i.to_f64()
+        c.note(10.0, y, help[i].0, c.t.muted)
+        c.note_to(167.0, y, help[i].1, c.t.muted)
+    }
+    c.buttons(l.buttons(look), l.hot, .None)
+}
+
+/// Drag the HUD about over the run, or over an empty room. False when the window closed. Leaving without Done undoes it all.
+fn Game.edit_hud(mut g: Game, scene: Option<view Run>) -> bool needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let hud = g.look.hud
+    let choices = g.look.choices
+    let l = Layout {}
+    g.draw_layout(l, scene)?
+    loop {
+        let e = g.wait()?
+        let act = Act.None
+        match e {
+            .Close => { return false }
+            .Redraw => {}
+            .Blur => { l.grip = .None; l.sliding = false }
+            .Point { x, y } => {
+                let p = g.canvas.layout_place()
+                if l.grip is .Some(grip) { g.move_widget(mut l, x - grip.0, y - grip.1, (x, y), scene) }
+                else if l.sliding { g.slide_size(l, (x - p.x) / p.s) }
+                else {
+                    let hot = hit(l.buttons(g.look), p, x, y)
+                    let over = if g.canvas.on_panel(p, x, y) { Option<u64>.None } else { g.canvas.widget_at(x, y, l.chosen) }
+                    if hot == l.hot && over == l.over { continue }
+                    l.hot = hot
+                    l.over = over
+                }
+            }
+            .Button { button: 1, down, x, y, .. } => {
+                let p = g.canvas.layout_place()
+                l.sliding = false
+                l.grip = .None
+                if down && g.canvas.on_panel(p, x, y) {
+                    act = hit(l.buttons(g.look), p, x, y)
+                    if act is .Slide { l.sliding = true; g.slide_size(l, (x - p.x) / p.s) }
+                } else if down && g.canvas.widget_at(x, y, l.chosen) is .Some(i) {
+                    let b = g.canvas.boxes[i]
+                    l.chosen = i
+                    l.over = .Some(i)
+                    l.guides = [.None; 2]
+                    l.grip = .Some((x - b[0], y - b[1]))
+                }
+            }
+            .Wheel { dy, .. } => {
+                // A grip would no longer be where the pointer is.
+                if l.grip.is_some() || dy == 0.0 { continue }
+                let i = l.over ?? { continue }
+                l.chosen = i
+                g.resize_widget(i, g.look.hud[i].size.to_i64() + (if dy < 0.0 { 10 } else { -10 }))
+            }
+            .Key { sym, shift, .. } => {
+                if l.grip.is_some() { continue }
+                let far = (if shift { 10.0 } else { 1.0 }) * std.f64.max(1.0, std.f64.floor(g.canvas.d))
+                match sym {
+                    ESCAPE => { act = .Back }
+                    RETURN | KEYPAD_ENTER => { act = .Apply }
+                    0xff09 | 0xfe20 => { l.chosen = (l.chosen + (if shift { WIDGETS.len() - 1 } else { 1 })) % WIDGETS.len() }
+                    0xff51 => g.nudge_widget(l, -far, 0.0)
+                    0xff52 => g.nudge_widget(l, 0.0, -far)
+                    0xff53 => g.nudge_widget(l, far, 0.0)
+                    0xff54 => g.nudge_widget(l, 0.0, far)
+                    '+' | '=' => g.resize_widget(l.chosen, g.look.hud[l.chosen].size.to_i64() + 10)
+                    '-' => g.resize_widget(l.chosen, g.look.hud[l.chosen].size.to_i64() - 10)
+                    SPACE => { act = .ShowWidget { n: l.chosen } }
+                    'r' => { act = .ResetWidget }
+                    _ => { continue }
+                }
+            }
+            _ => { continue }
+        }
+        match act {
+            .Apply => { return true }
+            .Back => { g.look.hud = hud; g.look.choices = choices; return true }
+            .Widget { n } => { l.chosen = n }
+            .ShowWidget { n } => {
+                l.chosen = n
+                if n < SWITCHES.len() { g.look.choices[SWITCHES[n]] ^= 1 }
+            }
+            .ResetWidget => { g.look.hud[l.chosen] = HudSpot {} }
+            .Reset => { g.look.hud = [HudSpot {}; 7] }
+            _ => {}
+        }
+        g.draw_layout(l, scene)?
+    }
+}
+
+fn Game.slide_size(mut g: Game, l: Layout, x: f64) {
+    let part = std.f64.clamp((x - HUD_TRACK) / HUD_TRACK_W, 0.0, 1.0)
+    // Every fifth, so that 100% is easy to hit.
+    g.resize_widget(l.chosen, SMALLEST.to_i64() + 5 * std.f64.round(part * (LARGEST - SMALLEST).to_f64() / 5.0).to_i64())
+}
+
+fn Canvas.on_panel(c: Canvas, p: Place, x: f64, y: f64) -> bool {
+    x >= p.x - 5.0 * p.s && y >= p.y - 5.0 * p.s && x < p.x + (HUD_PANEL_W + 5.0) * p.s && y < p.y + (HUD_PANEL_H + 5.0) * p.s
+}
+
+/// The widget under the pointer. The chosen one comes first where they overlap, then the smallest.
+fn Canvas.widget_at(c: Canvas, x: f64, y: f64, chosen: u64) -> Option<u64> {
+    if box_holds(c.boxes[chosen], x, y, 6.0 * c.d) { return .Some(chosen) }
+    let out: Option<u64> = .None
+    let least = std.f64.INFINITY
+    for i in 0..WIDGETS.len() {
+        let area = c.boxes[i][2] * c.boxes[i][3]
+        if box_holds(c.boxes[i], x, y, 6.0 * c.d) && area < least { out = .Some(i); least = area }
+    }
+    out
+}

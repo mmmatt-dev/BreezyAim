@@ -267,6 +267,7 @@ The CLI and MCP `settings` tool share these defaults. `--value` and `--sens-pres
 ./aim settings --walls brick --floor tiles --ceiling grid --theme pine --scale coarse
 ./aim settings --target gold --finish rings --feedback off --sound glass --volume 20
 ./aim settings --wall-image /path/to/tile.png --feedback pink
+./aim settings --hud-ammo 50,75,150 --hud-time default --show-map off
 ./aim settings --crosshair-colour green --crosshair-outline black --target '#ff8000'
 ./aim settings --crosshair cross --crosshair-size 10 --crosshair-feedback red --feedback off
 ./aim settings --display-mode fullscreen --display 2 --fps-limit 240 --fps-presets '[120,240,1000]'
@@ -281,6 +282,8 @@ The CLI and MCP `settings` tool share these defaults. `--value` and `--sens-pres
 ```
 
 `theme`, `target`, `feedback`, `crosshair_colour`, `crosshair_feedback`, `crosshair_outline` and `accent` take the name of a preset or any colour as `#rrggbb`. The `#` is optional.
+
+`hud_time`, `hud_score`, `hud_progress`, `hud_fps`, `hud_ammo`, `hud_map` and `hud_message` say where each part of the HUD goes: `default`, or how far across and down the screen in per cent. `0,0` is the top left corner, `50,50` the middle and `100,100` the bottom right. A size from 50 to 300 per cent can follow, as in `50,75,150` or `default,150`. `show_time`, `show_score`, `show_progress`, `fps_meter`, `show_ammo` and `show_map` hide them.
 
 ## Sharing a replay
 

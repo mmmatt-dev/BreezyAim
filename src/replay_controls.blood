@@ -227,6 +227,13 @@ fn viewer_place(c: Canvas) -> Place {
     Place { x: (c.w - PAGE_W * s) / 2.0, y: c.h - 43.0 * s, s: s }
 }
 
+/// The left, top and right of the controls, without the graph and settings that open above them.
+fn Viewer.covers(v: Viewer, c: Canvas) -> Option<[f64; 3]> {
+    if v.hidden { return .None }
+    let p = viewer_place(c)
+    .Some([p.x, p.y - 16.0 * p.s, p.x + PAGE_W * p.s])
+}
+
 const PANEL_TOP: f64 = -284.0
 const SLOW_Y: f64 = -255.0
 const ZOOM_Y: f64 = -230.0
