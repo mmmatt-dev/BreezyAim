@@ -48,31 +48,6 @@ fn Foe.project(mut f: Foe, c: Config, p: Player) {
 
 fn walk_limit(near: f64) -> f64 { std.f64.min(250.0, near * 0.5) }
 
-/// Where the player stands, from -1 to 1 across and along the floor, and which way they face.
-@derive(Copy) struct Footing { x: f64, z: f64, yaw: f64 }
-
-fn Run.standing(r: Run) -> Footing { Footing { x: r.player.x / r.limit, z: r.player.z / r.limit, yaw: r.aim.yaw } }
-
-/// Top-down view of the playable area. The short line points along the view.
-fn Canvas.footing(mut c: Canvas, r: Footing, look: Look) {
-    let spot = look.hud[HUD_MAP]
-    let d = c.d * spot.scale()
-    let wide = 74.0 * d
-    let at = c.put(HUD_MAP, spot, wide, wide, (25.0 * c.d, c.h - 25.0 * c.d - wide))
-    let half = 36.0 * d
-    let x = at.0 + 37.0 * d
-    let y = at.1 + 37.0 * d
-    let px = x + half * r.x
-    let py = y - half * r.z
-    c.opacity = look.numbers[HUD_OPACITY]
-    c.fill(x - half - d, y - half - d, 2.0 * (half + d), 2.0 * (half + d), c.t.muted)
-    c.fill(x - half, y - half, 2.0 * half, 2.0 * half, c.t.well)
-    c.fill(x - d, y - d, 2.0 * d, 2.0 * d, c.t.muted)
-    c.line(px, py, px + 10.0 * d * std.f64.sin(r.yaw), py - 10.0 * d * std.f64.cos(r.yaw), 2.0 * d, ink(WHITE, c.faded(SOLID)))
-    c.fill(px - 3.0 * d, py - 3.0 * d, 6.0 * d, 6.0 * d, c.t.main)
-    c.opacity = 100
-}
-
 @derive(std.Json, Eq)
 struct Movement {
     bonus: f64 = 0.0, metric: str = "speed", min_cm: f64 = 30.0, mode: str = "scaled", window_ms: u64 = 1000

@@ -2,16 +2,14 @@
 namespace aim
 
 const HUD_TIME: u64 = 0
-const HUD_SCORE: u64 = 1
-const HUD_PROGRESS: u64 = 2
-const HUD_FPS: u64 = 3
-const HUD_AMMO: u64 = 4
-const HUD_MAP: u64 = 5
-const HUD_MESSAGE: u64 = 6
+const HUD_PROGRESS: u64 = 1
+const HUD_FPS: u64 = 2
+const HUD_AMMO: u64 = 3
+const HUD_MESSAGE: u64 = 4
 /// Each widget's setting and name.
-const WIDGETS: [(str, str); 7] = [("hud_time", "Timer"), ("hud_score", "Score"), ("hud_progress", "Progress bar"), ("hud_fps", "FPS meter"), ("hud_ammo", "Ammo"), ("hud_map", "Movement map"), ("hud_message", "Warnings")]
+const WIDGETS: [(str, str); 5] = [("hud_time", "Timer"), ("hud_progress", "Progress bar"), ("hud_fps", "FPS meter"), ("hud_ammo", "Ammo"), ("hud_message", "Warnings")]
 /// The choice that hides each. Warnings always show.
-const SWITCHES: [u64; 6] = [SHOW_TIME, SHOW_SCORE, SHOW_PROGRESS, FPS_METER, SHOW_AMMO, SHOW_MAP]
+const SWITCHES: [u64; 4] = [SHOW_TIME, SHOW_PROGRESS, FPS_METER, SHOW_AMMO]
 
 /// All the way across or down, in hundredths of a per cent.
 const FULL_WAY: u32 = 10000
@@ -24,8 +22,6 @@ const LARGEST: u32 = 300
 @derive(Copy, Eq) struct HudSpot { placed: bool = false, x: u32 = 0, y: u32 = 0, size: u32 = 100 }
 
 fn HudSpot.scale(s: HudSpot) -> f64 { s.size.to_f64() / 100.0 }
-
-fn HudSpot.same_place(a: HudSpot, b: HudSpot) -> bool { a.placed == b.placed && a.x == b.x && a.y == b.y }
 
 /// As files and tools write it: `default`, or how far across and down in per cent, then any size but 100.
 fn HudSpot.text(s: HudSpot) -> str {
@@ -94,7 +90,7 @@ fn Look.shows(l: Look, widget: u64) -> bool { widget >= SWITCHES.len() || l.choi
 // The editor.
 
 const HUD_PANEL_W: f64 = 176.0
-const HUD_PANEL_H: f64 = 292.0
+const HUD_PANEL_H: f64 = 252.0
 const HUD_ROWS: f64 = 30.0
 const HUD_ROW: f64 = 20.0
 const HUD_TRACK: f64 = 44.0
@@ -113,11 +109,11 @@ fn Layout.buttons(l: Layout, look: Look) -> Vec<Button> {
         out.push(Button { act: .Widget { n: i }, x: 8.0, y: y, w: 124.0, h: HUD_ROW, label: "" })
         if i < SWITCHES.len() { out.push(Button { act: .ShowWidget { n: i }, x: 132.0, y: y, w: 36.0, h: HUD_ROW, label: "" }) }
     }
-    out.push(Button { act: .Slide { row: 0 }, x: HUD_TRACK - 4.0, y: 174.0, w: HUD_TRACK_W + 8.0, label: "" })
-    if look.hud[l.chosen] != (HudSpot {}) { out.push(Button { act: .ResetWidget, x: 8.0, y: 200.0, w: 78.0, label: "Reset" }) }
-    if look.hud != ([HudSpot {}; 7]) { out.push(Button { act: .Reset, x: 90.0, y: 200.0, w: 78.0, label: "Reset all" }) }
-    out.push(Button { act: .Back, x: 8.0, y: 262.0, w: 78.0, label: "Cancel" })
-    out.push(Button { act: .Apply, x: 90.0, y: 262.0, w: 78.0, label: "Done" })
+    out.push(Button { act: .Slide { row: 0 }, x: HUD_TRACK - 4.0, y: 134.0, w: HUD_TRACK_W + 8.0, label: "" })
+    if look.hud[l.chosen] != (HudSpot {}) { out.push(Button { act: .ResetWidget, x: 8.0, y: 160.0, w: 78.0, label: "Reset" }) }
+    if look.hud != ([HudSpot {}; 5]) { out.push(Button { act: .Reset, x: 90.0, y: 160.0, w: 78.0, label: "Reset all" }) }
+    out.push(Button { act: .Back, x: 8.0, y: 222.0, w: 78.0, label: "Cancel" })
+    out.push(Button { act: .Apply, x: 90.0, y: 222.0, w: 78.0, label: "Done" })
     out
 }
 
@@ -144,20 +140,17 @@ fn Canvas.layout_place(c: Canvas) -> Place {
 
 /// Every widget that isn't hidden, with something to show in those that this run doesn't have.
 fn Game.draw_widgets(mut g: Game, scene: Option<view Run>) {
-    g.canvas.boxes = [[0.0; 4]; 7]
+    g.canvas.boxes = [[0.0; 4]; 5]
     // Make it lay the letters out again, for their boxes.
     g.canvas.hud.sign = .None
     let ammo = Ammo { rounds: 6.0, magazine: 8.0, part: 0.75 }
-    let standing = Footing { x: 0.3, z: 0.2, yaw: 0.5 }
     let score = Score { elapsed: 21600, tracked: 0, fired: 0, hit: 13953600000, events: 0, digest: 0, error_sum: 0.0 }
     let duration: u64 = 60000
     if scene is .Some(run) {
         if run.magazine > 0.0 { ammo = run.ammo() }
-        if run.score.movement { standing = run.standing() }
         score = run.score.clone()
         duration = g.duration
     }
-    if g.look.shows(HUD_MAP) { g.canvas.footing(standing, g.look) }
     if g.look.shows(HUD_AMMO) { g.canvas.magazine(ammo, g.look) }
     g.canvas.hud(g.look, g.canvas.w / 2.0, score, duration, HudState {}, "360 FPS  INPUT LAG 1.9 MS\nFRAME TIME 0.31 MS (P99)")
     g.canvas.toast("Aimbot runs aren't scored", g.look)
@@ -173,26 +166,13 @@ fn Game.try_spot(mut g: Game, widget: u64, spot: HudSpot, scene: Option<view Run
 }
 
 /// Move the chosen widget's left and top edge here, or to what is near: its usual place, the middle of the screen or the middle of another widget.
-fn Game.move_widget(mut g: Game, mut l: Layout, left: f64, top: f64, pointer: (f64, f64), scene: Option<view Run>) {
+fn Game.move_widget(mut g: Game, mut l: Layout, left: f64, top: f64, scene: Option<view Run>) {
     let i = l.chosen
     let size = g.look.hud[i].size
     let near = 7.0 * g.canvas.d
     l.guides = [.None; 2]
     let usual = g.try_spot(i, HudSpot { size: size }, scene)
     if std.f64.abs(usual[0] - left) < near && std.f64.abs(usual[1] - top) < near { return }
-    // The timer and score share a line when one is dropped on the other.
-    if i == HUD_TIME || i == HUD_SCORE {
-        let other = HUD_TIME + HUD_SCORE - i
-        if g.look.shows(other) {
-            let together = HudSpot { size: size, ..g.look.hud[other] }
-            let a = g.try_spot(i, together, scene)
-            let b = g.canvas.boxes[other]
-            let x = std.f64.min(a[0], b[0])
-            let y = std.f64.min(a[1], b[1])
-            let line: [f64; 4] = [x, y, std.f64.max(a[0] + a[2], b[0] + b[2]) - x, std.f64.max(a[1] + a[3], b[1] + b[3]) - y]
-            if box_holds(line, pointer.0, pointer.1, near) { return }
-        }
-    }
     // Placed on its own, so that its box and the others' are as they will be.
     let box = g.try_spot(i, g.canvas.spot_at(i, left, top, size), scene)
     let x = left
@@ -272,12 +252,12 @@ fn Canvas.layout_panel(mut c: Canvas, l: Layout, look: Look) {
         c.box(if on { 153.5 } else { 142.5 }, y + 5.5, 8.0, 8.0, 4.0, if on { DARK } else { WHITE })
     }
     let size = look.hud[l.chosen].size
-    c.text(12.0, 181.0, "Size", WHITE)
-    c.slider(HUD_TRACK, 174.0, HUD_TRACK_W, std.f64.floor((size - SMALLEST).to_f64() * HUD_TRACK_W / (LARGEST - SMALLEST).to_f64()), c.t.well, l.hot is .Slide || l.sliding)
-    c.text_to(168.0, 181.0, "$size%", WHITE)
+    c.text(12.0, 141.0, "Size", WHITE)
+    c.slider(HUD_TRACK, 134.0, HUD_TRACK_W, std.f64.floor((size - SMALLEST).to_f64() * HUD_TRACK_W / (LARGEST - SMALLEST).to_f64()), c.t.well, l.hot is .Slide || l.sliding)
+    c.text_to(168.0, 141.0, "$size%", WHITE)
     let help = [("Drag to move, scroll to resize", ""), ("Arrows  Nudge", "Shift  Further"), ("Tab  Next", "Space  Show or hide")]
     for i in 0..help.len() {
-        let y = 228.0 + 10.0 * i.to_f64()
+        let y = 188.0 + 10.0 * i.to_f64()
         c.note(10.0, y, help[i].0, c.t.muted)
         c.note_to(167.0, y, help[i].1, c.t.muted)
     }
@@ -299,7 +279,7 @@ fn Game.edit_hud(mut g: Game, scene: Option<view Run>) -> bool needs { Stage, st
             .Blur => { l.grip = .None; l.sliding = false }
             .Point { x, y } => {
                 let p = g.canvas.layout_place()
-                if l.grip is .Some(grip) { g.move_widget(mut l, x - grip.0, y - grip.1, (x, y), scene) }
+                if l.grip is .Some(grip) { g.move_widget(mut l, x - grip.0, y - grip.1, scene) }
                 else if l.sliding { g.slide_size(l, (x - p.x) / p.s) }
                 else {
                     let hot = hit(l.buttons(g.look), p, x, y)
@@ -360,7 +340,7 @@ fn Game.edit_hud(mut g: Game, scene: Option<view Run>) -> bool needs { Stage, st
                 if n < SWITCHES.len() { g.look.choices[SWITCHES[n]] ^= 1 }
             }
             .ResetWidget => { g.look.hud[l.chosen] = HudSpot {} }
-            .Reset => { g.look.hud = [HudSpot {}; 7] }
+            .Reset => { g.look.hud = [HudSpot {}; 5] }
             _ => {}
         }
         g.draw_layout(l, scene)?
