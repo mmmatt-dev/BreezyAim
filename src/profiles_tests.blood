@@ -1,0 +1,203 @@
+/// Settings profiles in the window, from the command line, beside an open game and in backups.
+namespace aim
+
+/// Where the profile button, a row and the panel's buttons are.
+const OPEN_PROFILES: (f64, f64) = (240.0, 19.0)
+fn profile_row(n: u64) -> screen.Event { menu_tap(150.0, PROFILE_ROWS + 22.0 * n.to_f64() + 8.0) }
+fn panel_tap(act: Act) -> screen.Event {
+    for b in (ProfilePanel { names: ["Main"] }).buttons() { if b.act == act { return menu_tap(b.x + b.w / 2.0, b.y + 11.0) } }
+    .Close
+}
+
+/// One visit to the settings in a new window. `last` is how they are left.
+fn visit_settings(home: str, launch: Look, steps: Vec<screen.Event>, last: u32) needs { std.sys.Net, std.tasks.Tasks, Stage, meter.System, updater.System, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let g = Game.open(launch)?
+    keys(mut g, [SETTINGS_KEY])
+    for e in steps { g.typed.push(e) }
+    keys(mut g, [last])
+    g.typed.push(.Close)
+    play_session(mut g, home, Launch { setup: Setup {}, look: launch.clone() })?
+    assert g.typed.is_empty()
+    Game.close(move g)?
+}
+
+fn profile_names(home: str) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } { [x.name.clone() for x in read_profiles(home)?.list] }
+
+fn letters_of(text: str) -> Vec<screen.Event> { [key(c) for c in text.chars()] }
+
+test "profiles start as a copy or from the defaults, switch, and only change when applied" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
+        let home = fresh("profiles")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let mine = Look.defaults()
+            for change in [("sensitivity", "0.031"), ("crosshair", "\"circle\""), ("key_reload", "\"q\""), ("hud_ammo", "\"25,80\""), ("usage_stats", "\"off\""), ("list_by", "\"difficulty\"")] { mine.set(change.0, json(change.1))? }
+            write_settings(home, mine)?
+            let open = menu_tap(OPEN_PROFILES.0, OPEN_PROFILES.1)
+            // Looking at them, or cancelling, leaves no file.
+            visit_settings(home, mine, [open, panel_tap(.Profiles)], RETURN)?
+            visit_settings(home, mine, [open, panel_tap(.PlainProfile), key(RETURN), panel_tap(.CopyProfile), key(RETURN), key(ESCAPE)], ESCAPE)?
+            assert !std.sys.Fs.exists(profiles_path(home))? && read_settings(home)?.json() == mine.json()
+
+            // From the defaults, with a name of its own. What isn't part of a profile stays.
+            let steps: Vec<screen.Event> = [open, panel_tap(.PlainProfile)]
+            for e in letters_of("flicks") { steps.push(e) }
+            steps.push(key(RETURN))
+            steps.push(key(ESCAPE))
+            visit_settings(home, mine, steps, RETURN)?
+            let plain = Look.defaults()
+            plain.share(mine)
+            assert profile_names(home)? == ["Main", "flicks"] && read_profiles(home)?.at == 1
+            assert read_settings(home)?.json() == plain.json() && read_profiles(home)?.list[0].look.json() == mine.json()
+
+            // Back after a restart, with a change to each on the way.
+            visit_settings(home, plain, [on(283.0, 0), open, profile_row(0), key(ESCAPE), on(283.0, 0)], RETURN)?
+            let p = read_profiles(home)?
+            assert p.at == 0 && p.list[0].look.choices[UNIT] == (mine.choices[UNIT] + 1) % 4 && p.list[1].look.choices[UNIT] == (plain.choices[UNIT] + 1) % 4
+            assert p.list[0].look.sensitivity == 0.031 && p.list[0].look.keys == mine.keys && p.list[0].look.hud == mine.hud
+            assert !p.list[1].look.shares_usage() && p.list[1].look.choices[LIST_BY] == 1
+
+            // A copy has everything, and a name that is taken isn't.
+            let now = read_settings(home)?
+            let copy: Vec<screen.Event> = [open, panel_tap(.CopyProfile)]
+            for e in letters_of("FLICKS") { copy.push(e) }
+            for sym in [RETURN, ESCAPE, ESCAPE] { copy.push(key(sym)) }
+            visit_settings(home, now, copy, RETURN)?
+            assert profile_names(home)? == ["Main", "flicks", "Main 2"] && read_profiles(home)?.at == 2 && read_settings(home)?.json() == now.json()
+
+            // Deleting the one in use shows its neighbour, and the last one stays.
+            visit_settings(home, now, [open, panel_tap(.DropProfile), panel_tap(.DropProfile), panel_tap(.DropProfile), panel_tap(.DropProfile), key(ESCAPE)], RETURN)?
+            assert profile_names(home)? == ["Main"] && read_settings(home)?.json() == now.json()
+        }
+    } }
+}
+
+test "a launch's own aim never ends up in a profile" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, meter.System, updater.System, speaker.System } {
+        let home = fresh("profile launch")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            let launch = read_settings(home)?
+            launch.sensitivity = 0.2
+            let open = menu_tap(OPEN_PROFILES.0, OPEN_PROFILES.1)
+            visit_settings(home, launch, [on(283.0, 0), open, panel_tap(.CopyProfile), key(RETURN), key(ESCAPE)], RETURN)?
+            let p = read_profiles(home)?
+            assert p.list.len() == 2
+            for x in p.list { assert x.look.sensitivity == Look.defaults().sensitivity && x.look.choices[UNIT] != launch.choices[UNIT] }
+        }
+    } }
+}
+
+test "a game that is open doesn't mix up profiles that an agent switches" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("profile agent")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        profiles_command(home, json("{\"create\":\"Other\",\"defaults\":true}"))?
+        let before = read_settings(home)?
+        let after = before.clone()
+        after.sensitivity = 0.09
+        after.choices[USAGE_STATS] = 1
+        profiles_command(home, json("{\"use\":\"other\"}"))?
+        // The window still has Main.
+        save_changes(home, mut before, after, "Main")?
+        let p = read_profiles(home)?
+        assert p.name() == "Other" && p.list[0].look.sensitivity == 0.09 && p.list[1].look.sensitivity == Look.defaults().sensitivity
+        assert !read_settings(home)?.shares_usage()
+
+        // Its settings show the one that is in use now.
+        let g = bench_game(1, 0)
+        g.shelf.home = home.clone()
+        g.profile = "Main"
+        g.look = after.clone()
+        g.open_profiles()
+        assert g.look.sensitivity == Look.defaults().sensitivity
+        // Another change before it is saved wins.
+        settings_command(home, json("{\"sensitivity\":0.07}"))?
+        profiles_command(home, json("{\"use\":\"Main\"}"))?
+        let look = after.clone()
+        assert !g.save_profiles(home, mut look)?.is_empty() && g.profile == "Main" && look.sensitivity == 0.09
+        assert read_profiles(home)?.list[1].look.sensitivity == 0.07
+    } }
+}
+
+test "the command lists, creates, renames, switches and deletes profiles, and refuses what makes no sense" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("profile command")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        assert profiles_command(home, json("{}"))? == "{\"active\":\"Main\",\"profiles\":[\"Main\"]}" && !std.sys.Fs.exists(profiles_path(home))?
+        settings_command(home, json("{\"sensitivity\":0.03}"))?
+        assert profiles_command(home, json("{\"create\":\"Low\",\"use\":\"Low\"}"))? == "{\"active\":\"Low\",\"profiles\":[\"Main\",\"Low\"]}"
+        settings_command(home, json("{\"sensitivity\":0.02}"))?
+        profiles_command(home, json("{\"create\":\"Again\",\"copy\":\"main\"}"))?
+        assert read_profiles(home)?.list[2].look.sensitivity == 0.03
+        profiles_command(home, json("{\"rename\":\"main\",\"to\":\"MAIN\"}"))?
+        // Resetting is for the one in use.
+        settings_command(home, json("{\"reset\":true}"))?
+        let p = read_profiles(home)?
+        assert p.list[0].name == "MAIN" && p.list[0].look.sensitivity == 0.03 && p.list[1].look.json() == Look.defaults().json()
+        for bad in ["{\"create\":\"low\"}", "{\"create\":\" \"}", "{\"create\":\"1234567890123456789012345\"}", "{\"create\":\"x\",\"copy\":\"nobody\"}", "{\"create\":\"x\",\"copy\":\"Low\",\"defaults\":true}",
+            "{\"defaults\":true}", "{\"copy\":\"Low\"}", "{\"to\":\"x\"}", "{\"rename\":\"Low\"}", "{\"rename\":\"Low\",\"to\":\"again\"}", "{\"use\":\"nobody\"}", "{\"delete\":\"Low\"}", "{\"delete\":\"nobody\"}"] {
+            let done: Option<str> = try profiles_command(home, json(bad))
+            assert done.is_none()
+        }
+        assert profiles_command(home, json("{\"use\":\"MAIN\",\"delete\":\"Low\"}"))? == "{\"active\":\"MAIN\",\"profiles\":[\"MAIN\",\"Again\"]}" && read_settings(home)?.sensitivity == 0.03
+        for i in 0u64..6 { profiles_command(home, json("{\"create\":\"n$i\"}"))? }
+        let full: Option<str> = try profiles_command(home, json("{\"create\":\"n9\"}"))
+        assert full.is_none()
+
+        // A damaged file loses no settings, and is kept when there is something to save.
+        std.sys.Fs.write_atomic(profiles_path(home), "{\"active\":")?
+        assert profile_names(home)? == ["Main"] && read_settings(home)?.sensitivity == 0.03
+        profiles_command(home, json("{\"create\":\"New\"}"))?
+        assert std.sys.Fs.read_text("${profiles_path(home)}.damaged")? == "{\"active\":" && profile_names(home)? == ["Main", "New"]
+    }
+}
+
+test "free names count on, and stay short enough" {
+    let p = Profiles { list: [Profile { name: "Main", look: Look.defaults() }, Profile { name: "Main 2", look: Look.defaults() }, Profile { name: "123456789012345678901234", look: Look.defaults() }] }
+    assert p.free_name("Main") == "Main 3" && p.free_name("Main 2") == "Main 3" && p.free_name("Defaults") == "Defaults" && p.free_name("Sens 30") == "Sens 30"
+    assert p.free_name("123456789012345678901234") == "123456789012345678901 2"
+}
+
+test "a backup brings every profile, and only replaces one when asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("profile backup")?
+        let new = fresh("profile restore")?
+        defer { for f in [home, new] { let _ = (try std.sys.Fs.remove_tree(f)).ok() } }
+        provide { std.sys.Env.Fixed(alone(home)) } {
+            settings_command(home, json("{\"sensitivity\":0.03,\"fps_limit\":240}"))?
+            profiles_command(home, json("{\"create\":\"Flicks\",\"use\":\"Flicks\"}"))?
+            settings_command(home, json("{\"sensitivity\":0.02}"))?
+            let o = read_backup(back_up(home, Chosen.all(), .Some("$home/all$BACKUP"))?.path)?
+            let listed = std.text.from_utf8_lossy(o.read(o.file(PROFILES_FILE) ?? Held { path: "", part: 0, size: 0, sha256: "" })?)
+            assert listed.contains("sensitivity") && !listed.contains("fps_limit") && !listed.contains("_image")
+
+            // On a new computer, the names and the one in use come along.
+            restore(new, o, Chosen.portable(), .Keep)?
+            let p = read_profiles(new)?
+            assert profile_names(new)? == ["Main", "Flicks"] && p.at == 1 && p.list[0].look.sensitivity == 0.03 && read_settings(new)?.sensitivity == 0.02 && read_settings(new)?.numbers[FPS_LIMIT] == 0
+            assert restore(new, o, Chosen.portable(), .Look)?.idle()
+
+            // The player's own win, by name, whichever is in use.
+            profiles_command(new, json("{\"use\":\"Main\",\"delete\":\"Flicks\",\"create\":\"Mine\"}"))?
+            settings_command(new, json("{\"sensitivity\":0.05,\"usage_stats\":\"off\"}"))?
+            let kept = restore(new, o, Chosen.portable(), .Keep)?
+            assert kept.part("settings").names == ["profile Main"] && kept.part("settings").added == 1
+            assert read_settings(new)?.sensitivity == 0.05 && profile_names(new)? == ["Main", "Mine", "Flicks"] && read_profiles(new)?.list[2].look.sensitivity == 0.02
+            let r = restore(new, o, Chosen.portable(), .Replace)?
+            assert read_settings(new)?.sensitivity == 0.03 && !read_settings(new)?.shares_usage() && read_profiles(new)?.list[1].look.sensitivity == 0.02
+            assert restore(new, o, Chosen.portable(), .Replace)?.idle()
+            // And back again.
+            restore(new, read_backup(r.copy_of_yours ?? "")?, Chosen.portable(), .Replace)?
+            assert read_settings(new)?.sensitivity == 0.05
+
+            // A stranger's nonsense leaves everything alone.
+            let before = snapshot(new)?
+            for text in ["{}", "{\"active\":\"A\",\"profiles\":[]}", "{\"active\":\"B\",\"profiles\":[{\"name\":\"A\",\"settings\":{}}]}", "{\"active\":\"A\",\"profiles\":[{\"name\":\"A\",\"settings\":{}},{\"name\":\"a\",\"settings\":{}}]}", "{\"active\":\"A\",\"profiles\":[{\"name\":\"A\\u001b\",\"settings\":{}}]}"] {
+                let bad = restore(new, backup_from(new, forged([(PROFILES_FILE, std.bytes.of_str(text)), ("settings.json", std.bytes.of_str("{}"))], BACKUP_FORMAT))?, Chosen.all(), .Look)?
+                assert bad.skipped_count == 1 && snapshot(new)? == before
+            }
+            std.sys.Fs.remove("$new$BACKUP")?
+        }
+    }
+}

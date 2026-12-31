@@ -1475,9 +1475,17 @@ test "the GPU draws every screen" {
             for page in 0..PAGES.len() {
                 let name = PAGES[page].split(" ")
                 g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}", Menu { page: page, row: FIRST[page] })?
-                g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}-undo", Menu { page: page, row: FIRST[page], changed: true, undo: true })?
+                g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}-profile", Menu { page: page, row: FIRST[page], profiles: ProfilePanel { names: ["Main"] } })?
             }
 
+            let panel = ProfilePanel { names: ["Main", "Flicks", "Tracking at 25 cm / 360", "WWWWWWWWWWWWWWWWWWWWWWWW", "Low sensitivity", "Defaults", "Defaults 2", "Main 2"], at: 3 }
+            g.keep_menu(mut booth, folder, "settings-interface-long-profile", Menu { page: PAGE_INTERFACE, row: FIRST[PAGE_INTERFACE], profiles: panel.clone() })?
+            panel.open = true
+            g.keep_menu(mut booth, folder, "profiles", Menu { profiles: panel.clone(), hot: Act.UseProfile { n: 1 } })?
+            g.keep_menu(mut booth, folder, "profiles-short", Menu { profiles: ProfilePanel { open: true, names: ["Main", "Flicks"], at: 1 } })?
+            panel.typed = .Some("WWWWWWWWWWWWWWWWWWWWWWWW")
+            panel.whole = true
+            g.keep_menu(mut booth, folder, "profiles-rename", Menu { profiles: panel.clone() })?
             g.draw_layout(Layout {}, .None)?
             g.keep(mut booth, folder, "hud-layout")?
             g.draw_layout(Layout {}, .Some(run))?

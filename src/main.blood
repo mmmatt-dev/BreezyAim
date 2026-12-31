@@ -77,8 +77,9 @@ fn play_once(home: str, mut look: Look, mut rules: Rules) -> str
         needs { std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Problem, std.sys.IoError } {
     let cancelled = "{\"cancelled\":true}"
     let g = Game.open(look)?
+    g.profile = read_profiles(home)?.name()
     let played = attempt(mut g, rules, MODE_PLAY)?
-    save_changes(home, mut look, g.look)?
+    save_changes(home, mut look, g.look, g.profile)?
     Game.close(move g)?
     let .Some(played) = played else { return cancelled }
     if played.run.score.elapsed == 0 { return cancelled }

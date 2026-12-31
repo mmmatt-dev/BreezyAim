@@ -21,7 +21,7 @@ Choose **Restore a backup** and pick one, or drop the file on the page. You can 
 - **Everything else** that you don't have is added. Where the two differ, choose **Keep mine** or **Use backup's**. Before using the backup's, the game saves a backup of yours, without the runs, in the `backups` folder of your data.
 - **Display settings and benchmarks** are left out at first, because they are about one computer. Choose **Add display settings** when you restore to the same one. Results in the benchmark history add up like runs, and none is ever replaced by a different one.
 
-Settings count as one thing, so you get either all of yours or all of the backup's. Only usage stats that you turned off stay off. Your sensitivity, DPI, keys and colours go with you.
+Settings count as one thing, so you get either all of yours or all of the backup's. If the backup has several [profiles](playing.md#settings-and-textures), that goes for each of them, by name, and ones that you don't have are added. Only usage stats that you turned off stay off. Your sensitivity, DPI, keys and colours go with you.
 
 If the game or the computer stops halfway, nothing is lost. **Your data** then offers to finish. Restoring the same backup again does the same.
 
@@ -56,8 +56,8 @@ A scenario that you added on the Files page is only in a backup once you have pr
 | `scenarios` | Scenarios that you made, imported or saved as a copy | Yes |
 | `tuning` | The speed, size and so on that you last used for each scenario | Yes |
 | `groups` | Your scenario groups and their order | Yes |
-| `settings` | Aim, keys, colours, sounds, replay shortcuts and presets | Yes |
-| `computer` | Display mode, monitor, FPS limit and presets, VSync, tearing and the paths of wall pictures | No |
+| `settings` | Aim, keys, colours and sounds of every profile, replay shortcuts and presets | Yes |
+| `computer` | Display mode, monitor, FPS limit and presets, VSync, tearing and the paths of wall pictures, from the profile in use | No |
 | `benchmarks` | Performance results with their [history](benchmarks.md#history), baselines and logged freezes | No |
 
 These are never in one: logins, account choices, uploads on their way, [usage counts](usage-stats.md), downloaded updates, temporary files, shared replays, damaged runs that were moved aside, other backups and the pictures themselves. The game only takes files that it knows, so anything else in the folder stays out too.
@@ -109,7 +109,7 @@ Sync a folder that you chose as your data folder, not the usual one. Your logins
 
 **Play on one computer at a time**, and let it sync before you start on the next. Runs can't clash, since each is a file of its own that never changes. But settings, groups and tuning are files that change, so with two games open the last one to save wins. A game that is already open shows new runs once you start it again.
 
-Display settings are in `settings.json` with the rest, so synced computers share them. If yours need different ones, leave that file out of the sync.
+Display settings are in `settings.json` and `settings-profiles.json` with the rest, so synced computers share them. If yours need different ones, leave both files out of the sync.
 
 Leave these out. The game makes them again or doesn't need them:
 
@@ -143,7 +143,7 @@ rsync -a --ignore-existing --exclude index.jsonl laptop:.local/share/breezyaim/r
 
 This part is for people who write tools. `src/backup.blood` makes a backup, `src/restore.blood` reads it and `src/archive.blood` has the ZIP format.
 
-A `.breezybackup` file is a ZIP. Its files have the same paths as in the data folder, except `computer/settings.json`, which has the half of `settings.json` that belongs to the computer. Replays are stored without compression. `breezyaim-backup.json` lists the rest:
+A `.breezybackup` file is a ZIP. Its files have the same paths as in the data folder, except `computer/settings.json`, which has the half of `settings.json` that belongs to the computer. `settings-profiles.json` is only there if the player has more than the first profile. It has the name of each and the same half of its settings, and `active` names the one that `settings.json` belongs to. Replays are stored without compression. `breezyaim-backup.json` lists the rest:
 
 ```json
 {

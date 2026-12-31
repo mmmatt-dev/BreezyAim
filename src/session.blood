@@ -307,6 +307,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
         needs { std.sys.Net, std.tasks.Tasks, Stage, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, meter.System, updater.System } fails { Problem, std.sys.IoError } {
     let runs = Runs.open(home)?
     let look = launch.look.clone()
+    g.profile = read_profiles(home)?.name()
     // Refuse a bad launch before opening a window.
     let start: Option<(str, Setup)> = .None
     if launch.name is .Some(name) {
@@ -353,7 +354,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
         let trial: Option<Reading> = .None
         if !ready {
             // The scorecard has settings of its own.
-            save_changes(home, mut look, g.look)?
+            save_changes(home, mut look, g.look, g.profile)?
             if (try links.pop()).ok() is .Some(link) {
                 if linked_play(link) is .Some(to) {
                     try { if g.challenge_from(home, to)? is .Some(c) { challenges.push(c) } } catch { Problem { message } => { error = message.clone() } }
@@ -423,6 +424,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                         // The settings, runs, scenarios and groups may all be others now.
                         g.look = read_settings(home)?
                         look = g.look.clone()
+                        g.profile = read_profiles(home)?.name()
                         g.load_images()?
                         g.arrange()
                         runs = Runs.open(home)?
@@ -439,14 +441,11 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 if !g.moved.is_empty() { break }
                 continue
             }
-            g.undo = read_undo(home)
             let pick = g.browse_with(mut list.entries, selected, error, q)?
-            error = ""
             // Someone has seen the window and used it, so this version works.
             forget_old(home)
             // Settings opened from the list are saved as soon as they close, because a browser tab can go without a word.
-            keep_undo(home, g.undo)?
-            save_changes(home, mut look, g.look)?
+            error = g.save_profiles(home, mut look)?
             let recent: Option<u64> = .None
             match pick {
                 .Resume => { resume = true }
@@ -491,7 +490,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                     selected = at
                     g.use("performance-lab")
                     trial = g.performance(home)?
-                    save_changes(home, mut look, g.look)?
+                    save_changes(home, mut look, g.look, g.profile)?
                     if trial.is_none() { continue }
                     if list.entries.is_empty() { error = "Import a scenario to try a run"; continue }
                 }
@@ -637,7 +636,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
             }
             if row.complete { g.shelf.scores(runs); done = .Some((row, p.run.clone())) }
         }
-        save_changes(home, mut look, g.look)?
+        save_changes(home, mut look, g.look, g.profile)?
         if g.closed { break }
         if !(g.restart is .Default) { choice = g.restart; ready = true; continue }
         if done is .Some(d) {
@@ -650,7 +649,7 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
     }
     if std.mem.replace(mut paused, .None) is .Some(old) { runs.abandon(move old, mut latest)? }
     // The scorecard has settings of its own.
-    save_changes(home, mut look, g.look)?
+    save_changes(home, mut look, g.look, g.profile)?
     g.keep_uses(home)
     latest
 }
