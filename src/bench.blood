@@ -432,7 +432,7 @@ struct Played {
 @derive(Copy, std.Json) struct Waited { gpu: f64, image: f64, present: f64 }
 
 /// Only Linux says when each frame was shown.
-const CAN_FOLLOW: bool = std.os.target() is .Linux
+const CAN_FOLLOW: bool = std.os.target() is .Linux || std.os.target() is .Windows
 
 fn Shot.none() -> Shot {
     Shot { renderer: "", width: 0, height: 0, frames: [], inputs: [], ready: [], handed: 0, screen: [], refreshes: 0, repeated: 0, uneven: [], growth: 0, faults: 0, preemptions: 0 }

@@ -105,6 +105,10 @@ pub struct Window {
     down: Vec<(u32, u32)> = []
     pub dropped: str = ""
     events: Vec<screen.Event>, taken: u64 = 0
+    /// When we last looked for input. With `timed`, `landed` keeps that and when it was shown for each frame.
+    pub read: u64 = 0, pub timed: bool = false, pub landed: Vec<(u64, u64)> = []
+    /// The time between refreshes, or 0, and how many frames the driver has yet to answer for.
+    pub refresh: u64 = 0, pub waiting: u64 = 0
 }
 
 // WS_OVERLAPPEDWINDOW and WS_POPUP.
@@ -245,7 +249,11 @@ pub fn Window.pump(mut w: Window, ms: i32) needs { Win, std.Unsafe, std.sys.Cloc
     w.drain()
 }
 
+/// A frame was `shown`.
+fn Window.saw(mut w: Window, sent: Sent, shown: u64) { if w.timed { w.landed.push((sent.read, shown)) } }
+
 fn Window.drain(mut w: Window) needs { Win, std.Unsafe, std.sys.Clock } {
+    w.read = std.sys.Clock.now()
     let m = Message {}
     while Win.peek(mut m, 0, 0, 0, 1) != 0 { let _ = Win.send(m) }
     // Steps have their own times, and those of the rest are now, so steps go first.
