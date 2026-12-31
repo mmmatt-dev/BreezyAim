@@ -425,7 +425,8 @@ const ASKING: u64 = 400000
 pub fn Screen.turn(mut s: Screen, mut on: Window) needs { screen.linux.Vk, Timed, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     if !on.in_time || !s.chain.timed { return }
     let from = std.sys.Clock.now()
-    s.hear(mut on)?
+    // The last frame is only just drawn, so there is hardly ever news yet. Asking takes 0.15 ms here, a lot at 1000 Hz.
+    if !on.beat.running || s.timing[0].waiting.len() > 1 { s.hear(mut on)? }
     if on.trust.unheard(on.read) { on.trust.lose() }
     if on.trust.blind { on.beat.target = 0; return }
     if on.beat.next(std.sys.Clock.now()) is .Some(at) {

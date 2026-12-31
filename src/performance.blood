@@ -40,7 +40,7 @@ fn video_help(row: u64, l: Look, hot: Act) -> (str, str) {
     }
     if row == ROW_BOOST {
         if !can_boost() { return ("Keeps an NVIDIA card's clocks up.", "Only for Windows.") }
-        if !l.waits() { return ("Uncapped play doesn't need it.", "It is for Enhanced VSync and limits.") }
+        if !l.waits() { return ("Uncapped play doesn't need it.", "It is for Enhanced VSync.") }
         return ("NVIDIA only. Fewer missed frames.", "Turn it off to use less GPU power.")
     }
     if row == ROW_LIMIT || row == ROW_LIMIT_LIST {

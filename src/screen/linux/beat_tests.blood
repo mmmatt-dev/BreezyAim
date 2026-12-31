@@ -70,8 +70,8 @@ test "slow frames while the window opens are soon forgotten" {
     }
 }
 
-test "frames settle just ahead of each refresh, from 60 to 500 Hz" {
-    for refresh in [2000000u64, 2777778, 4170838, 6944444, 16666667] {
+test "frames settle just ahead of each refresh, from 60 to 1000 Hz" {
+    for refresh in [1000000u64, 2000000, 2777778, 4170838, 6944444, 16666667] {
         // However late it takes frames, we end up within a few steps of that, and most tries at drawing later cost nothing.
         for part in [1u64, 4, 8] {
             for eager in [true, false] {

@@ -176,11 +176,15 @@ A real AMD or Intel card hasn't been tried. Without `VK_EXT_present_timing` ever
 - **A fence every few frames, or only near the refresh.** Marks alone gave the most FPS and the least lag.
 - **Presenting a hidden picture before the frame for Windows**, to have the clean-up out of the way. The hand-over then took 29 us instead of 395, but 5 to 20 of 1,200 refreshes were repeated instead of 0 or 1, and lag went up.
 - **Raising the priority** of the game's thread or of the whole program, with every core kept busy by other programs. Uncapped lag is then 5.5 to 6 ms and 1 to 3% of refreshes are repeated either way. With half of the cores busy there is no difference to an idle PC.
-- **Asking for GPU priority** (`VK_KHR_global_priority`, high or realtime). While another program drew 3 ms frames at 60 FPS, mouse to screen went from about 2.8 to between 3.7 and 5 ms with or without it, and repeated refreshes varied from none to 5% either way. The other program or something else had the focus in those runs, so it may differ when the game has it.
+- **Asking for GPU priority** (`VK_KHR_global_priority`, high or realtime). While another program drew 3 ms frames at 60 FPS, mouse to screen went from about 2.8 to 4 ms, and up to 1% of refreshes were repeated, with or without it.
+- **Using less CPU with Enhanced VSync.** It takes 18% of a core at 240 Hz, most of it watching the clock for the last 0.4 ms, because Windows only wakes programs every 0.5 ms. Timing the naps better made no real difference. Leaving out the empty jobs while GPU boost is on saved 2% of a core, but frames came less evenly and more refreshes were repeated.
+- **Asking when frames were shown less often in uncapped play.** It takes 1% of the time. With late news we don't notice a frame that waits in line, and lag went from 3 to 6 to 14 ms.
+- **GPU boost with an FPS limit near the refresh rate.** 60 W more for no clear gain. Lag varied more between runs than with the setting, and with a 240 limit at 240 Hz 9 of 1,440 refreshes were repeated instead of 15.
 - **DLSS** hasn't been tried. It takes far longer than our whole frame.
 
 **Measuring:**
 
+- **Look for windows left open**, such as "Open With", which `aim bench` brings up on a PC without a browser set. One that had the focus took uncapped play from 51,000 to 45,000 FPS.
 - **Keep the game in front.** Behind another window it gets 6,000 FPS or 30 ms of lag. `tools/ab.py --full` does that. A small window over the game makes no difference.
 - **A swapchain that says when its frames are shown takes two a refresh at most.** So the lag of modes that hand over more, such as tearing or the uncapped play of older builds, can't be measured this way.
 - **Times for torn frames aren't to be trusted.** Some are from before the movement, so benchmarks leave them out.
