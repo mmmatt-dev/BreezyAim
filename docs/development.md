@@ -40,7 +40,7 @@ There is no UBSan, because Blood only uses it on a package's own C and Objective
 
 ## The Windows version
 
-This is an early version. It has only run in Wine and on GitHub's machines so far, so input lag, real graphics drivers and mice above 1000 Hz still have to be tried on a player's PC.
+It runs well on one real PC, with an RTX 3080 and a 240 Hz monitor. AMD and Intel cards and mice above 1000 Hz still have to be tried.
 
 ```sh
 python3 tools/wine.py            # build it and play it in Wine
@@ -50,7 +50,7 @@ python3 tests/windows.py         # replays and updates, without a window
 
 **Play in Wine** and **Try an update in Wine** in T3 Code do the first two. They need Wine, LLD and mingw-w64-crt (`sudo pacman -S --needed wine lld mingw-w64-crt` on Arch), or unpacked copies in `.tools` in the main checkout. This copy of Windows lives in `~/.cache/breezyaim/wine`, with its own scores and settings.
 
-The game draws with the same Vulkan code as on Linux in a Win32 window. A thread of its own reads the mouse through raw input, and WASAPI plays the sound. `src/screen/windows`, `src/speaker/windows` and `src/updater` have the code. It can't time frames to the screen or measure input lag yet, as it can on Linux.
+The game draws with the same Vulkan code as on Linux in a Win32 window. A thread of its own reads the mouse through raw input, and WASAPI plays the sound. Uncapped, most frames go into images of our own and Windows gets one a refresh. `src/screen/windows`, `src/speaker/windows` and `src/updater` have the code. With a driver that says when frames are shown, it times them to the screen and measures input lag as on Linux. [Making it faster](performance.md#windows) has what we know about that.
 
 A build for players comes from the **Windows** workflow on GitHub, because the one from Linux uses another C library. It only runs when someone starts it, with `gh workflow run windows.yml --ref BRANCH`. `tools/windows.py` makes one file that needs nothing but Windows 10 or later and a graphics driver with Vulkan 1.3. `blood build` and `blood test` work on Windows after `python tools/windows.py --libs`.
 

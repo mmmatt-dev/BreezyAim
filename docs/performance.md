@@ -1,6 +1,6 @@
 # Making it faster
 
-What limits a frame and input lag today, what to try next, and what has already failed. The numbers are from December 2026, on a Ryzen 5800X and an RTX 3080 with Hyprland 0.57.2, in full screen at 1920x1080. Update them when you change something here.
+What limits a frame and input lag today, what to try next, and what has already failed. The numbers are from December 2026, on a Ryzen 5800X and an RTX 3080 with Hyprland 0.57.2, in full screen at 1920x1080. [Windows](#windows) has a section of its own. Update them when you change something here.
 
 ## Measure first
 
@@ -123,6 +123,50 @@ The bursts came from giving up on tearing too soon. The game draws one frame at 
 Hyprland also needs care on the way out. It goes on by the last word it got about tearing, even once the object that gave it is gone, and then shows nothing new until the pointer moves. `Window.calm` hands it two frames that it has to draw itself before it says that the window no longer tears. Check every change here with `python3 tools/lag.py ./aim --after tearing`, which says when the picture stood still.
 
 It stays experimental until someone has **watched it on a real monitor**, during quick flicks as well as slow tracking. The virtual one can't show what a tear looks like.
+
+## Windows
+
+Measured in January 2027 on the same PC with Windows 11, driver 621.47 and a real 240 Hz monitor, in full screen at 1920x1080. "Before" gave Windows every frame.
+
+| | Before | Now |
+|---|---:|---:|
+| Uncapped FPS | 10,546 | 51,153 |
+| Frame time p50 | 0.086 ms | 0.017 ms |
+| Frame time p99 | 0.376 ms | 0.074 ms |
+| Frame time p99.9 | 0.41 ms | 0.44 ms |
+| Uncapped, mouse to screen p50 | Not known | 2.9 ms |
+| Enhanced VSync, mouse to screen p50 | 14.0 ms | 2.8 ms |
+| Enhanced VSync, mouse to screen p99 | 16.3 ms | 5.5 ms |
+
+In plays of 42 seconds, 3 of 10,069 refreshes showed the last frame again with Enhanced VSync and 3 of 10,071 uncapped. Most of those are in the first seconds, while the game learns how late it can draw. A 1280x720 window gets 78,900 FPS and the same lag, so full screen has no advantage beyond showing more.
+
+**Windows gets one frame a refresh.** Giving it one took the driver at least 80 us, which is what held uncapped play to 10,000 FPS. Now frames go into images of our own, and only the newest is handed over, just before the refresh it is for. The driver says when each was on the screen (`timing.blood`, from VK_EXT_present_timing), and `beat.blood` learns from that how early they have to be there: about 0.4 ms. Half a refresh of the 2.9 ms is only the wait for a movement to be in a picture at all.
+
+**Enhanced VSync needed four things.** Each took away late frames or let us draw later:
+
+1. Ask the driver about past frames before it is time to draw. It takes up to 0.25 ms, and used to start every frame that much too late.
+2. Count from when a frame should have started, not from when it did. Windows wakes a program up to half a millisecond late.
+3. Keep the GPU awake between frames, as on Linux.
+4. Keep its clocks up, with NVIDIA's Reflex Boost (VK_NV_low_latency2). After three or four seconds of so little work the card went from P0 to P5, its memory from 9,501 to 810 MHz. Then some frames missed their refresh however early they were, up to 128 of 1,200. This takes 94 W instead of 33 W. Uncapped play takes 215 W.
+
+**What is left:**
+
+- **Pixels.** At 1080p they take the RTX 3080 about 12 of the 17 us, close to the most it can fill. Without any other cost that is about 82,000 FPS, so 100,000 needs fewer pixels or a faster card.
+- **p99.9 is the frame for Windows.** The driver only cleans up when something is presented, which takes 1.8 us for each frame drawn since the last time, or 0.4 ms. Presenting from another thread with a queue of its own might hide it.
+
+**What didn't help on Windows:**
+
+- **Sending frames ahead** (`ahead.blood`), which is worth 7% on Linux. Windows does the waiting itself, and slowly: 9,200 FPS and up to 350 ms of lag.
+- **A fence every few frames, or only near the refresh.** Marks alone gave the most FPS and the least lag.
+- **Presenting a hidden picture before the frame for Windows**, to have the clean-up out of the way. The hand-over then took 29 us instead of 395, but 5 to 20 of 1,200 refreshes were repeated instead of 0 or 1, and lag went up.
+- **DLSS** hasn't been tried. It takes far longer than our whole frame.
+
+**Measuring:**
+
+- **Keep the game in front.** Behind another window it gets 6,000 FPS or 30 ms of lag. `tools/ab.py --full` does that. A small window over the game makes no difference.
+- **A swapchain that says when its frames are shown takes two a refresh at most.** So the lag of modes that hand over more, such as tearing or the uncapped play of older builds, can't be measured this way.
+- **Times for torn frames aren't to be trusted.** Some are from before the movement.
+- **The monitor and the mouse are not in these numbers.** They end when the first pixel leaves for the monitor.
 
 ## Memory
 

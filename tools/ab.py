@@ -9,7 +9,8 @@ itself shows how much is noise. The default takes about a minute. More --pairs n
 steady the slowest frames.
 
 On Windows it plays in a small window that never takes the focus. `--full` fills the monitor instead, which is what players get, and
-needs the screen for as long as it runs. `--timed` also follows every frame to the screen, if both builds can.
+needs the screen for as long as it runs. It keeps the game in front, because Windows shows one that another window covers
+late, or not at all. `--timed` also follows every frame to the screen, if both builds can.
 
 It plays a run from tests/runs in a temporary AIM_HOME, so it never touches the player's own.
 """
@@ -25,6 +26,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 WINDOWS = sys.platform == "win32"
@@ -35,12 +37,33 @@ WARM_MS = 1200  # WARM_MS in src/bench.blood
 T95 = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.10, 2.09, 2.09]
 
 
+def keep_in_front(game):
+    """Put the game's window above all others until it stops. Windows does not always give a program that we start the focus."""
+    user = ctypes.windll.user32
+    kind = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+    def look(window, _):
+        owner = ctypes.c_uint32()
+        user.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+        if owner.value == game.pid and user.IsWindowVisible(ctypes.c_void_p(window)):
+            user.SetWindowPos(ctypes.c_void_p(window), ctypes.c_void_p(-1), 0, 0, 0, 0, 3)
+            if user.GetForegroundWindow() != window:
+                user.SetForegroundWindow(ctypes.c_void_p(window))
+        return 1
+
+    while game.poll() is None:
+        user.EnumWindows(kind(look), None)
+        time.sleep(0.25)
+
+
 def play(binary, home, args):
     """One play in a process of its own, like `aim bench`: what every frame and input took, in nanoseconds."""
     begin = int(args.start * 1000)
     words = [binary, "bench-window", "timed" if args.timed else "play", args.run, str(begin), str(begin + WARM_MS + int(args.seconds * 1000)), *args.set, *(["display_mode=fullscreen"] if args.full else [])]
     aside = {"AIM_ASIDE": "1"} if WINDOWS and not args.full else {}
     game = subprocess.Popen(words, stdout=subprocess.PIPE, text=True, env={**os.environ, "AIM_HOME": home, "AIM_SOUND": "null", **aside})
+    if WINDOWS and args.full:
+        threading.Thread(target=keep_in_front, args=[game], daemon=True).start()
     try:
         line = game.stdout.readline()
     finally:
