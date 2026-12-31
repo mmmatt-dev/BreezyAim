@@ -106,7 +106,10 @@ pub struct Window {
     pub dropped: str = ""
     events: Vec<screen.Event>, taken: u64 = 0
     /// When we last looked for input. With `timed`, `landed` keeps that and when it was shown for each frame.
-    pub read: u64 = 0, pub timed: bool = false, pub landed: Vec<(u64, u64)> = []
+    pub read: u64 = 0
+    /// Whether there is a picture, and whether the window has opened to show it.
+    drawn: bool = false, shown: bool = false
+    pub timed: bool = false, pub landed: Vec<(u64, u64)> = []
     /// Whether the driver says when frames are shown, and whether to draw just in time for each refresh.
     pub times: bool = false, pub in_time: bool = false
     beat: screen.linux.Beat = screen.linux.Beat {}, trust: screen.linux.Trust = screen.linux.Trust {}, pub lag: screen.linux.Lag = screen.linux.Lag {}
@@ -123,6 +126,9 @@ pub struct Window {
 // WS_OVERLAPPEDWINDOW and WS_POPUP.
 const STYLE: u32 = 0xcf0000
 const BARE: u64 = 0x80000000
+const VISIBLE: u64 = 0x10000000
+/// The system's colour of text, which is black, plus one.
+const BLACK: u64 = 9
 
 pub fn Window.open(title: str, wide_: u32, high: u32, aside: bool) -> Window needs { Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     // The program's calls into it are only looked up once it is there. See `package.blood`.
@@ -137,7 +143,7 @@ pub fn Window.open(title: str, wide_: u32, high: u32, aside: bool) -> Window nee
     let name = wide("BreezyAim")
     let arrow = Win.cursor(0, 32512)
     // It can be registered already, as in tests.
-    let _ = Win.new_class(Class { answer: Win.on_message(), program: program, name: block.list<u16>(name).raw(), cursor: arrow, icon: Win.icon(program, 1) })
+    let _ = Win.new_class(Class { answer: Win.on_message(), program: program, name: block.list<u16>(name).raw(), cursor: arrow, icon: Win.icon(program, 1), brush: BLACK })
     let size = Box { right: wide_.to_i32(), bottom: high.to_i32() }
     let _ = Win.grow(mut size, STYLE, 0, 0)
     let made = Win.new_window(if aside { 0x08000080 } else { 0 }, name, wide(title), STYLE, std.i32.MIN, std.i32.MIN, size.right - size.left, size.bottom - size.top, 0, 0, program, 0)
@@ -146,7 +152,6 @@ pub fn Window.open(title: str, wide_: u32, high: u32, aside: bool) -> Window nee
     let _ = Win.set_extra(window, -21, inbox.raw())
     let w = Window { window: window, program: program, block: move block, inbox: inbox, mouse: Mouse.open(window)?, aside: aside, events: Vec.with_capacity<screen.Event>(1024) }
     Win.take_drops(window, 1)
-    let _ = Win.show(window, if aside { 4 } else { 5 })
     w.measure()
     w
 }
@@ -223,13 +228,15 @@ pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { Win } {
         let wanted: Option<Display> = if monitor != 0 && monitor.to_u64() <= all.len() { .Some(all[(monitor - 1).to_u64()]) } else { w.display() }
         let .Some(d) = wanted else { return }
         if !w.filling { let _ = Win.placement(w.window, mut w.before) }
-        let _ = Win.set_extra(w.window, -16, BARE | 0x10000000)
+        let _ = Win.set_extra(w.window, -16, BARE | (if w.shown { VISIBLE } else { 0 }))
         // Tell it that its frame changed, and leave its place among other windows.
         let _ = Win.move_to(w.window, 0, d.x, d.y, d.w.to_i32(), d.h.to_i32(), 0x24)
     } else {
-        let _ = Win.set_extra(w.window, -16, STYLE.to_u64() | 0x10000000)
+        let _ = Win.set_extra(w.window, -16, STYLE.to_u64() | (if w.shown { VISIBLE } else { 0 }))
         let _ = Win.place(w.window, w.before)
         let _ = Win.move_to(w.window, 0, 0, 0, 0, 0, 0x27)
+        // WM_SETICON, small and large. A title bar that first comes after full screen has none by itself.
+        for size in 0..2u64 { let _ = Win.usual(w.window, 0x80, size, Win.icon(w.program, 1).to_i64()) }
     }
     w.filling = on
     w.monitor = monitor
@@ -249,6 +256,8 @@ pub fn Window.next(mut w: Window) -> Option<screen.Event> {
 
 /// Read and handle whatever has arrived, waiting up to `ms` for something, or for ever below zero.
 pub fn Window.pump(mut w: Window, ms: i32) needs { Win, std.Unsafe, std.sys.Clock } {
+    // Starting the graphics driver takes a third of a second, and the window would be empty until then.
+    if w.drawn && !w.shown { w.shown = true; let _ = Win.show(w.window, if w.aside { 4 } else { 5 }) }
     let before = w.events.len()
     w.drain()
     if ms == 0 || w.events.len() != before { return }
