@@ -115,7 +115,7 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     scratch.clear()
     let begin_at = if old { address(device, c"vkCmdBeginRenderingKHR")? } else { 0 }
     let end_at = if old { address(device, c"vkCmdEndRenderingKHR")? } else { 0 }
-    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, times: times, sleeps: std.os.target() is .Linux && vendor == NVIDIA, begin_at: begin_at, end_at: end_at, scratch: move scratch }
+    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, times: times, sleeps: vendor == NVIDIA, begin_at: begin_at, end_at: end_at, scratch: move scratch }
 }
 
 /// What a device can be asked for on top of plain Vulkan.

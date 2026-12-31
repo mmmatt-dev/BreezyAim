@@ -112,6 +112,8 @@ pub struct Window {
     beat: screen.linux.Beat = screen.linux.Beat {}, trust: screen.linux.Trust = screen.linux.Trust {}, pub lag: screen.linux.Lag = screen.linux.Lag {}
     /// When uncapped play gives Windows the next frame, or 0, and whether we have looked if the last one was late. The refresh that one was for.
     at: u64 = 0, checked: bool = false, due: u64 = 0
+    /// When the last frame for Windows should have been started, or 0.
+    start: u64 = 0
     /// When to listen to the driver again after it stopped answering.
     again: u64 = 0
     /// The time between refreshes, or 0, and how many frames the driver has yet to answer for.
@@ -298,6 +300,7 @@ fn Window.is_time(mut w: Window, now: u64) -> bool {
 fn Window.gave(mut w: Window, now: u64) {
     w.trust.ask(now)
     w.due = w.beat.target
+    w.start = w.at
     w.at = 0
     w.checked = false
 }

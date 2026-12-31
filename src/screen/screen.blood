@@ -123,8 +123,10 @@ pub fn Window.settle(mut w: Window) needs { System, std.Unsafe, std.sys.Clock } 
 /// Sleep until `at`. Sleeping can overrun by a little, so it watches the clock at the end. Longer costs CPU on
 /// every frame.
 pub fn wait_until(at: u64) needs { std.sys.Clock } {
+    // Windows wakes a program up to half a millisecond late.
+    let early: u64 = if std.os.target() is .Windows { 600000 } else { 60000 }
     let now = std.sys.Clock.now()
-    if at > now + 60000 { std.sys.Clock.sleep(std.time.nanos(at - now - 60000)) }
+    if at > now + early { std.sys.Clock.sleep(std.time.nanos(at - now - early)) }
     while std.sys.Clock.now() < at {}
 }
 

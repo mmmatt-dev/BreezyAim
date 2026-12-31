@@ -60,7 +60,7 @@ pub struct Screen {
     pub waited: u64 = 0
     pub waits: screen.Waits = screen.Waits {}
     /// One if the driver says when frames are shown, and when to look for its next word.
-    timing: Vec<Timing>, heard: Vec<(Sent, u64)> = [], look: u64 = 0
+    timing: Vec<Timing>, awake: Vec<screen.linux.Awake>, heard: Vec<(Sent, u64)> = [], look: u64 = 0
 }
 
 pub fn Screen.open(move gpu: screen.linux.Gpu, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { screen.linux.Vk, screen.linux.Found, Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
@@ -86,8 +86,9 @@ pub fn Screen.open(move gpu: screen.linux.Gpu, sheet_w: u32, sheet_h: u32, sheet
     let free = gpu.fence(0)?
     // An empty list has every frame go to the swapchain.
     let timing: Vec<Timing> = if gpu.times { try { [Timing.open(gpu)?] } catch { screen.Broken { .. } => [] } } else { [] }
+    let awake: Vec<screen.linux.Awake> = if !timing.is_empty() && gpu.sleeps { [screen.linux.Awake.open(gpu)?] } else { [] }
     Screen { gpu: move gpu, paint: move paint, chain: Chain { block: screen.Block.new(16)? }, format: format, mode: picked.0, fast: picked.0, torn: picked.1
-        buffers: move buffers, bodies: move bodies, fences: move fences, free: free, timing: move timing }
+        buffers: move buffers, bodies: move bodies, fences: move fences, free: free, timing: move timing, awake: move awake }
 }
 
 /// The mode that never waits, and the one that can tear. Mailbox shows the newest frame whole. Drivers without it can still
@@ -292,7 +293,8 @@ fn Screen.count(mut s: Screen, mut on: Window, f: u64) needs { std.sys.Clock } {
     s.reads[f] = 0
     if s.late is .Some(l) && l.0 == f {
         s.late = .None
-        on.beat.drew(now.saturating_sub(l.1.read))
+        // From when it should have started. Windows wakes us a little late at times, so allow for that too.
+        on.beat.drew(now.saturating_sub(if on.start != 0 { std.num.min(on.start, l.1.read) } else { l.1.read }))
         s.timing[0].finished(l.1.id, now)
     }
 }
@@ -373,17 +375,21 @@ fn Screen.hear(mut s: Screen, mut on: Window) needs { Timed, std.Unsafe, std.sys
     for f in s.heard { on.saw(f.0, f.1) }
 }
 
+/// How long the driver may take to say when frames were shown.
+const ASKING: u64 = 400000
+
 /// Wait until it is time to draw the next frame, if frames are to be just in time.
-pub fn Screen.turn(mut s: Screen, mut on: Window) needs { Timed, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+pub fn Screen.turn(mut s: Screen, mut on: Window) needs { screen.linux.Vk, Timed, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     if !on.in_time || !s.chain.timed { return }
     let from = std.sys.Clock.now()
     s.hear(mut on)?
     if on.trust.unheard(on.read) { on.trust.lose() }
     if on.trust.blind { on.beat.target = 0; return }
     if on.beat.next(std.sys.Clock.now()) is .Some(at) {
-        screen.wait_until(at)
+        screen.linux.rest(s.awake, at.saturating_sub(ASKING))?
         s.hear(mut on)?
-        if on.beat.behind(std.sys.Clock.now(), on.due) is .Some(later) { screen.wait_until(later) }
+        on.at = on.beat.behind(std.sys.Clock.now(), on.due) ?? at
+        screen.linux.rest(s.awake, on.at)?
     }
     s.waited += std.sys.Clock.now() - from
 }
@@ -405,7 +411,8 @@ fn Screen.hand_over(mut s: Screen, next: u64) needs { screen.linux.Vk } fails { 
 pub fn Screen.close(move s: Screen) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     s.let_go()?
     s.idle()?
-    let Screen { gpu, paint, chain, buffers, fences, free, timing, .. } = move s
+    let Screen { gpu, paint, chain, buffers, fences, free, timing, awake, .. } = move s
+    for a in move awake { screen.linux.Awake.close(move a) }
     for t in move timing { Timing.close(move t) }
     Chain.close(move chain, gpu)
     for f in fences { screen.linux.Vk.destroy_fence(gpu.device, f, .None) }
