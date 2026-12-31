@@ -20,6 +20,7 @@ test "every Vulkan struct is as big as C's" {
     assert std.mem.size_of<CoarseFeatures>() == 32
     assert std.mem.size_of<Features>() == 240
     assert std.mem.size_of<Coarseness>() == 32
+    assert std.mem.size_of<RenderingFeature>() == 24
     assert std.mem.size_of<DeviceInfo>() == 72
     assert std.mem.size_of<SurfaceCaps>() == 52
     assert std.mem.size_of<SurfaceFormat>() == 8
@@ -217,7 +218,7 @@ fn dismiss(move s: Share) needs { screen.C } {
         w.buffers = w.make(display, 1, w.protocols.dmabufs, 3, .None, [0])?
         let clipboard = w.make(display, 1, Wl.data_device(), 1, .Some(DATA_DEVICE), [0])?
         let s = sharing(w)?
-        let g = Gpu { instance: Instance {}, physical: Physical {}, device: Device {}, queue: Queue {}, family: 0, surface: Surface {}, pool: CommandPool {}, memory: MemoryTypes {}, name: "", node: .None, coarse: false, marks: false, sleeps: false, scratch: screen.Block.new(16)? }
+        let g = Gpu { instance: Instance {}, physical: Physical {}, device: Device {}, queue: Queue {}, family: 0, surface: Surface {}, pool: CommandPool {}, memory: MemoryTypes {}, name: "", node: .None, coarse: false, marks: false, sleeps: false, begin_at: 0, end_at: 0, scratch: screen.Block.new(16)? }
         // We ask about the first image, and then making the second fails.
         let asked = make(w.buffers, 1, w.protocols.dmabuf, [0])?
         let _ = Wl.dispatch_to(asked, Wl.on_event(), s.tag, 0)
@@ -426,6 +427,17 @@ test "pixels share a colour only on a device that has the extension as well as t
     // Mesa on an older card.
     assert !shares_colours([other.clone()], yes)
     assert !shares_colours([other, it], CoarseFeatures {})
+}
+
+test "any graphics card beats the CPU, and Vulkan 1.2 is only used where nothing has 1.3" {
+    // The kinds are 1 for integrated, 2 for discrete and 4 for the CPU.
+    let order = [suits(API_1_3, 2, false), suits(API_1_3, 1, false), suits(API_1_2, 2, true), suits(API_1_2, 1, true), suits(API_1_3, 4, false)]
+    for i in 1..order.len() { assert order[i - 1] > order[i] }
+    assert order[4] > 0
+    assert suits(API_1_2, 2, false) == 0 && suits(API_1_2 - 1, 2, true) == 0
+    assert draws_directly([extension("VK_KHR_swapchain"), extension("VK_KHR_dynamic_rendering")])
+    // Not the one that only reads from what it draws to.
+    assert !draws_directly([extension("VK_KHR_swapchain"), extension("VK_KHR_dynamic_rendering_local_read")])
 }
 
 test "dropped files are read from their address" {

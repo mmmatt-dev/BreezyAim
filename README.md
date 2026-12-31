@@ -20,7 +20,7 @@ You don't need an account for either. Select **Snapglide** in the scenario brows
 
 In T3 Code, click **Play** to build and open the game.
 
-Install [Blood](https://github.com/anomalyco/blood#readme) and Clang, put both on your PATH, then run these commands from the project folder. Blood selects the version pinned in `package.blood`. On **macOS**, install the Xcode command line tools. On **Linux**, you'll need x86-64, Wayland, Vulkan 1.3 and the [system libraries](docs/development.md#build-and-test). **Windows** has [its own build steps](docs/development.md#the-windows-version).
+Install [Blood](https://github.com/anomalyco/blood#readme) and Clang, put both on your PATH, then run these commands from the project folder. Blood selects the version pinned in `package.blood`. On **macOS**, install the Xcode command line tools. On **Linux**, you'll need x86-64, Wayland, Vulkan 1.3 (or 1.2 with `VK_KHR_dynamic_rendering`) and the [system libraries](docs/development.md#build-and-test). **Windows** has [its own build steps](docs/development.md#the-windows-version).
 
 ```sh
 blood pkg fetch

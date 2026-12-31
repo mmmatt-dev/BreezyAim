@@ -1,4 +1,4 @@
-/// Vulkan 1.3 as libvulkan exports it: only the calls and structs this renderer uses.
+/// Vulkan 1.3, or 1.2 with dynamic rendering, as libvulkan exports it: only the calls and structs this renderer uses.
 /// Struct fields keep Vulkan's order. Defaults fill in the type tag and everything we never set, and a
 /// pointer that is always null here is a plain `u64 = 0`. `vulkan_tests.blood` checks the sizes.
 namespace screen.linux
@@ -35,6 +35,7 @@ pub const TIMEOUT: i32 = 2
 pub const NOT_READY: i32 = 1
 pub const SUBOPTIMAL: i32 = 1000001003
 pub const OUT_OF_DATE: i32 = -1000001004
+pub const API_1_2: u32 = 0x402000
 pub const API_1_3: u32 = 0x403000
 pub const RGBA8: u32 = 37
 pub const BGRA8: u32 = 44
@@ -112,7 +113,9 @@ pub const TILING_MODIFIER: u32 = 1000158000
 @derive(Copy) @repr(C) pub struct Coarseness { s: u32 = 1000226001, next: u64 = 0, size: Extent, combine: [u32; 2] = [0; 2] }
 /// VkPhysicalDeviceVulkan13Features. The 15 switches in order; `rendering` is number 13.
 @repr(C) pub struct Features13 { s: u32 = 53, next: u64 = 0, before: [u32; 12] = [0; 12], rendering: u32 = 0, after: [u32; 2] = [0; 2] }
-@repr(C) pub struct DeviceInfo { s: u32 = 3, next: std.ffi.Ptr<Features13>, flags: u32 = 0, queue_count: u32 = 1, queues: std.ffi.Ptr<QueueInfo>, layer_count: u32 = 0, layers: u64 = 0, ext_count: u32, exts: std.ffi.Ptr<u64>, features: u64 = 0 }
+/// VkPhysicalDeviceDynamicRenderingFeatures, which says the same to a device with only Vulkan 1.2.
+@derive(Copy) @repr(C) pub struct RenderingFeature { s: u32 = 1000044003, next: u64 = 0, rendering: u32 = 0 }
+@repr(C) pub struct DeviceInfo { s: u32 = 3, next: u64, flags: u32 = 0, queue_count: u32 = 1, queues: std.ffi.Ptr<QueueInfo>, layer_count: u32 = 0, layers: u64 = 0, ext_count: u32, exts: std.ffi.Ptr<u64>, features: u64 = 0 }
 
 // Swapchain.
 @derive(Copy) @repr(C) pub struct SurfaceCaps { min_images: u32 = 0, max_images: u32 = 0, now: Extent = Extent {}, min: Extent = Extent {}, max: Extent = Extent {}, layers: u32 = 0, transforms: u32 = 0, transform: u32 = 0, alphas: u32 = 0, usage: u32 = 0 }
@@ -282,6 +285,9 @@ pub extern service Vk {
     fn wait_for(c: Commands, from: u32, to: u32, flags: u32, n: u32, memory: MemoryBarrier, m: u32, buffers: Option<std.ffi.Ptr<u8>>, count: u32, images: Option<std.ffi.Ptr<u8>>) = "vkCmdPipelineBarrier"
     fn begin_rendering(c: Commands, info: Rendering) = "vkCmdBeginRendering"
     fn end_rendering(c: Commands) = "vkCmdEndRendering"
+    /// The same two on Vulkan 1.2, at the addresses that `find` gives.
+    @indirect fn begin_rendering_at(fp: u64, c: Commands, info: Rendering)
+    @indirect fn end_rendering_at(fp: u64, c: Commands)
     fn bind_pipeline(c: Commands, point: u32, p: Pipeline) = "vkCmdBindPipeline"
     fn bind_set(c: Commands, point: u32, l: PipelineLayout, first: u32, n: u32, @ptr sets: [DescriptorSet], m: u32, offsets: Option<std.ffi.Ptr<u8>>) = "vkCmdBindDescriptorSets"
     fn bind_vertices(c: Commands, first: u32, n: u32, @ptr b: [Buffer], @ptr offsets: [u64]) = "vkCmdBindVertexBuffers"
