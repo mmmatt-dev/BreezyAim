@@ -12,7 +12,8 @@ fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Va
 
 /// A new empty library.
 fn fresh(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let home = "${std.sys.temp_dir()}/aim-test-${std.sys.Process.pid()}-$name"
+    // Windows takes these slashes too, and tests can put the path in JSON as it is.
+    let home = "${std.sys.temp_dir().replace("\\", "/")}/aim-test-${std.sys.Process.pid()}-$name"
     if std.sys.Fs.exists(home)? { std.sys.Fs.remove_tree(home)? }
     std.sys.Fs.make_dir_all(home)?
     home
