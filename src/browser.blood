@@ -183,6 +183,7 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     if entries[at].wall.is_some() {
         for general in [false, true] { out.push(tuning_tab(general)) }
     }
+    for b in tag_chips(entries[at]) { out.push(area(b.act, b.x, b.y, b.w, b.h)) }
     if wall {
         out.push(area(.FireMode, 456.0, setup_top(3), 114.0, SETUP_STEP))
         out.push(area(.Wobble, 456.0, setup_top(4), 114.0, SETUP_STEP))
@@ -394,11 +395,26 @@ fn Canvas.info_tip(mut c: Canvas, e: Entry, b: Button) {
     c.note(29.0, row + 2.0, "Click to see how to play it", t.second)
 }
 
+/// The tags of a scenario, below its name. Clicking one searches for it.
+fn tag_chips(e: Entry) -> Vec<Button> {
+    let out: Vec<Button> = []
+    let x = 397.0
+    let tags = (e.base.about ?? About {}).tag_list()
+    for i in 0..tags.len() {
+        let label = cut(ascii(tags[i]), 20)
+        let w = width(BODY, label, NOTE) + 10.0
+        if x + w > 567.0 { break }
+        out.push(Button { act: .Tag { n: i }, x: x, y: if e.base.based_on.is_some() { 82.0 } else { 75.0 }, w: w, h: 11.0, label: label })
+        x += w + 4.0
+    }
+    out
+}
+
 fn tuning_tab(general: bool) -> Button {
     area(.Tuning { general: general }, if general { 454.0 } else { 397.0 }, 90.0, 53.0, 18.0)
 }
 
-fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
+fn Canvas.setup_panel(mut c: Canvas, s: Shelf, e: Entry, hot: Act, error: str) {
     let t = c.t
     if e.base.based_on is .Some(parent) { c.fit_note(397.0, 41.0, 170.0, "Adjusted from ${cut(ascii(parent), 34)}", t.muted) }
     let name = cut(e.name, 38)
@@ -411,6 +427,7 @@ fn Canvas.setup_panel(mut c: Canvas, e: Entry, hot: Act, error: str) {
             c.note_to(567.0, if e.base.based_on.is_some() { 74.0 } else { 63.0 }, "Breezy", t.main)
         }
     }
+    if error.is_empty() && e.problem.is_empty() { for b in tag_chips(e) { c.chip(b, b.label, hot, s.query == b.label) } }
     if e.wall.is_some() {
         c.chip(tuning_tab(false), "Wall", hot, !e.general)
         c.chip(tuning_tab(true), "General", hot, e.general)
@@ -512,7 +529,7 @@ fn Game.paint_browser(mut g: Game, entries: Vec<Entry>, at: u64, hot: Act, ed: E
         g.canvas.buttons(behind, .None, .None)
     }
     g.canvas.browser_scores(g.shelf, e, hot)
-    g.canvas.setup_panel(e, hot, if g.shelf.overlay == .List { error } else { "" })
+    g.canvas.setup_panel(g.shelf, e, hot, if g.shelf.overlay == .List { error } else { "" })
     if g.shelf.overlay == .List && error.is_empty() && !g.shelf.note.is_empty() { g.canvas.fit_note(397.0, 277.0, 170.0, ascii(g.shelf.note), g.canvas.t.main) }
     if g.shelf.overlay != .List { g.canvas.group_dialog(g.shelf, e, buttons, hot, error) }
     g.canvas.buttons(buttons, hot, .None)
@@ -847,6 +864,14 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
             .Apply => { return .Play { at: at } }
             .Info { n } => { return .Info { at: n } }
             .Section { n } => { at = g.shelf.turn_to(entries, at, visible, n) }
+            .Tag { n } => {
+                // Again to clear it.
+                let tag = tag_chips(entries[at])[n].label.clone()
+                let same = g.shelf.query == tag
+                g.shelf.select(0)
+                if !same { g.shelf.query = move tag }
+                g.shelf.open = entries[at].section(g.shelf.by_level)
+            }
             .ListBy { level } => {
                 g.shelf.by_level = level
                 g.shelf.open = entries[at].section(level)

@@ -13,6 +13,8 @@ test "a link to a built-in scenario carries its exact tuning and seed" {
             Setup { racing_line: .Some(true), speed: 33.333333333333336 }]
         for base in breezy_bench() {
             for setup in setups {
+                // Still targets have no racing line.
+                if setup.racing_line.is_some() && !base.foreseen() { continue }
                 for seed in [Option<u64>.None, Option<u64>.Some(0), Option<u64>.Some(std.u64.MAX)] {
                     let link = o.share_scenario(base, setup, seed)?
                     for from in [link.clone(), link.replace("$SITE/s/", SCENARIO_LINK)] {

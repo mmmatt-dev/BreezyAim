@@ -69,7 +69,7 @@ For a question like “Do I over-aim when the target turns?”, start with `tech
 
 ## Launching and tuning scenarios
 
-Use a name from `./aim list` in place of NAME. Use `Snapglide` for the original in the Breezy group, or `Snapglide Novice`, `Snapglide Easy` or `Snapglide Hard` for the other groups. `Swiftglide` and `Slowglide`, the fast and slow speed matching drills, have the same four levels.
+Use a name from `./aim list` in place of NAME. Use `Snapglide` for the original in the Breezy group, or `Snapglide Novice`, `Snapglide Easy` or `Snapglide Hard` for the other groups. `Swiftglide` and `Slowglide`, the fast and slow speed matching drills, have the same four levels. So do `Shortsnap`, `Midsnap` and `Widesnap`, the static flicks.
 
 ```sh
 ./aim
@@ -113,7 +113,7 @@ Wall scenarios accept `--targets 5 --hits 3 --mode switching --wobble` with `pla
 
 Browser preferences set by `tune` do not change the defaults for `play` or `simulate`. Pass overrides explicitly. See [playing BreezyAim](playing.md) for details.
 
-Run `./aim guide Snapglide`, `Swiftglide` or `Slowglide`, or call `scenario_guide`, to read the demonstration clips, including the seed, start and end time of each. Add `--open` or set `open` to true to watch the demonstration.
+Run `./aim guide NAME` with any built-in scenario, such as `Snapglide` or `Widesnap`, or call `scenario_guide`, to read the demonstration clips, including the seed, start and end time of each. Add `--open` or set `open` to true to watch the demonstration.
 
 ## Making your own scenario
 
@@ -155,6 +155,8 @@ This target strafes, sometimes stops and sometimes dashes, while it drifts up an
 ```
 
 Distances are centimetres in the game's world, so `near` and `far` of 1000 put the target 10 m away. `pattern` has up to three tracks that run at once, and each `way` can be `sideways`, `vertical`, `depth`, `ground` or `air`. `ground` goes sideways, nearer and further in one movement, the way people walk, so diagonals are as fast as going straight. `air` does the same sideways and up and down. `limit` is how far the target may go from the middle, with `high` for up and down in the air. Leave it out for no limit. `depth` and `ground` stay between `near` and `far`. A `ground` track can also have `towards` and `away`, which are how fast it goes those ways compared with sideways. Targets face you, so use `"away": 0.9` for a game where walking backwards is 10% slower.
+
+To describe the scenario, add `"about": {"description": "...", "moves": "...", "technique": "...", "tags": "Static, Clicking"}`. All four are optional text and don't change how it plays. `tags` are separated by commas and shown in the scenario browser, where players can click one to list every scenario that has it.
 
 Each track has up to eight moves. When one ends, the next is picked by chance from those that are allowed. `[4, 6]` means a new number between 4 and 6 each time, and a single number is always the same.
 

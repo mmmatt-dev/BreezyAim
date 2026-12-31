@@ -3,7 +3,17 @@ namespace aim
 
 /// What the player reads. Changing it never affects scores.
 @derive(std.Json, Eq)
-struct About { description: str = "", moves: str = "", technique: str = "" }
+struct About {
+    description: str = "", moves: str = "", technique: str = ""
+    /// What kind of scenario it is, such as "Static, Clicking". The browser shows and finds these. Text, because the website takes nothing else here.
+    @std.Json(omit_empty: true) tags: str = ""
+}
+
+fn About.tag_list(a: About) -> Vec<str> {
+    let out: Vec<str> = []
+    for tag in a.tags.split(",") { if !tag.trim().is_empty() { out.push(tag.trim()) } }
+    out
+}
 
 /// Fields stay in alphabetical order: IDs hash this JSON with sorted keys.
 @derive(std.Json)
@@ -138,7 +148,7 @@ const TINY: f64 = 0.000001
 const HUGE: f64 = 100000.0
 
 /// What a scenario file of the player's own can say. Anything else is probably a typing mistake.
-const SHEET_KEYS: str = "about description moves technique far height id name near pattern radius seconds high limit way accel angle blink chance curve dodge during most next side speed turn go towards away health targets count gap wide respawn delay lifetime weapon ammo damage fires jam miss rate refill reload score accuracy by each movement mode metric bonus window_ms min_cm"
+const SHEET_KEYS: str = "about description moves technique tags far height id name near pattern radius seconds high limit way accel angle blink chance curve dodge during most next side speed turn go towards away health targets count gap wide respawn delay lifetime weapon ammo damage fires jam miss rate refill reload score accuracy by each movement mode metric bonus window_ms min_cm"
 
 /// A scenario of the newer kind, without the numbers that only the older one uses.
 fn definition(s: Scenario) -> str {
@@ -187,7 +197,7 @@ fn read_sheet(raw: [u8]) -> Scenario fails { Problem } {
     if s.name.len() > MOST_NAME || !printable(s.name) { refuse("The scenario's name must be plain text of at most $MOST_NAME bytes")? }
     if s.id is .Some(id) && (id.is_empty() || id.len() > MOST_ID || !printable(id)) { refuse("The scenario's ID must be plain text of at most $MOST_ID bytes")? }
     if s.based_on is .Some(parent) && (parent.len() > MOST_NAME || !printable(parent)) { refuse("based_on must be plain text of at most $MOST_NAME bytes")? }
-    if s.about is .Some(a) { if std.num.max(a.description.len(), std.num.max(a.moves.len(), a.technique.len())) > MOST_ABOUT { refuse("Keep each part of about under $MOST_ABOUT bytes")? } }
+    if s.about is .Some(a) { if std.num.max(a.description.len(), std.num.max(a.moves.len(), std.num.max(a.technique.len(), a.tags.len()))) > MOST_ABOUT { refuse("Keep each part of about under $MOST_ABOUT bytes")? } }
     if s.setup.is_none() && s.pattern.is_empty() {
         if s.targets.is_none() { refuse("Give the scenario a pattern, or targets that stand still")? }
         s.speed = whole(0)

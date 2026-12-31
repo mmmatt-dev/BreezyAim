@@ -338,19 +338,25 @@ fn Canvas.health(mut c: Canvas, x: f64, y: f64, half: f64, health: f64) {
 /// The most shots that get a block each. A bigger magazine is one bar.
 const MOST_BLOCKS: f64 = 12.0
 
-/// What is left in the gun, in the bottom right corner and `up` from the edge, out of the way of aiming. It fills up
-/// again during a reload.
-fn Canvas.magazine(mut c: Canvas, run: Run, opacity: u32, up: f64) {
+/// What is left in the gun, as a number and a bar. It sits far enough below the crosshair to leave aiming clear, and near
+/// enough to see without looking away. The bar fills up again during a reload.
+fn Canvas.magazine(mut c: Canvas, run: Run, opacity: u32) {
     let d = c.d
-    let wide = 132.0 * d
-    let high = 12.0 * d
-    let left = std.f64.floor(c.w - 26.0 * d - wide)
-    let top = std.f64.floor(c.h - up - high)
+    let wide = 92.0 * d
+    let high = 8.0 * d
     let wait = run.gun.ready.to_f64() - (run.score.elapsed * MS).to_f64()
     let part = if run.gun.reloading { 1.0 - wait / run.reload.to_f64() } else { run.gun.rounds / run.magazine }
     let blocks = if run.magazine > MOST_BLOCKS { 1.0 } else { std.f64.max(1.0, std.f64.ceil(run.magazine)) }
     let step = wide / blocks
+    // A beam has seconds left instead of shots.
+    let count = if run.gun.reloading { "0" } else { "${std.f64.ceil(std.f64.max(0.0, run.gun.rounds)).to_u64()}" }
+    let size = 3.0 * d
+    let gap = 8.0 * d
+    let words = width(LOUD, count, size)
+    let left = std.f64.floor((c.w - words - gap - wide) / 2.0 + words + gap)
+    let top = std.f64.floor(c.h * 0.7)
     c.opacity = opacity
+    c.label(left - gap - words, top + high / 2.0 - 4.0 * size, count, size, if run.gun.reloading { c.t.main } else { WHITE })
     c.fill(left - 2.0 * d, top - 2.0 * d, wide + 4.0 * d, high + 4.0 * d, DARK)
     for i in 0..blocks.to_u64() {
         let x = left + step * i.to_f64()

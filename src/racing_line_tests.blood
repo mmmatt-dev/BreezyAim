@@ -61,7 +61,7 @@ test "a racing line has scores of its own and never changes the run" {
 }
 
 test "only tracking scenarios with a known path have a racing line" {
-    for s in breezy_bench() { assert s.foreseen() }
+    for s in breezy_bench() { assert s.foreseen() == s.targets.is_none() }
     let base = breezy_bench()[0].clone()
     let dodges = base.clone()
     dodges.pattern[0].moves[0].dodge = 0.3

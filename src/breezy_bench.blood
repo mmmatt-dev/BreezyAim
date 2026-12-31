@@ -16,9 +16,10 @@ fn breezy_bench() -> Vec<Scenario> {
     let base = Scenario { name: "Snapglide", id: .Some("snapglide"), verified: .Some(true),
         radius: whole(16), near: whole(1000), far: whole(1000), height: real(0.0),
         score: .Some(Scoring { by: "time", each: 31.5 }), pattern: [horizontal, vertical],
-        about: .Some(About { description: "Match the ball through sweeping turns and straight runs.", moves: "Sweeps and straight runs", technique: "Flick to smoothness, Tension management" }) }
+        about: .Some(About { description: "Match the ball through sweeping turns and straight runs.", moves: "Sweeps and straight runs", technique: "Flick to smoothness, Tension management", tags: "Tracking" }) }
     let all = ladder(base, [("Novice", Setup { size: 150.0, speed: 60.0 }), ("Easy", Setup { size: 120.0, speed: 90.0, acceleration: 85.0 }), ("Hard", Setup { size: 85.0, speed: 105.0, acceleration: 110.0 })])
     for s in speed_matching() { all.push(s.clone()) }
+    for s in static_flicks() { all.push(s.clone()) }
     all
 }
 
@@ -37,11 +38,11 @@ fn ladder(base: Scenario, levels: [(str, Setup); 3]) -> Vec<Scenario> {
 fn speed_matching() -> Vec<Scenario> {
     let fast = Scenario { name: "Swiftglide", id: .Some("swiftglide"), verified: .Some(true), radius: whole(22), near: whole(1000), far: whole(1000), height: real(0.0),
         score: .Some(Scoring { by: "time", each: 31.5 }),
-        about: .Some(About { description: "Stay with a fast ball as it speeds up and slows down.", moves: "Long, fast sweeps", technique: "Speed matching, Smoothness" }),
+        about: .Some(About { description: "Stay with a fast ball as it speeds up and slows down.", moves: "Long, fast sweeps", technique: "Speed matching, Smoothness", tags: "Tracking" }),
         pattern: [changing_pace(1000.0, 1957.0, [span(747.0, 933.0), span(1093.0, 1307.0), span(400.0, 560.0)], [span(0.75, 1.275), span(0.6, 0.975), span(0.6, 0.975)]),
             Track { way: "vertical", limit: 300.0, moves: [Move { name: "Rise and fall", turn: 0.6, speed: span(120.0, 320.0), seconds: span(0.825, 1.5), accel: 622.0 }] }] }
     let slow = Scenario { name: "Slowglide", id: .Some("slowglide"), radius: whole(7),
-        about: .Some(About { description: "Stay with a small, slow ball as it speeds up and slows down.", moves: "Long, slow sweeps", technique: "Speed matching, Smoothness" }),
+        about: .Some(About { description: "Stay with a small, slow ball as it speeds up and slows down.", moves: "Long, slow sweeps", technique: "Speed matching, Smoothness", tags: "Tracking" }),
         pattern: [changing_pace(500.0, 427.0, [span(173.0, 227.0), span(280.0, 347.0), span(80.0, 127.0)], [span(1.05, 1.8), span(0.825, 1.35), span(0.825, 1.35)]),
             Track { way: "vertical", limit: 180.0, moves: [Move { name: "Rise and fall", turn: 0.6, speed: span(33.0, 87.0), seconds: span(1.2, 2.25), accel: 159.0 }] }], ..fast.clone() }
     let all = ladder(fast, [("Novice", Setup { size: 120.0, speed: 52.0 }), ("Easy", Setup { size: 109.0, speed: 75.0 }), ("Hard", Setup { size: 88.0, speed: 110.0 })])
@@ -56,6 +57,29 @@ fn changing_pace(limit: f64, accel: f64, speeds: [Span; 3], seconds: [Span; 3]) 
         Move { name: "Speed up", chance: 30.0, turn: 0.0, most: 1, speed: speeds[1], seconds: seconds[1], accel: accel },
         Move { name: "Slow down", chance: 30.0, turn: 0.0, most: 1, speed: speeds[2], seconds: seconds[2], accel: accel }
     ] }
+}
+
+/// The same drill at three distances. Four still targets keep `gap` apart, so the nearest one is always a real flick away.
+/// The next ones appear once the player has left. Levels only change the size of the targets.
+fn static_flicks() -> Vec<Scenario> {
+    let short = Scenario { name: "Shortsnap", id: .Some("shortsnap"), verified: .Some(true), radius: real(7.2), near: whole(1000), far: whole(1000), height: real(0.0),
+        speed: whole(0), chance: whole(0), health: .Some(whole(100)),
+        targets: .Some(Group { count: 4, wide: 105.0, high: 79.0, gap: 36.5, respawn: 0.15 }),
+        // A kill wins back an earlier miss, so only several misses close together force a reload.
+        weapon: .Some(Weapon { fires: "click", rate: 12.0, ammo: 4.0, refill: .Some(2.0), reload: 1.0 }),
+        score: .Some(Scoring { by: "kills", each: 100.0 }),
+        about: .Some(About { description: "Flick between targets close together. Stop cleanly, click and go.", moves: "None", technique: "Flicking, Departure timing", tags: "Static, Clicking" }) }
+    let middle = Scenario { name: "Midsnap", id: .Some("midsnap"), radius: whole(12),
+        targets: .Some(Group { count: 4, wide: 349.0, high: 175.0, gap: 148.0, respawn: 0.2 }),
+        about: .Some(About { description: "Flick between targets at medium range. Land close, then finish with one small movement.", moves: "None", technique: "Flicking, Microadjustment", tags: "Static, Clicking" }), ..short.clone() }
+    let far = Scenario { name: "Widesnap", id: .Some("widesnap"), radius: real(15.5),
+        targets: .Some(Group { count: 4, wide: 628.0, high: 314.0, gap: 280.0, respawn: 0.25 }),
+        about: .Some(About { description: "Flick between targets far apart. Move fast, then ease off as you land.", moves: "None", technique: "Flicking, Tension management, Target selection", tags: "Static, Clicking" }), ..short.clone() }
+    let all: Vec<Scenario> = []
+    for base in [short, middle, far] {
+        for s in ladder(base, [("Novice", Setup { size: 167.0 }), ("Easy", Setup { size: 133.0 }), ("Hard", Setup { size: 75.0 })]) { all.push(s.clone()) }
+    }
+    all
 }
 
 /// Keep the original playtest score and tuning keys private to serialisation.

@@ -246,12 +246,12 @@ test "Breezy groups separate Snapglide levels and retain playtest records" {
         assert groups.len() == names.len()
         for i in 0..names.len() {
             assert groups[i].name == names[i]
-            assert groups[i].members.len() == 3 && groups[i].members[0] == list.entries[order[i]].key
+            assert groups[i].members.len() == 6 && groups[i].members[0] == list.entries[order[i]].key
         }
         let keys = ["72f0a65b878bfc41d309", "21bee767d45651270f23", "165cd468dde5f5c4e309", "ffd636ff70e60ed25c9e"]
         // Runs from when speed changed their length. The same length still finds those scores.
         let lengths = [60.0f64, 100.0, 66.667, 57.143]
-        assert list.entries.len() == keys.len() + speed_matching().len()
+        assert list.entries.len() == keys.len() + speed_matching().len() + static_flicks().len()
         for i in 0..keys.len() {
             let e = list.entries[i]
             assert e.base.builtin() && e.base.verified == .Some(true) && e.first == 0
@@ -302,6 +302,47 @@ test "saved Breezy Bench splits without replacing player groups" {
         old.toggle("id snapglide")
         store_groups(home, [old, custom])?
         assert collections(home)?.len() == 2
+    }
+}
+
+test "static flicks stand still, and only the target size changes between levels" {
+    let all = static_flicks()
+    let groups = breezy_groups()
+    assert all.len() == 12
+    for n in 0..12 {
+        let s = all[n].clone()
+        assert s.builtin() && s.has_guide() && (s.about ?? About {}).tag_list() == ["Static", "Clicking"]
+        assert groups[[2u64, 0, 1, 3][n % 4]].members.contains(s.member_key())
+        let run = Run.new(make_rules(s, s.defaults(), 7, Look.defaults())?.engine())
+        assert run.still && run.foes.len() == 4 && run.magazine == 4.0
+        let normal = all[n - n % 4].clone()
+        assert s.targets == normal.targets && s.weapon == normal.weapon
+    }
+    // Normal, Novice, Easy, Hard.
+    for k in [0u64, 4, 8] {
+        let sizes: Vec<f64> = []
+        for i in 0..4u64 { sizes.push(all[k + i].radius.value * all[k + i].defaults().size) }
+        assert sizes[1] > sizes[2] && sizes[2] > sizes[0] && sizes[0] > sizes[3]
+    }
+}
+
+test "saved Breezy groups gain newer scenarios unless the player changed them" {
+    provide { std.sys.Host } {
+        let home = fresh("newer-members")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        let saved = breezy_groups()
+        for i in 0..saved.len() { while saved[i].members.len() > FIRST_MEMBERS { let _ = saved[i].members.pop()? } }
+        saved.insert(1, Collection { name: "Practice", members: ["id snapglide"] })?
+        store_groups(home, saved)?
+        let now = collections(home)?
+        assert now.len() == 5 && now[1].members.len() == 1
+        for g in breezy_groups() { assert now.any({ n => n.name == g.name && n.members == g.members }) }
+        // Taking the new ones out of one group sticks, and so does any other edit.
+        store_groups(home, [now[0].clone(), now[1].clone(), now[2].clone(), saved[3].clone(), now[4].clone()])?
+        assert collections(home)?[3].members.len() == FIRST_MEMBERS
+        saved[0].toggle("id snapglide-novice")
+        store_groups(home, saved)?
+        assert collections(home)?[2].members.len() == FIRST_MEMBERS
     }
 }
 

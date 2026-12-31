@@ -16,7 +16,7 @@ const MOST_SCENARIO = 64 * 1024
 /** Built-in scenarios in a link to a group. The game has the same limit. */
 const MOST_LISTED = 24
 
-interface About { description?: string, moves?: string, technique?: string }
+interface About { description?: string, moves?: string, technique?: string, tags?: string }
 interface Setup { [name: string]: unknown }
 interface Scenario { name: string, about: About, seconds: number, setup: Setup }
 
@@ -93,7 +93,7 @@ export async function scenarioPage(id: string, url: URL, env: Env) {
         return page(title, `<p>${from}.</p>${text && `<p>${escape(text)}</p>`}
 <p>${actions('scenario', id, query)}${ours ? '' : `<a class="button" href="/api/scenarios/${id}">Save the file</a>`}</p>
 <p>The game shows what this is and asks before it adds or changes anything. ${NEEDS}</p>
-<h2>${tuned ? 'This variant' : 'Setup'}</h2><table>${[...rows, ...about.moves ? [['Moves', about.moves]] : [], ...about.technique ? [['Practises', about.technique]] : []]
+<h2>${tuned ? 'This variant' : 'Setup'}</h2><table>${[...rows, ...about.moves ? [['Moves', about.moves]] : [], ...about.technique ? [['Practises', about.technique]] : [], ...about.tags ? [['Tags', about.tags]] : []]
             .map(([label, value]) => `<tr><th scope="row">${label}</th><td>${escape(value!)}</td></tr>`).join('')}</table>
 ${tuned ? '<p>Percentages are of the original. Each variant keeps its own scores.</p>' : ''}${seeded ? '<p>With the same seed, the targets move the same way for everyone.</p>' : ''}`, 200,
             ours ? { 'cache-control': 'public, max-age=300' } : {}, (ours && !query ? '' : '<meta name="robots" content="noindex">') + social(url.origin, `/s/${id}${query}`, title, escape(preview)) + COUNTED)
