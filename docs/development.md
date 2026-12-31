@@ -11,7 +11,7 @@ Use Clang and [Blood](https://github.com/anomalyco/blood#readme) on one of these
 
 Put `$HOME/.blood/bin` on your PATH after running the official installer. Play and Play in browser both use `blood` from PATH. Blood reads each worktree's `package.blood` and downloads the pinned compiler if needed.
 
-Run `blood update --check` to check for a newer release and `blood update` to install it as your default. The project pin stays in place until you [upgrade the project](../AGENTS.md#keep-blood-up-to-date).
+Run `blood update --check` to check for a newer release and `blood update` to install it as your default. The project pin stays in place until you change it in `package.blood`.
 
 ```sh
 blood pkg fetch
