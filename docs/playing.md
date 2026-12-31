@@ -60,7 +60,7 @@ On the **Wall** tab, set **Targets** (1 to 12), **Target size** as a percentage,
 
 ## Movement drills
 
-In scenarios with [movement scoring](agents.md#movement-scoring), use **WASD** to move relative to your view. Amber rails mark the boundary. The square at the lower left shows your position and facing. The scorecard shows total distance and how much you covered while hitting.
+In scenarios with [movement scoring](agents.md#movement-scoring), use **WASD** to move relative to your view. Amber rails mark the boundary. The scorecard shows total distance and how much you covered while hitting.
 
 Turn at least 90 degrees. The HUD counts qualifying turns. Holding two opposite keys cancels movement along that axis.
 
@@ -154,7 +154,7 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
   - **Target** has a colour, another for while you're on it, and three finishes. It starts ice and turns blue. The on-target colour can be off. **Health bars** can show always, only once a target is hurt, or never. Targets that stand still have none unless you turn on **Static health bars**.
   - **Crosshair** shows magnified previews off and on target, even while paused. Choose a dot, cross or circle (with or without a centre dot), Small +, Plus or T. Small + has fixed three-pixel arms. Plus lets you adjust their length. Cross and T let you set the gap. You can change thickness, colour, on-target colour and outline colour for every style. It starts green with a black outline, and the outline can be off.
   - **Sound** lets you choose and preview single hits, tracking and kills independently. The tracking rate runs from 1 to 40 hits per second and only changes the audio.
-- **Interface** sets the menu theme, menu size and HUD. **Splat** uses the logo's pink and green, and there are eight more themes. In the CLI, use `--accent`. A dark custom colour is lightened so that you can read the menus. You can hide the timer, score, progress bar, FPS meter or off-screen target marker, and [move and resize the HUD](#moving-the-hud).
+- **Interface** sets the menu theme, menu size and HUD. **Splat** uses the logo's pink and green, and there are eight more themes. In the CLI, use `--accent`. A dark custom colour is lightened so that you can read the menus. You can hide the timer, progress bar, FPS meter or off-screen target marker, and [move and resize the HUD](#moving-the-hud).
 - **Video** switches between windowed and borderless fullscreen, picks the monitor and decides how frames are timed. Changes show at once and **Cancel** undoes them. To compare the settings on your own computer, run `./aim bench --suite modes`.
   - **Balanced** selects Enhanced VSync. **Uncapped** removes the frame limit and disables Enhanced VSync and tearing. **Low lag** asks for fullscreen tearing on Linux and Windows with no frame cap. If a Windows graphics driver doesn't offer it, Low lag draws the same way as Uncapped. Hover over a row or select it with the arrow keys for help. A lightning bolt marks settings that affect lag.
   - **Enhanced VSync** draws one frame for each refresh, as late as it can while still making it. It times how long your PC takes to draw and learns how much your desktop needs on top, so there is nothing to tune. The picture never tears, it has less lag than ordinary VSync, and it uses far less CPU and GPU than an uncapped game. If a frame is slow to draw or something else on the desktop moves, a refresh can repeat the last frame. It needs a desktop that reports when frames appear. Without that it is ordinary VSync. On a Mac it only matters in full screen, where it starts on and is the same as VSync. Without it the picture tears there. A window never tears on a Mac.
@@ -177,11 +177,11 @@ Replays always use your current Video, menu size and key settings.
 
 ### Moving the HUD
 
-Choose **Settings → Interface → Move HUD**, or press **H** on that page, then drag the timer, score, progress bar, FPS meter, ammo, movement map and warnings to where you want them. From the pause menu, the editor shows your own run behind them.
+Choose **Settings → Interface → Move HUD**, or press **H** on that page, then drag the timer, progress bar, FPS meter, ammo and warnings to where you want them. From the pause menu, the editor shows your own run behind them.
 
-![The HUD editor, with the ammo selected below the crosshair and a panel to show, hide and resize each widget](images/hud-layout.png)
+![The HUD editor, with the ammo selected at the bottom of the screen and a panel to show, hide and resize each widget](images/hud-layout.png)
 
-- Widgets snap to the middle of the screen, to each other and to their usual places. Drop the timer on the score to put them on one line.
+- Widgets snap to the middle of the screen, to each other and to their usual places.
 - Scroll over a widget or use the slider to make it 50% to 300% of its usual size. **HUD size** still changes all the text at once.
 - The switches hide widgets. Warnings can't be hidden.
 - **Tab** picks the next widget and the arrow keys move it a pixel, or ten with **Shift**. **R** puts it back in its usual place.

@@ -73,7 +73,7 @@ test "a HUD kept from the last picture looks like a new one" {
     assert redraws(mut g, run)
     g.pace.text = "240 FPS  INPUT LAG 2.6 MS\nFRAME TIME 0.31 MS (P99)  WAIT 3.95 MS"
     assert redraws(mut g, run)
-    for at in [SHOW_TIME, SHOW_SCORE, SHOW_PROGRESS, FPS_METER, ACCENT] {
+    for at in [SHOW_TIME, SHOW_PROGRESS, FPS_METER, ACCENT] {
         g.look.choices[at] = 1
         g.canvas.t = Skin.new(g.look.choices[ACCENT])
         assert redraws(mut g, run)
@@ -123,7 +123,7 @@ test "a run is drawn again whenever something in its picture changes, and only t
             3 => { run.target.pitch += 0.01 }
             4 => { run.target.radius *= 1.5 }
             5 => { run.score.elapsed += 100 }
-            6 => { run.score.hit += 60 * MS }
+            6 => { g.look.numbers[HUD_SIZE] += 1 }
             7 => { run.assisted = true }
             8 => { g.look.fov = 90.0 }
             // The FPS meter counts half a second of frames.

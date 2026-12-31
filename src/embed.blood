@@ -137,7 +137,6 @@ fn Embed.frame(mut e: Embed, elapsed: u64, w: u32, h: u32, d: f64) {
     e.g.canvas.d = d
     e.g.canvas.start(w, h)
     e.g.draw_arena(e.run, true, e.trail)
-    if e.run.score.movement { e.g.canvas.footing(e.run.standing(), e.g.look) }
     if e.run.magazine > 0.0 { e.g.canvas.magazine(e.run.ammo(), e.g.look) }
 }
 

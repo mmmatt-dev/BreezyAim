@@ -70,8 +70,8 @@ struct Game {
 
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
-    aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 33], numbers: [u32; 13], hud: [HudSpot; 7], usable: [bool; 3]
+    aim: Aim, target: Target, elapsed: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 31], numbers: [u32; 13], hud: [HudSpot; 5], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -712,7 +712,7 @@ fn Game.picture(mut g: Game, run: Run) {
     let size = if g.desk.is_empty() { (1280u32, 720u32) } else { g.desk[0].window.size() }
     let density = if g.desk.is_empty() { 1.0 } else { g.desk[0].window.density() }
     let sight = Sight {
-        aim: run.aim, target: run.target, elapsed: run.score.elapsed, hit: run.score.hit, assisted: run.assisted, warned: g.warns(), mode: g.mode, duration: g.duration, shape: g.shape, meter: g.pace.since
+        aim: run.aim, target: run.target, elapsed: run.score.elapsed, assisted: run.assisted, warned: g.warns(), mode: g.mode, duration: g.duration, shape: g.shape, meter: g.pace.since
         size: size, density: density, fov: g.look.fov, choices: g.look.choices, numbers: g.look.numbers, hud: g.look.hud, usable: g.usable
     }
     if g.sight is .Some(previous) && previous == sight { return }
@@ -732,7 +732,6 @@ fn Game.draw_review(mut g: Game, run: Run, trail: Trail) {
 
 fn Game.draw_scene(mut g: Game, run: Run, trail: Trail, meter_top: f64) {
     g.draw_arena(run, true, trail)
-    if run.score.movement && g.look.choices[SHOW_MAP] == 0 { g.canvas.footing(run.standing(), g.look) }
     if run.magazine > 0.0 && g.look.choices[SHOW_AMMO] == 0 { g.canvas.magazine(run.ammo(), g.look) }
     g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top, lab: g.lab_mode, offset: g.lab_offset }, g.pace.text)
     if g.warns() { g.canvas.toast("Aimbot runs aren't scored", g.look) }

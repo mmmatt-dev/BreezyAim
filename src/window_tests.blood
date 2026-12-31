@@ -198,7 +198,7 @@ test "theme and video settings, and dropped textures" {
             assert g.look.images[0] == "assets/icon.png" && g.usable[0]
 
             for _ in 0..6u64 { keys(mut g, [TAB]) }
-            for _ in 0..7u64 { keys(mut g, [DOWN]) }
+            for _ in 0..6u64 { keys(mut g, [DOWN]) }
             keys(mut g, [RIGHT_KEY, TAB, DOWN, DOWN, DOWN, RIGHT_KEY, RETURN])
             assert g.settings_menu(.Some(run))? is .Done
             assert g.look.choices[FPS_METER] == 1 && g.look.numbers[FPS_LIMIT] == 60
@@ -1447,7 +1447,6 @@ test "the GPU draws every screen" {
             g.look.hud[HUD_TIME] = HudSpot { placed: true, x: 0, y: 0, size: 150 }
             g.look.hud[HUD_AMMO] = HudSpot { placed: true, x: 5000, y: 10000 }
             g.look.hud[HUD_FPS] = HudSpot { placed: true, x: 0, y: 10000 }
-            g.look.choices[SHOW_MAP] = 1
             g.draw_layout(Layout { over: .Some(HUD_TIME) }, .None)?
             g.keep(mut booth, folder, "hud-layout-moved")?
             g.draw_layout(Layout { grip: .Some((1.0, 1.0)), guides: [.Some(640.0), .None] }, .None)?

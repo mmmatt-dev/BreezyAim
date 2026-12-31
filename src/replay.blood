@@ -89,7 +89,6 @@ fn Meta.look(m: Meta) -> Look fails { Problem } {
     let look = Look.defaults()
     let saved = std.json.Value.parse(m.look) ?? std.json.Value.Null
     look.read(saved, false)?
-    look.split_map(saved)
     look.sensitivity = m.rules.sensitivity
     look.fov = m.rules.fov
     look

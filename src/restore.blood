@@ -482,7 +482,6 @@ fn Opened.restore_settings(o: Opened, home: str, how: Taking, mut t: PartReport,
             let left = new.take_half(v, false)?
             if !left.is_empty() { r.notes.push("Settings that this version can't use: ${std.text.join(left, ", ")}.") }
             new.spread_keys(v)
-            new.split_map(v)
             // Whoever turned these off said so about themselves, and an older backup doesn't change that.
             if !mine.shares_usage() { new.choices[USAGE_STATS] = mine.choices[USAGE_STATS] }
             for i in 1..KEYS.len() { for j in 0..i { if new.keys[i] == new.keys[j] { refuse("Two actions have the same key")? } } }
