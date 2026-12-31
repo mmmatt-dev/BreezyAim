@@ -319,6 +319,8 @@ struct Run {
     foes: Vec<Foe> = [], empty: bool = false, gun: Clip = Clip {}
     /// The size of a full magazine, for the screen. 0 for no limit.
     magazine: f64 = 0.0, reload: u64 = 0
+    /// Whether the targets stand still, for the screen.
+    still: bool = false
     /// Leave the error out of the score and write down what it takes, to be measured many at a time. See `Tally`.
     taped: bool = false, tape: Vec<Pose> = []
     seen: Seen = Seen {}, aim_cos: Cosine = Cosine {}, target_cos: Cosine = Cosine {}
@@ -336,7 +338,7 @@ fn Run.new(c: Config) -> Run {
     let bot = spawn(c)
     let foes: Vec<Foe> = if c.arms.count > 0 { raise(c) } else { [] }
     let t = if foes.is_empty() { target(bot, c) } else { foes[0].target }
-    let r = Run { seed: c.seed, walk: c.arms.walk, limit: walk_limit(c.near), room_unit: if c.arms.walking() { std.f64.max(200.0, (c.far + c.radius) / 5.0) } else { 100.0 }, foes: foes, gun: Clip { rounds: c.arms.ammo }, magazine: c.arms.ammo, reload: c.arms.reload, bot: bot, target: t, aim: Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }, sensitivity: c.sensitivity, whole: Hand { sensitivity: c.sensitivity },
+    let r = Run { seed: c.seed, walk: c.arms.walk, limit: walk_limit(c.near), room_unit: if c.arms.walking() { std.f64.max(200.0, (c.far + c.radius) / 5.0) } else { 100.0 }, foes: foes, gun: Clip { rounds: c.arms.ammo }, magazine: c.arms.ammo, reload: c.arms.reload, still: c.tracks == 0 && c.speed == 0.0 && c.chance == 0.0 && c.switch_ms == 0, bot: bot, target: t, aim: Aim { yaw: 0.0, pitch: 0.0, firing: false, locked: false }, sensitivity: c.sensitivity, whole: Hand { sensitivity: c.sensitivity },
         score: Score { elapsed: 0, tracked: 0, fired: 0, hit: 0, events: 0, digest: 0, error_sum: 0.0, custom_walk: c.arms.walk.enabled, movement: c.arms.walking(), counted: c.arms.count > 0, strict: c.arms.strict } }
     if c.arms.count > 0 { r.refocus() }
     // Start on the nearest live target. The first predicted frame restores whole

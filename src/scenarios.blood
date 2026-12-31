@@ -138,7 +138,7 @@ const TINY: f64 = 0.000001
 const HUGE: f64 = 100000.0
 
 /// What a scenario file of the player's own can say. Anything else is probably a typing mistake.
-const SHEET_KEYS: str = "about description moves technique far height id name near pattern radius seconds high limit way accel angle blink chance curve dodge during most next side speed turn go towards away health targets count gap wide respawn delay lifetime weapon ammo damage fires jam miss rate reload score accuracy by each movement mode metric bonus window_ms min_cm"
+const SHEET_KEYS: str = "about description moves technique far height id name near pattern radius seconds high limit way accel angle blink chance curve dodge during most next side speed turn go towards away health targets count gap wide respawn delay lifetime weapon ammo damage fires jam miss rate refill reload score accuracy by each movement mode metric bonus window_ms min_cm"
 
 /// A scenario of the newer kind, without the numbers that only the older one uses.
 fn definition(s: Scenario) -> str {
