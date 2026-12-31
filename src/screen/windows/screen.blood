@@ -82,8 +82,8 @@ pub fn Screen.open(move gpu: screen.linux.Gpu, sheet_w: u32, sheet_h: u32, sheet
         fences.push(gpu.fence(1)?)
     }
     let free = gpu.fence(0)?
-    let timing: Vec<Timing> = []
-    if gpu.times { try { timing.push(Timing.open(gpu)?) } catch { screen.Broken { .. } => {} } }
+    // An empty list has every frame go to the swapchain.
+    let timing: Vec<Timing> = if gpu.times { try { [Timing.open(gpu)?] } catch { screen.Broken { .. } => [] } } else { [] }
     Screen { gpu: move gpu, paint: move paint, chain: Chain { block: screen.Block.new(16)? }, format: format, mode: picked.0, fast: picked.0, torn: picked.1
         buffers: move buffers, bodies: move bodies, fences: move fences, free: free, timing: move timing }
 }

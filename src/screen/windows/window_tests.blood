@@ -58,3 +58,17 @@ test "a mouse that outruns the game loses no distance and no presses" {
     // Only when there is no room at all.
     assert keep(STEPS, Step { buttons: 1 }, Step { buttons: 2 }) == .Lose && keep(STEPS, Step { dx: 1 }, Step { dx: 1 }) == .Join
 }
+
+test "structures of the timing extension have the sizes that Vulkan expects" {
+    assert std.mem.size_of<Numbered>() == 32 && std.mem.size_of<Question>() == 48 && std.mem.size_of<Questions>() == 32 && std.mem.size_of<Reach>() == 16
+    assert std.mem.size_of<Answer>() == 72 && std.mem.size_of<AnswerInfo>() == 32 && std.mem.size_of<Answers>() == 48 && std.mem.size_of<Refresh>() == 32
+    assert std.mem.size_of<Domains>() == 40 && std.mem.size_of<ChainClock>() == 40 && std.mem.size_of<Stamp>() == 24
+    assert std.mem.size_of<screen.linux.NumberFeature>() == 24 && std.mem.size_of<screen.linux.TimingFeature>() == 32
+}
+
+test "ticks of Windows' counter become times on our clock, before and after the moment we compared them" {
+    let t = Ticks { rate: 10000000, base: 5000, ns: 1000000 }
+    assert t.when(5000) == 1000000 && t.when(5001) == 1000100 && t.when(4999) == 999900 && t.when(10005000) == 1001000000
+    // From before our clock began.
+    assert t.when(-10000000) == 0
+}
