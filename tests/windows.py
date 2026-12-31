@@ -6,7 +6,7 @@
 
 It makes a signing key of its own, so it can't show whether the real one still matches the game. `tools/release.py sign` checks that.
 """
-import argparse, contextlib, json, os, pathlib, shutil, subprocess, sys, threading
+import argparse, contextlib, json, os, pathlib, shutil, struct, subprocess, sys, threading
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -142,6 +142,9 @@ def main():
     with kept_open():
         now = play(exe, 'version')[1].strip()
         check('starts', now.count('.') == 2, play(exe, 'version'))
+        icon = (ROOT / 'assets/icon.ico').read_bytes()
+        size, at = struct.unpack_from('<II', icon, 6 + 8)
+        check('has our icon', icon[at:at + size] in exe.read_bytes())
         after = '9' + now[1:]
         older.write_bytes(offers.edited(exe.read_bytes(), trust))
         newer.write_bytes(offers.edited(exe.read_bytes(), trust | {now: after}))

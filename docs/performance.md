@@ -184,6 +184,7 @@ A real AMD or Intel card hasn't been tried. Without `VK_EXT_present_timing` ever
 
 **Measuring:**
 
+- **Try it as on other PCs.** `python tools/pc.py like` runs a command at another refresh rate, on fewer CPU threads or with the GPU kept busy. `pc.py cost` shows the CPU and GPU use of a play, and `pc.py upset` resizes, minimizes and covers the game during one.
 - **Look for windows left open**, such as "Open With", which `aim bench` brings up on a PC without a browser set. One that had the focus took uncapped play from 51,000 to 45,000 FPS.
 - **Keep the game in front.** Behind another window it gets 6,000 FPS or 30 ms of lag. `tools/ab.py --full` does that. A small window over the game makes no difference.
 - **A swapchain that says when its frames are shown takes two a refresh at most.** So the lag of modes that hand over more, such as tearing or the uncapped play of older builds, can't be measured this way.
