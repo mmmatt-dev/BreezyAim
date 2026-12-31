@@ -377,6 +377,7 @@ pub fn Screen.present(mut s: Screen, mut on: Window, verts: [screen.Vertex], bac
         on.gave(from)
     }
     s.hand_over(next)?
+    on.drawn = true
     s.given = screen.linux.Given { frames: s.given.frames + 1, at: std.sys.Clock.now(), read: on.read }
     s.waits.present += std.sys.Clock.now() - from
 }
