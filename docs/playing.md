@@ -143,7 +143,16 @@ Once you have joined the [online leaderboards](leaderboards.md), new personal be
 
 ## Settings and textures
 
-Click **Settings** in the scenario browser or press **F1**. Pick a page in the sidebar or step through them with **Tab**. Chevrons, sliders and the arrow keys change values, and you can click most numbers to type. **Enter** applies and **Esc** cancels. **Reset page** previews the defaults for the open page only. In the scenario browser, **Reset all** does it for every page at once. **Undo reset** then brings back what you had, even after a restart or other changes, until you use it or reset again. Neither changes your usage stats choice or your replay shortcuts. You can change settings while paused. Replays follow the recorded aim settings and look. Settings are written to `settings.json` when the attempt ends or you leave the browser. Playback changes are temporary.
+Click **Settings** in the scenario browser or press **F1**. Pick a page in the sidebar or step through them with **Tab**. Chevrons, sliders and the arrow keys change values, and you can click most numbers to type. **Enter** applies and **Esc** cancels. **Reset page** previews the defaults for the open page only. You can change settings while paused. Replays follow the recorded aim settings and look. Settings are written to `settings.json` when the attempt ends or you leave the browser. Playback changes are temporary.
+
+**Profiles** hold a full set of settings each, for example one for flicks and one for tracking. In the scenario browser's settings, click the profile's name at the top right.
+
+- Click a profile to use it, or press **Up** and **Down**. You see its settings at once.
+- **New copy** starts one with the settings that you have now. **New from defaults** starts one with the game's own, and leaves yours in the old profile. Type a name and press **Enter**.
+- **Rename** and **Delete** are for the one in use. You can have up to eight, and always keep at least one.
+- **Done** goes back to the settings. **Apply** there saves all of this, and **Cancel** undoes it.
+
+Your usage stats choice, your replay shortcuts and how the scenario list is grouped are the same in every profile.
 
 - **Aim** shows sensitivity as degrees per count, Overwatch, Valorant or cm/360. A count is one step of mouse motion. At 800 DPI, one inch of movement produces roughly 800 counts. Changing units preserves the turn rate. Enter the actual mouse DPI for cm/360 (default 600). The hip-fire conversions use 0.0066 degrees per count per Overwatch unit and 0.07 per Valorant unit. For cm/360 the distance is 914.4 divided by DPI and degrees per count. Mouse acceleration or OS scaling can affect physical results.
 - Use the preset button under sensitivity or FOV to edit up to eight comma-separated values. Use the mouse or Shift and arrows to select text. Each game or unit keeps its own sensitivity presets.

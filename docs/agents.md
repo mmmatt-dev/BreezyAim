@@ -279,8 +279,20 @@ The CLI and MCP `settings` tool share these defaults. `--value` and `--sens-pres
 ./aim preview-sound glass
 ./aim preview-sound glass --tracking
 ./aim settings --reset
-./aim settings --undo-reset              # bring back what the last reset replaced
 ```
+
+The player can have up to eight settings profiles. `settings` reads and changes the one in use, and `--reset` only resets that one. `profiles` (`settings_profiles` in MCP) lists them, and answers with the names and the active one after every change:
+
+```sh
+./aim profiles
+./aim profiles --create Flicks                   # a copy of the one in use
+./aim profiles --create Tracking --copy Flicks
+./aim profiles --create Fresh --defaults --use Fresh
+./aim profiles --rename Fresh --to Test
+./aim profiles --use Flicks --delete Test
+```
+
+To try different settings with the player, create a profile for them instead of changing the one that they use. A game that is already open switches when the player opens its settings.
 
 `theme`, `target`, `feedback`, `crosshair_colour`, `crosshair_feedback`, `crosshair_outline` and `accent` take the name of a preset or any colour as `#rrggbb`. The `#` is optional.
 

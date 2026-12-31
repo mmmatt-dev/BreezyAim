@@ -1,0 +1,409 @@
+/// Several sets of settings with names. The one in use lives in `settings.json`, like before there were any, so everything that only
+/// reads the settings needs to know nothing about them. `settings-profiles.json` has the names, the others and which one is in use.
+namespace aim
+
+struct Profile { name: str, look: Look }
+
+struct Profiles {
+    list: Vec<Profile> = [], at: u64 = 0
+    /// The settings menu changed something here.
+    changed: bool = false
+    /// The settings in the window when the one in use was opened. Only what differs from them since is saved, so launch overrides stay temporary.
+    base: Option<Look> = .None
+    /// The file as it was read, or empty without one, and whether it made no sense.
+    text: str = "", broken: bool = false
+}
+
+const MOST_PROFILES: u64 = 8
+const PROFILE_NAME: u64 = 24
+const FIRST_PROFILE: str = "Main"
+const PROFILES_FILE: str = "settings-profiles.json"
+/// These are about the player or the list, not how they play, so every profile has the same.
+const SAME_EVERYWHERE: [u64; 2] = [USAGE_STATS, LIST_BY]
+
+fn profiles_path(home: str) -> str { "$home/$PROFILES_FILE" }
+
+fn Look.share(mut l: Look, from: Look) { for at in SAME_EVERYWHERE { l.choices[at] = from.choices[at] } }
+
+/// Take every setting from `from`, but not the shared ones.
+fn Look.become(mut l: Look, from: Look) {
+    let next = from.clone()
+    next.share(l)
+    l = next
+}
+
+fn Profiles.name(p: Profiles) -> str { p.list[p.at].name.clone() }
+
+fn Profiles.find(p: Profiles, name: str) -> Option<u64> {
+    p.list.find_index { x => std.text.lower(x.name) == std.text.lower(name.trim()) }
+}
+
+fn Profiles.need(p: Profiles, name: str) -> u64 fails { Problem } {
+    p.find(name) ?? { fail Problem { message: "There is no profile called '${tidy_name(name)}'" } }
+}
+
+/// What a profile may be called. `mine` is the one that is being renamed.
+fn Profiles.title(p: Profiles, name: str, mine: Option<u64>) -> str fails { Problem } {
+    let title = name.trim().clone()
+    if title.is_empty() || title.len() > PROFILE_NAME || !printable(title) { refuse("Use 1 to $PROFILE_NAME characters")? }
+    if p.find(title) is .Some(i) && mine != .Some(i) { refuse("You already have a profile with that name")? }
+    title
+}
+
+/// `stem`, or with the first number after it that is free.
+fn Profiles.free_name(p: Profiles, stem: str) -> str {
+    let start = stem.clone()
+    // A copy of "Main 2" is "Main 3", but the number in "Sens 30" means something.
+    if (try std.text.rsplit_once(stem, " ")).ok() is .Some(pair) && pair.after.len() == 1 && pair.after.byte(0) >= '2' && pair.after.byte(0) <= '9' && !pair.before.trim().is_empty() { start = "${pair.before}" }
+    if start == stem && p.find(stem).is_none() { return start }
+    let n: u64 = 2
+    loop {
+        // Room for the number, without cutting a character in two.
+        let name = "${start[..start.floor_char_boundary(std.num.min(start.len(), PROFILE_NAME - 3))].trim()} $n"
+        if p.find(name).is_none() { return name }
+        n += 1
+    }
+}
+
+fn Profiles.add(mut p: Profiles, name: str, look: Look) fails { Problem } {
+    if p.list.len() >= MOST_PROFILES { refuse("You can have at most $MOST_PROFILES profiles")? }
+    let title = p.title(name, .None)?
+    let own = look.clone()
+    // The defaults know nothing of what the player chose for all of them, such as no usage stats.
+    own.share(p.list[p.at].look)
+    p.list.push(Profile { name: title, look: own })
+}
+
+/// Remove one. If it was in use, its neighbour is now.
+fn Profiles.drop(mut p: Profiles, n: u64) fails { Problem } {
+    if p.list.len() < 2 { refuse("This is your only profile")? }
+    let _ = p.list.remove(n) ?? { fail Problem { message: "There is no such profile" } }
+    if p.at > n || p.at == p.list.len() { p.at -= 1 }
+}
+
+/// Keep what the player changed in the one in use.
+fn Profiles.settle(mut p: Profiles, now: Look) fails { Problem } {
+    if p.base is .Some(base) && edits_since(base, now) is .Some(v) { p.list[p.at].look.read(v, true)? }
+    p.base = .Some(now.clone())
+}
+
+/// The file. A backup only has the half of each that goes with the player.
+fn Profiles.json(p: Profiles, portable: bool) -> str {
+    let all: Vec<str> = []
+    for x in p.list { all.push("{\"name\":${std.json.encode(x.name)},\"settings\":${if portable { x.look.half(false) } else { x.look.json() }}}") }
+    let text = "{\"active\":${std.json.encode(p.name())},\"profiles\":[${std.text.join(all, ",")}]}"
+    "${std.json.format_pretty(text) ?? text}\n"
+}
+
+/// The names and settings in a file, and which one is in use, or `None` if that isn't there.
+fn profile_entries(raw: [u8]) -> (Vec<(str, std.json.Value)>, Option<u64>) fails { Problem } {
+    let bad = Problem { message: "Not valid profiles" }
+    let v = std.json.Value.parse_bytes(raw) ?? { fail bad }
+    let active = text_arg(v, "active") ?? { fail bad }
+    let .Some(list) = v.get_view("profiles") else { fail bad }
+    if !list.is_array() || list.len() < 1 || list.len() > MOST_PROFILES { fail bad }
+    let out: Vec<(str, std.json.Value)> = []
+    let names = Profiles {}
+    let at: Option<u64> = .None
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { fail bad }
+        let name = names.title(text_arg(item, "name") ?? { fail bad }, .None)?
+        let .Some(settings) = item.get_view("settings") else { fail bad }
+        if !settings.is_object() { fail bad }
+        if name == active { at = .Some(i) }
+        names.list.push(Profile { name: name.clone(), look: Look.defaults() })
+        out.push((name, settings.to_owned()))
+    }
+    (out, at)
+}
+
+/// Every profile, with `live` as the settings of the one in use.
+fn profiles_with(home: str, live: Look) -> Profiles needs { std.sys.Fs } fails { std.sys.IoError } {
+    let only = Profiles { list: [Profile { name: FIRST_PROFILE.clone(), look: live.clone() }] }
+    if !std.sys.Fs.exists(profiles_path(home))? { return only }
+    let raw = std.sys.Fs.read(profiles_path(home))?
+    only.text = std.text.from_utf8_lossy(raw)
+    let (entries, at) = profile_entries(raw) catch { Problem { .. } => { only.broken = true; return only } }
+    let out = Profiles { text: only.text.clone() }
+    for e in entries {
+        let look = Look.defaults()
+        // One setting that this version can't use is no reason to lose the rest.
+        for computer in [false, true] { let _ = (try look.take_half(e.1, computer)).ok() }
+        look.spread_keys(e.1)
+        look.share(live)
+        out.list.push(Profile { name: e.0.clone(), look: look })
+    }
+    if at is .Some(i) { out.at = i; out.list[i].look = live.clone() }
+    else { out.list.push(Profile { name: out.free_name(FIRST_PROFILE), look: live.clone() }); out.at = out.list.len() - 1 }
+    out
+}
+
+fn read_profiles(home: str) -> Profiles needs { std.sys.Fs } fails { Problem, std.sys.IoError } { profiles_with(home, read_settings(home)?)? }
+
+/// Save them all. With only the first one there is nothing to say that `settings.json` doesn't.
+fn Profiles.store(mut p: Profiles, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let live = p.list[p.at].look.clone()
+    for i in 0..p.list.len() { p.list[i].look.share(live) }
+    if p.broken { std.sys.Fs.rename(profiles_path(home), "${profiles_path(home)}.damaged")?; p.broken = false }
+    if !p.text.is_empty() || p.list.len() > 1 || p.name() != FIRST_PROFILE {
+        std.sys.Fs.make_dir_all(home)?
+        p.text = p.json(false)
+        std.sys.Fs.write_atomic(profiles_path(home), p.text)?
+    }
+    write_settings(home, live)?
+}
+
+/// What differs, as settings to read.
+fn edits_since(before: Look, after: Look) -> Option<std.json.Value> {
+    let old = before.fields()
+    let new = after.fields()
+    let out: Vec<(str, str)> = []
+    for i in 0..new.len() { if old[i].1 != new[i].1 { out.push((new[i].0.clone(), new[i].1.clone())) } }
+    if out.is_empty() { return .None }
+    (try std.json.Value.parse(object_json(out))).ok()
+}
+
+/// Save only what the player changed in the window, in the profile that the window has. Launch overrides stay temporary.
+fn save_changes(home: str, mut before: Look, after: Look, profile: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let found = edits_since(before, after)
+    before = after.clone()
+    let .Some(v) = found else { return }
+    let p = read_profiles(home)?
+    // An agent may have switched to another one meanwhile, and these aren't for that one.
+    if p.find(profile) is .Some(i) && i != p.at {
+        p.list[i].look.read(v, true)?
+        let shared = p.list[i].look.clone()
+        p.list[p.at].look.share(shared)
+        p.store(home)?
+        return
+    }
+    p.list[p.at].look.read(v, true)?
+    write_settings(home, p.list[p.at].look)?
+}
+
+/// Get the profiles for the settings menu. Without them it just doesn't show any.
+fn Game.open_profiles(mut g: Game) needs { std.sys.Fs } {
+    g.profiles = Profiles {}
+    if g.shelf.home.is_empty() { return }
+    let p = (try read_profiles(g.shelf.home)).ok() ?? { return }
+    if p.name() != g.profile {
+        // An agent switched to this one, or gave it another name.
+        g.look.become(p.list[p.at].look)
+        p.changed = true
+    }
+    p.base = .Some(g.look.clone())
+    g.profiles = move p
+}
+
+/// Show the settings of one, after `Profiles.settle`.
+fn Game.show_profile(mut g: Game, n: u64) needs { Stage } {
+    g.profiles.at = n
+    g.profiles.changed = true
+    g.look.become(g.profiles.list[n].look)
+    g.profiles.base = .Some(g.look.clone())
+    g.sound.stop()
+}
+
+/// Save what the settings menu left behind. Returns what the player should know.
+fn Game.save_profiles(mut g: Game, home: str, mut look: Look) -> str needs { Stage, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let p = std.mem.replace(mut g.profiles, Profiles {})
+    if !p.changed { save_changes(home, mut look, g.look, g.profile)?; return "" }
+    let now = read_profiles(home)?
+    let said = ""
+    if now.text == p.text {
+        p.settle(g.look)?
+        // Changed before switching to another profile, these are in the one that was left.
+        for at in SAME_EVERYWHERE { if g.look.choices[at] != look.choices[at] { p.list[p.at].look.choices[at] = g.look.choices[at] } }
+        p.store(home)?
+    } else {
+        // Saving these would undo what an agent or another window did.
+        p = move now
+        look.become(p.list[p.at].look)
+        g.look.become(p.list[p.at].look)
+        save_changes(home, mut look, g.look, p.name())?
+        g.load_images()?
+        g.arrange()
+        said = "Your profiles were changed somewhere else, so yours weren't saved"
+    }
+    g.profile = p.name()
+    look = g.look.clone()
+    said
+}
+
+/// `aim profiles`. Several changes at once happen in the order of the arguments below.
+fn profiles_command(home: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let p = read_profiles(home)?
+    let plain = flag(args, "defaults")
+    let from = text_arg(args, "copy")
+    if plain && from.is_some() { refuse("Use either copy or defaults")? }
+    if text_arg(args, "create") is .Some(name) {
+        p.add(name, if plain { Look.defaults() } else { p.list[if from is .Some(x) { p.need(x)? } else { p.at }].look })?
+    } else if plain || from.is_some() { refuse("copy and defaults are for create")? }
+    if text_arg(args, "rename") is .Some(old) {
+        let i = p.need(old)?
+        p.list[i].name = p.title(text_arg(args, "to") ?? { fail Problem { message: "Give the new name with to" } }, .Some(i))?
+    } else if text_arg(args, "to").is_some() { refuse("to is for rename")? }
+    if text_arg(args, "use") is .Some(name) {
+        let live = p.list[p.at].look.clone()
+        p.at = p.need(name)?
+        p.list[p.at].look.share(live)
+    }
+    if text_arg(args, "delete") is .Some(name) {
+        let i = p.need(name)?
+        if i == p.at { refuse("That profile is in use. Switch to another one first")? }
+        p.drop(i)?
+    }
+    if args.len() > 0 { p.store(home)? }
+    let names = [x.name.clone() for x in p.list]
+    "{\"active\":${std.json.encode(p.name())},\"profiles\":${std.json.encode(names)}}"
+}
+
+// The panel over the settings.
+
+const PROFILES_TOP: f64 = 5.0
+const PROFILE_ROWS: f64 = 52.0
+
+/// What the menu shows of them, and the name being typed. `whole` until something is typed, which then takes the place of all of it.
+struct ProfilePanel { names: Vec<str> = [], at: u64 = 0, open: bool = false, typed: Option<str> = .None, whole: bool = false, notice: str = "" }
+
+/// None in a run or a replay, which have settings of their own.
+fn Menu.know_profiles(mut m: Menu, g: Game) {
+    m.profiles.names = [x.name.clone() for x in g.profiles.list]
+    m.profiles.at = g.profiles.at
+}
+
+fn fitted(text: str, wide: f64) -> str {
+    let out = ascii(text)
+    if width(LOUD, out, 1.0) <= wide { return out }
+    while !out.is_empty() && width(LOUD, "$out..", 1.0) > wide { out = out[..out.len() - 1].clone() }
+    "${out.trim()}.."
+}
+
+/// The button that opens them. It says what it is if the name leaves room.
+fn ProfilePanel.button(p: ProfilePanel) -> Option<Button> {
+    if p.names.is_empty() { return .None }
+    let name = ascii(p.names[p.at])
+    let full = "Profile: $name"
+    .Some(Button { act: .Profiles, x: 186.0, y: 8.0, w: RIGHT - 186.0, label: if width(LOUD, full, 1.0) <= 100.0 { full } else { fitted(name, 100.0) } })
+}
+
+fn ProfilePanel.buttons(p: ProfilePanel) -> Vec<Button> {
+    let out: Vec<Button> = []
+    for i in 0..p.names.len() { out.push(Button { act: .UseProfile { n: i }, x: LEFT, y: PROFILE_ROWS + 22.0 * i.to_f64(), w: RIGHT - LEFT, label: "" }) }
+    out.push(Button { act: .CopyProfile, x: LEFT, y: 244.0, w: 136.0, label: "New copy" })
+    out.push(Button { act: .PlainProfile, x: 158.0, y: 244.0, w: 136.0, label: "New from defaults" })
+    out.push(Button { act: .RenameProfile, x: LEFT, y: 268.0, w: 90.0, label: "Rename" })
+    out.push(Button { act: .DropProfile, x: 109.0, y: 268.0, w: 90.0, label: "Delete" })
+    out.push(Button { act: .Profiles, x: 204.0, y: 268.0, w: 90.0, label: "Done" })
+    out
+}
+
+fn Canvas.profile_panel(mut c: Canvas, p: ProfilePanel, hot: Act) {
+    if !p.open { return }
+    c.card(5.0, PROFILES_TOP, MENU_W - 10.0, 309.0, c.t.panel)
+    c.heading(LEFT, PROFILES_TOP + 18.0, "Profiles", 1.2, c.t.main)
+    for i in 0..p.names.len() {
+        let top = PROFILE_ROWS + 22.0 * i.to_f64()
+        let used = i == p.at
+        if used && p.typed is .Some(typed) {
+            c.sticker(LEFT, top, RIGHT - LEFT, 20.0, c.t.second)
+            c.box(LEFT + 1.0, top + 1.0, RIGHT - LEFT - 2.0, 18.0, 5.0, c.t.well)
+            if p.whole { c.fill(LEFT + 7.0, top + 5.0, width(BODY, typed, 1.0), 11.0, mix(c.t.well, c.t.main, 50)) }
+            c.text(LEFT + 7.0, top + 7.0, "${typed}_", WHITE)
+            continue
+        }
+        if used { c.sticker(LEFT, top, RIGHT - LEFT, 20.0, c.t.main) }
+        else { c.box(LEFT, top, RIGHT - LEFT, 20.0, 6.0, if hot == (Act.UseProfile { n: i }) { c.t.button } else { c.t.tile }) }
+        c.text(LEFT + 7.0, top + 7.0, ascii(p.names[i]), if used { DARK } else { WHITE })
+        // The colour says it too, so a long name may take its place.
+        if used && width(BODY, "${ascii(p.names[i])}  In use", 1.0) < RIGHT - LEFT - 14.0 { c.text(RIGHT - 7.0 - width(BODY, "In use", 1.0), top + 7.0, "In use", DARK) }
+    }
+    c.text(LEFT, 232.0, if !p.notice.is_empty() { p.notice.clone() } else if p.typed.is_some() { "Type a name, then press Enter" } else { "Each profile has all your settings" }, if p.notice.is_empty() { c.t.muted } else { c.t.second })
+    c.buttons(p.buttons(), hot, .None)
+    c.text(LEFT, 297.0, "Apply in the settings saves all this. Cancel undoes it.", c.t.muted)
+}
+
+/// Take the name that was typed. False if it can't be used, which `ProfilePanel.notice` then explains.
+fn Game.name_profile(mut g: Game, mut m: Menu) -> bool {
+    let .Some(typed) = m.profiles.typed.clone() else { return true }
+    let i = g.profiles.at
+    if typed != ascii(g.profiles.list[i].name) {
+        try { g.profiles.list[i].name = g.profiles.title(typed, .Some(i))?; g.profiles.changed = true } catch { Problem { message } => { m.profiles.notice = message.clone(); return false } }
+    }
+    m.profiles.typed = .None
+    true
+}
+
+/// One event while the panel is open. `None` if there is nothing new to see.
+fn Game.panel_event(mut g: Game, mut m: Menu, e: screen.Event, x: f64, y: f64) -> Option<Act> needs { Stage } {
+    let here = Place { x: 0.0, y: 0.0, s: 1.0 }
+    match e {
+        .Point { .. } => {
+            let hot = hit(m.profiles.buttons(), here, x, y)
+            if hot == m.hot { return .None }
+            m.hot = hot
+            .Some(.None)
+        }
+        .Button { button: 1, down: true, .. } => {
+            let act = hit(m.profiles.buttons(), here, x, y)
+            if act == .None || !g.name_profile(mut m) { return .Some(.None) }
+            .Some(act)
+        }
+        .Key { sym, text, ctrl, .. } => {
+            m.hot = .None
+            m.profiles.notice = ""
+            if m.profiles.typed is .Some(typed) {
+                if sym == 0xff1b { m.profiles.typed = .None }
+                else if sym == 0xff0d || sym == 0xff8d { let _ = g.name_profile(mut m) }
+                else {
+                    let paste = if ctrl && sym == 'v' { g.paste() } else { "" }
+                    let next = if m.profiles.whole { "" } else { typed.clone() }
+                    edit_name(mut next, sym, text, ctrl, paste)
+                    // Shift and the like change nothing.
+                    if m.profiles.whole && next.is_empty() && sym != 0xff08 && sym != 0xffff { return .None }
+                    m.profiles.whole = false
+                    m.profiles.typed = .Some(cut(next, PROFILE_NAME))
+                }
+                return .Some(.None)
+            }
+            let n = m.profiles.names.len()
+            match sym {
+                0xff1b | 0xff0d | 0xff8d => .Some(.Profiles)
+                0xff52 => .Some(.UseProfile { n: (m.profiles.at + n - 1) % n })
+                0xff54 => .Some(.UseProfile { n: (m.profiles.at + 1) % n })
+                0xffbf => .Some(.RenameProfile)
+                0xffff => .Some(.DropProfile)
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn Game.profile_act(mut g: Game, mut m: Menu, act: Act) needs { Stage } {
+    m.profiles.notice = ""
+    try {
+        match act {
+            .Profiles => { m.profiles.open = !m.profiles.open; m.profiles.typed = .None }
+            .UseProfile { n } => { if n != g.profiles.at { g.profiles.settle(g.look)?; g.show_profile(n) } }
+            .CopyProfile | .PlainProfile => {
+                g.profiles.settle(g.look)?
+                let plain = act is .PlainProfile
+                let from = if plain { g.defaults.clone() } else { g.profiles.list[g.profiles.at].look.clone() }
+                g.profiles.add(g.profiles.free_name(if plain { "Defaults" } else { g.profiles.name() }), from)?
+                g.show_profile(g.profiles.list.len() - 1)
+            }
+            .DropProfile => {
+                let name = g.profiles.name()
+                g.profiles.drop(g.profiles.at)?
+                g.show_profile(g.profiles.at)
+                m.profiles.notice = "Deleted ${ascii(name)}"
+            }
+            _ => {}
+        }
+        if act is .CopyProfile | .PlainProfile | .RenameProfile {
+            m.profiles.typed = .Some(ascii(g.profiles.name()))
+            m.profiles.whole = true
+        }
+    } catch { Problem { message } => { m.profiles.notice = message.clone() } }
+}

@@ -9,9 +9,9 @@ struct Tool {
 }
 
 const PLAY_ARGS: str = "scenario:string! shape:string seed:integer speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean sensitivity:number fov:number"
-const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_progress:string show_marker:string show_ammo:string hud_time:string hud_progress:string hud_fps:string hud_ammo:string hud_message:string health_bars:string static_health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string usage_stats:string reset:boolean undo_reset:boolean"
+const SETTING_ARGS: str = "unit:string value:number sensitivity:number dpi:integer fov:number sens_presets:array fov_presets:array theme:string walls:string floor:string ceiling:string scale:string wall_image:string floor_image:string ceiling_image:string target:string finish:string feedback:string sound:string single_sound:string kill_sound:string volume:integer tracking_hz:integer racing_line_size:integer racing_line_ms:integer fps_meter:string fps_limit:integer fps_presets:array crosshair:string crosshair_size:integer crosshair_thickness:integer crosshair_gap:integer crosshair_colour:string crosshair_feedback:string crosshair_outline:string accent:string menu_size:string hud_size:integer hud_opacity:integer show_time:string show_progress:string show_marker:string show_ammo:string hud_time:string hud_progress:string hud_fps:string hud_ammo:string hud_message:string health_bars:string static_health_bars:string display_mode:string display:integer graph_sd_ms:integer enhanced_vsync:string allow_tearing:string invert_y:string key_fire:string key_start:string key_pause:string key_restart:string key_same_seed:string key_preview:string key_aimbot:string key_reload:string key_forward:string key_left:string key_back:string key_right:string usage_stats:string reset:boolean"
 
-const TOOLS: [Tool; 62] = [
+const TOOLS: [Tool; 63] = [
     Tool { cli: "browse", mcp: "browse", about: "Open the scenario browser until the player quits.", args: "" },
     Tool { cli: "play", mcp: "play", about: "Open a game window for the player. Wait for the run to finish.", args: PLAY_ARGS },
     Tool { cli: "watch", mcp: "watch", about: "Open a replay window and wait for playback. Takes a saved run, a .breezy file that someone shared, or a link to a replay on the leaderboards, from the moment in the link.", args: "run:string!" },
@@ -34,7 +34,9 @@ const TOOLS: [Tool; 62] = [
     Tool { cli: "my-links", mcp: "my_links", about: "List the player's links to groups and scenarios on our server, or stop one. Ask the player before stopping one.", args: "stop:string" },
     Tool { cli: "tune", mcp: "tune_scenario", about: "Read or update browser tuning for one version.",
         args: "scenario:string! speed:number size:number acceleration:number distance:number elevation:number racing_line:boolean duration:number targets:integer hits:integer mode:string wobble:boolean shape:string" },
-    Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults. Omit all arguments to inspect.", args: SETTING_ARGS },
+    Tool { cli: "settings", mcp: "settings", about: "Read or change saved game defaults, in the settings profile in use. Omit all arguments to inspect.", args: SETTING_ARGS },
+    Tool { cli: "profiles", mcp: "settings_profiles", about: "List the player's settings profiles, or switch to one, create, rename or delete one. Each has all of their settings. An open game follows when its settings are opened. Only change them when asked.",
+        args: "create:string copy:string defaults:boolean rename:string to:string use:string delete:string" },
     Tool { cli: "preview-sound", mcp: "preview_sound", about: "Audition one hit or a short tracking sequence.",
         args: "sound:string! tracking:boolean volume:integer" },
     Tool { cli: "import", mcp: "import_scenario", about: "Import a .json scenario of your own or from a friend, or a link to one from our website. For a link, check only says what it would do, a scenario of the player's that differs stays unless update is on, and the answer has the tuning and seed to play.",
@@ -93,7 +95,7 @@ const TOOLS: [Tool; 62] = [
     Tool { cli: "ban", mcp: "ban_player", about: "Admins only. Ban a player and take their runs off every leaderboard, or let them back.", args: "player:integer! restore:boolean" }
 ]
 
-const DETAILS: [(str, str); 78] = [
+const DETAILS: [(str, str); 84] = [
     ("theme", "Colour of the room"), ("target", "Target colour"), ("accent", "Colour of the menus and HUD"),
     ("crosshair_colour", "Crosshair colour"), ("crosshair_outline", "Colour around the crosshair"),
     ("value", "Sensitivity in the selected unit"), ("dpi", "Mouse DPI for cm/360"),
@@ -129,10 +131,12 @@ const DETAILS: [(str, str); 78] = [
     ("before", "Benchmark to compare, as for result"), ("after", "Benchmark to compare it with"),
     ("similar", "Also use every other benchmark with exactly the same setup as each of the two. That gives an interval without repeats, and covers changes from one benchmark to the next"), ("path", "Path to the file: .json for a scenario, .breezy for a group or a replay. A group or a scenario can also be a link. For export-account, a new folder. For a backup, a .breezybackup file, or a folder to put one in. For benchmarks, a .breezybench file"), ("stop", "Make the link stop working. For my-links, the link or its ID"), ("position", "Where to move the scenario in its group, from 1"), ("group", "Group name from groups")
     ("check", "Only say what would change"), ("update", "Replace the player's own scenarios that differ from the ones in the file"), ("open", "Show the page in the browser"),
-    ("limit", "How many to return"), ("reset", "Restore defaults first, keeping your usage stats choice"), ("undo_reset", "Bring back the settings from before the last reset"),
+    ("limit", "How many to return"), ("reset", "Restore defaults first, in the profile in use, keeping your usage stats choice"),
     ("player", "Player ID from a leaderboard, or for a profile also its link"), ("profile", "Give the player a public page with their leaderboard scores. Turn off with --profile=false"), ("restore", "Undo it. A deleted score's saved run can then go up again"),
     ("anonymous", "Show a number instead of the player's name on leaderboards. Turn off with --anonymous=false"), ("everywhere", "End the logins on all computers"),
     ("saved", "Also upload the personal bests already saved on this computer"), ("all", "Every leaderboard"),
+    ("create", "Name of a new profile. It starts as a copy of the one in use"), ("copy", "Profile that the new one starts as a copy of"), ("defaults", "Start the new profile from the default settings"),
+    ("rename", "Profile to rename"), ("to", "Its new name"), ("use", "Profile to switch to"), ("delete", "Profile to delete for good. It can't be the one in use"),
     ("confirm", "The account's name, exactly as `account` shows it"),
     ("include", "What to take, separated by commas: runs, scenarios, tuning, groups, settings, computer (display settings), benchmarks, or all. A backup has all by default, and a restore leaves out computer and benchmarks"),
     ("replace", "Use the backup's version where it differs from the player's. Theirs is backed up first"),
@@ -276,6 +280,7 @@ fn call(home: str, name: str, args: std.json.Value) -> Option<str>
         "list" => std.json.encode(library(home)?),
         "families" => std.json.encode(family_names(home)?),
         "settings" => settings_command(home, args)?,
+        "profiles" => profiles_command(home, args)?,
         "save-as" => {
             let base = lookup(home, need_arg(args, "scenario")?)?
             std.json.encode(save_copy(home, base, setup_args(args, read_tuning(home, base)?), need_arg(args, "name")?)?)

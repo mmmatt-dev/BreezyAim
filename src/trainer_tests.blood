@@ -289,7 +289,7 @@ test "settings convert units, keep each game's presets and reset" {
         before.sensitivity = 0.123
         let after = before.clone()
         after.set("ceiling", json("\"plain\""))?
-        save_changes(home, mut before, after)?
+        save_changes(home, mut before, after, FIRST_PROFILE)?
         let saved = json(read_settings(home)?.json())
         assert (text_arg(saved, "ceiling") ?? "") == "plain" && (text_arg(saved, "fps_meter") ?? "") == "off"
         assert (number_arg(saved, "sensitivity") ?? 0.0) == 0.033 && (number_arg(saved, "fps_limit") ?? 0.0) == 1000.0
@@ -322,7 +322,7 @@ test "settings convert units, keep each game's presets and reset" {
         let edited = opened.clone()
         edited.choices[TEARING] = 1
         change(home, "{\"enhanced_vsync\":\"on\"}")?
-        save_changes(home, mut opened, edited)?
+        save_changes(home, mut opened, edited, FIRST_PROFILE)?
         assert read_settings(home)?.choices[TEARING] == 1 && read_settings(home)?.choices[ENHANCED_VSYNC] == 0
         // Settings saved before it was renamed.
         let old = Look.defaults()

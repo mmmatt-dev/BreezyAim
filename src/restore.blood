@@ -473,24 +473,83 @@ priv fn PartReport.weigh(mut t: PartReport, name: str, same: bool, usual: bool, 
     how == .Replace
 }
 
+/// `mine` with the settings from a backup. `notes` gets what the player should know.
+priv fn Look.taking_from(mine: Look, v: std.json.Value, mut notes: Vec<str>) -> Look fails { Problem } {
+    let new = mine.clone()
+    let left = new.take_half(v, false)?
+    if !left.is_empty() { note_once(mut notes, "Settings that this version can't use: ${std.text.join(left, ", ")}.") }
+    new.spread_keys(v)
+    // Whoever turned these off said so about themselves, and an older backup doesn't change that.
+    if !mine.shares_usage() { new.choices[USAGE_STATS] = mine.choices[USAGE_STATS] }
+    for i in 1..KEYS.len() { for j in 0..i { if new.keys[i] == new.keys[j] { refuse("Two actions have the same key")? } } }
+    for i in 0u64..3 {
+        if option_at(CHOICES[WALLS + i].1, new.choices[WALLS + i].to_u64()) != "custom" || !new.images[i].is_empty() { continue }
+        new.choices[WALLS + i] = mine.choices[WALLS + i]
+        note_once(mut notes, "The picture on your ${CHOICES[WALLS + i].0} isn't in the backup. Choose it again under Settings.")
+    }
+    new
+}
+
+priv fn note_once(mut notes: Vec<str>, text: str) { if !notes.contains(text) { notes.push(text.clone()) } }
+
+/// The one in use is in `settings.json`, in a backup as in the data folder. Profiles go by name, so with some in the backup its
+/// `settings.json` is one of them, and not simply for whichever the player has in use.
+priv fn Opened.restore_profiles(o: Opened, home: str, how: Taking, live: std.json.Value, mut t: PartReport, mut r: RestoreReport) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(f) = o.file(PROFILES_FILE) else { return false }
+    try {
+        let (theirs, active) = profile_entries(o.read(f)?)?
+        let .Some(used) = active else { fail Problem { message: "Not valid profiles" } }
+        theirs[used].1 = live.clone()
+        let (own, sound) = own_settings(home)
+        // Damaged settings have to be sorted out first.
+        if !sound { return false }
+        let p = profiles_with(home, own)?
+        // Nothing of the player's own yet, or a restore that stopped before it got here.
+        let fresh = p.text.is_empty() && (own.half(false) == Look.defaults().half(false) || own.taking_from(live, mut [])?.half(false) == own.half(false))
+        if fresh {
+            p = Profiles { at: used }
+            for x in theirs { p.list.push(Profile { name: x.0.clone(), look: own.taking_from(x.1, mut r.notes)? }) }
+            t.added += theirs.len()
+            if how != .Look { p.store(home)? }
+            return true
+        }
+        let changed = false
+        for x in theirs {
+            let name = "profile ${x.0}"
+            let .Some(i) = p.find(x.0) else {
+                if p.list.len() >= MOST_PROFILES { r.skip(name, "You can have at most $MOST_PROFILES profiles"); continue }
+                p.add(x.0, own.taking_from(x.1, mut r.notes)?)?
+                t.added += 1
+                changed = true
+                continue
+            }
+            let mine = p.list[i].look.clone()
+            let new = mine.taking_from(x.1, mut r.notes)?
+            // How the list is split up isn't a reason to ask.
+            let usage = new.choices[USAGE_STATS]
+            new.share(mine)
+            if new.half(false) == mine.half(false) { t.already_had += 1; continue }
+            t.differs(name)
+            if how != .Replace { continue }
+            changed = true
+            p.list[i].look = new
+            // Someone who turned these off in the backup's settings still wants that.
+            if usage == 1 { p.list[p.at].look.choices[USAGE_STATS] = 1 }
+        }
+        if changed && how != .Look { p.store(home)? }
+        return true
+    } catch { Problem { message } => { r.skip(f.path, message); return false }, _ => ? }
+}
+
 fn Opened.restore_settings(o: Opened, home: str, how: Taking, mut t: PartReport, mut r: RestoreReport) needs { std.sys.Fs } fails { std.sys.IoError } {
     if o.file("settings.json") is .Some(f) {
         try {
-            let (mine, sound) = own_settings(home)
-            let new = mine.clone()
             let v = o.text(f)?
-            let left = new.take_half(v, false)?
-            if !left.is_empty() { r.notes.push("Settings that this version can't use: ${std.text.join(left, ", ")}.") }
-            new.spread_keys(v)
-            // Whoever turned these off said so about themselves, and an older backup doesn't change that.
-            if !mine.shares_usage() { new.choices[USAGE_STATS] = mine.choices[USAGE_STATS] }
-            for i in 1..KEYS.len() { for j in 0..i { if new.keys[i] == new.keys[j] { refuse("Two actions have the same key")? } } }
-            for i in 0u64..3 {
-                if option_at(CHOICES[WALLS + i].1, new.choices[WALLS + i].to_u64()) != "custom" || !new.images[i].is_empty() { continue }
-                new.choices[WALLS + i] = mine.choices[WALLS + i]
-                r.notes.push("The picture on your ${CHOICES[WALLS + i].0} isn't in the backup. Choose it again under Settings.")
+            if !o.restore_profiles(home, how, v, mut t, mut r)? {
+                let (mine, sound) = own_settings(home)
+                let new = mine.taking_from(v, mut r.notes)?
+                if t.weigh("settings", sound && new.half(false) == mine.half(false), sound && mine.half(false) == Look.defaults().half(false), how) { replace_settings(home, new, sound)? }
             }
-            if t.weigh("settings", sound && new.half(false) == mine.half(false), sound && mine.half(false) == Look.defaults().half(false), how) { replace_settings(home, new, sound)? }
         } catch { Problem { message } => { r.skip(f.path, message) }, _ => ? }
     }
     if o.file("replay-bindings.json") is .Some(f) {
