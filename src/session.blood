@@ -439,11 +439,13 @@ fn session_loop(mut g: Game, home: str, launch: Launch, q: BoardQueue) -> Option
                 if !g.moved.is_empty() { break }
                 continue
             }
+            g.undo = read_undo(home)
             let pick = g.browse_with(mut list.entries, selected, error, q)?
             error = ""
             // Someone has seen the window and used it, so this version works.
             forget_old(home)
             // Settings opened from the list are saved as soon as they close, because a browser tab can go without a word.
+            keep_undo(home, g.undo)?
             save_changes(home, mut look, g.look)?
             let recent: Option<u64> = .None
             match pick {

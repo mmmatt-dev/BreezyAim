@@ -3,7 +3,7 @@ namespace aim
 
 /// What a click on something means.
 @derive(Copy, Eq) enum Act {
-    EditHud, Widget { n: u64 }, ShowWidget { n: u64 }, ResetWidget
+    EditHud, Widget { n: u64 }, ShowWidget { n: u64 }, ResetWidget, ResetAll, UndoReset
     Account, LogIn, LogOut, Join { saved: bool }, AddSaved, Leave, Name, Profile, Scores, DeleteScore { n: u64 }, DeleteScores, Restore { n: u64 }, Export, DeleteAccount, Data, Backup, Restores, Import, UsualFolder
     Update, Rankings, LocalScores, Share, RefreshBoard, WatchOnline { n: u64 }, CopyReplay { n: u64 }
     MouseTrail, SlowToggle, SlowRate, ZoomToggle, ZoomRate, ZoomPreset { n: u64 }, ResetPresets, Skip { forward: bool }, Practise { same_seed: bool }
@@ -528,6 +528,8 @@ struct Menu {
     /// The slider being dragged, and the key row waiting for a key.
     sliding: Option<u64> = .None, listening: Option<u64> = .None
     editor: Editor = Editor {}, picker: Picker = Picker {}, notice: str = ""
+    /// Whether there is anything to reset, and a reset to undo.
+    changed: bool = false, undo: bool = false
 }
 
 fn unit_name(l: Look) -> str {
@@ -700,7 +702,15 @@ fn Menu.buttons(m: Menu, look: Look, mode: u32) -> Vec<Button> {
             out.push(Button { act: .Performance, x: LEFT, y: 209.0, w: RIGHT - LEFT, label: "Apply and open Performance Lab" })
         }
     }
-    if m.page == PAGE_INTERFACE { out.push(Button { act: .EditHud, x: 110.0, y: 8.0, w: 118.0, label: "Move HUD  [H]" }) }
+    if m.page == PAGE_INTERFACE {
+        if m.undo { out.push(Button { act: .EditHud, x: 80.0, y: 8.0, w: 66.0, label: "Move HUD" }) }
+        else { out.push(Button { act: .EditHud, x: 104.0, y: 8.0, w: 112.0, label: "Move HUD  [H]" }) }
+    }
+    // "Paused" is there otherwise.
+    if !m.paused {
+        if m.changed { out.push(Button { act: .ResetAll, x: if m.undo { 150.0 } else { 224.0 }, y: 8.0, w: 68.0, label: "Reset all" }) }
+        if m.undo { out.push(Button { act: .UndoReset, x: 220.0, y: 8.0, w: 74.0, label: "Undo reset" }) }
+    }
     if m.page == PAGE_SOUND {
         out.push(Button { act: .Hear { hit: 0 }, x: LEFT, y: 160.0, w: 86.0, label: "Single" })
         out.push(Button { act: .Hear { hit: 1 }, x: 105.0, y: 160.0, w: 98.0, label: "Tracking" })
@@ -920,16 +930,25 @@ fn Game.drop_image(mut g: Game, mut m: Menu, x: f64, y: f64) needs { Stage, std.
 
 @derive(Copy) enum Left { Performance, Data, Closed, Done, Firing, Restart, SameSeed, Scenarios }
 
+/// Only the scenario list knows where to keep what an undo brings back.
+fn Menu.offer(mut m: Menu, g: Game) {
+    if m.paused || g.mode != MODE_LIST { return }
+    m.changed = !g.look.untouched(g.defaults)
+    m.undo = g.undo.is_some()
+}
+
 /// Change settings with a live preview. They only stay when applied, or when a paused run resumes or restarts.
 /// `Cancel` goes back to the run without them.
 fn Game.settings_menu(mut g: Game, scene: Option<view Run>) -> Left needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     g.use("settings")
     let paused = scene.is_some()
     let original = g.look.clone()
+    let undo = g.undo.clone()
     let locked = g.mode == MODE_WATCH
     let page = if locked { PAGE_ARENA } else { PAGE_AIM }
     let m = Menu { page: page, row: FIRST[page], locked: locked, paused: paused, notice: if paused && !locked { "Aim changes are saved in replay." } else { "" } }
     let out = Left.Done
+    m.offer(g)
     g.draw_menu(m, scene)?
     if paused { g.sound.rest(g.look) }
     loop {
@@ -943,15 +962,16 @@ fn Game.settings_menu(mut g: Game, scene: Option<view Run>) -> Left needs { Stag
         if act is .Apply | .Fire | .Restart | .SameSeed { break }
         if act is .EditHud {
             m.notice = if paused { "Resume to keep your HUD layout" } else { "Apply to keep your HUD layout" }
-            if g.edit_hud(scene)? { g.draw_menu(m, scene)?; continue }
+            if g.edit_hud(scene)? { m.offer(g); g.draw_menu(m, scene)?; continue }
             act = .Quit
         }
         if act is .Quit { out = .Closed }
         if act is .ToList { out = .Scenarios }
-        if act is .Quit | .ToList | .Back { g.look = original; break }
+        if act is .Quit | .ToList | .Back { g.look = original; g.undo = undo; break }
         g.menu_act(mut m, act)?
         // The screen changes at once, and leaving without Apply undoes it.
         g.arrange()
+        m.offer(g)
         g.draw_menu(m, scene)?
     }
     g.arrange()
@@ -1086,6 +1106,18 @@ fn Game.menu_act(mut g: Game, mut m: Menu, act: Act) needs { Stage, std.sys.Env,
             if m.locked && m.page == PAGE_AIM { return }
             g.look.reset(m.page, g.defaults)
             g.sound.stop()
+        }
+        .ResetAll => {
+            g.undo = .Some(g.look.clone())
+            g.look.become(g.defaults)
+            g.sound.stop()
+            m.notice = "All settings are back to their defaults"
+        }
+        .UndoReset => {
+            let .Some(old) = std.mem.replace(mut g.undo, .None) else { return }
+            g.look.become(old)
+            g.sound.stop()
+            m.notice = "Your old settings are back"
         }
         .Tab { n } => {
             m.page = n

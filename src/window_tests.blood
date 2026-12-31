@@ -1475,6 +1475,7 @@ test "the GPU draws every screen" {
             for page in 0..PAGES.len() {
                 let name = PAGES[page].split(" ")
                 g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}", Menu { page: page, row: FIRST[page] })?
+                g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}-undo", Menu { page: page, row: FIRST[page], changed: true, undo: true })?
             }
 
             g.draw_layout(Layout {}, .None)?
