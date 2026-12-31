@@ -149,6 +149,22 @@ In plays of 42 seconds, 3 of 10,069 refreshes showed the last frame again with E
 3. Keep the GPU awake between frames, as on Linux.
 4. Keep its clocks up, with NVIDIA's Reflex Boost (VK_NV_low_latency2). After three or four seconds of so little work the card went from P0 to P5, its memory from 9,501 to 810 MHz. Then some frames missed their refresh however early they were, up to 128 of 1,200. This takes 94 W instead of 33 W, and uncapped play takes 215 W. It goes off outside play, or the pause menu would take 94 W as well instead of 19. Check that with `nvidia-smi` after changing it.
 
+**It has to suit other PCs too.** Nothing in the timing is set for one computer: it measures how long drawing takes and learns the rest. To check that, we built versions with changes that imitate other PCs and also tried other refresh rates. That found three problems which this PC hides at 240 Hz:
+
+- **Slow graphics cards.** Two uncapped frames on their way at once wait behind each other. When drawing takes far longer than preparing a frame there is now only one, and none that would be in the way of the one for Windows. With 3 ms a frame that took mouse to screen from 11.5 to 5.4 ms, and FPS from 338 to 240.
+- **Low refresh rates.** Learning goes by frames, and slow ones from when the window opened counted for 256 more. At 60 Hz that kept lag 8 ms too high for the first four to eight seconds. Now they are forgotten after 32.
+- **Late frames with nearly a refresh to spare** made it learn four times slower, though drawing later had nothing to do with them.
+
+| Imitated PC | Uncapped, mouse to screen p50 | Enhanced VSync |
+|---|---:|---:|
+| 60 Hz (half a refresh, 8.3 ms, is only the wait for a movement to be in a picture) | 11.2 ms | 10.0 ms |
+| 144 Hz | 4.7 ms | 4.1 ms |
+| 240 Hz, 3 ms to draw a frame, none of NVIDIA's extensions | 5.4 ms | 5.2 ms |
+| 240 Hz, 6.5 ms to draw a frame, so too slow for the screen | 13.6 ms | 13.5 ms |
+| 240 Hz, two CPU threads | 2.9 ms | 2.7 ms |
+
+A real AMD or Intel card hasn't been tried. Without `VK_EXT_present_timing` every frame goes to Windows, as before, at about 10,500 FPS on this PC.
+
 **What is left:**
 
 - **Pixels.** At 1080p they take the RTX 3080 about 12 of the 17 us, close to the most it can fill. Without any other cost that is about 82,000 FPS, so 100,000 needs fewer pixels or a faster card.

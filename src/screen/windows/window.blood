@@ -284,6 +284,15 @@ fn Window.hears(mut w: Window, now: u64) -> bool {
     !w.trust.blind
 }
 
+/// When to start the frame for Windows, if one started at `now` that takes `work` would be in its way.
+fn Window.next_up(mut w: Window, now: u64, work: u64) -> Option<u64> {
+    if w.at == 0 { w.at = w.beat.next(now) ?? now }
+    if in_the_way(now, work, w.at) { .Some(w.at) } else { .None }
+}
+
+/// Whether the GPU would still be busy at `at` with a frame started at `now`.
+fn in_the_way(now: u64, work: u64, at: u64) -> bool { now < at && now + work > at }
+
 /// Whether the frame drawn at `now` is the one for Windows. If the last one should be on the screen by now and is not, it waits in
 /// line and this one would wait behind it, so leave out a refresh.
 fn Window.is_time(mut w: Window, now: u64) -> bool {

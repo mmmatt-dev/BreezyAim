@@ -72,3 +72,9 @@ test "ticks of Windows' counter become times on our clock, before and after the 
     // From before our clock began.
     assert t.when(-10000000) == 0
 }
+
+test "a frame that nobody sees isn't started when it would be in the way of the one for Windows" {
+    assert !in_the_way(1000000, 1000000, 5000000) && in_the_way(4500000, 1000000, 5000000)
+    // It is time already.
+    assert !in_the_way(5000000, 1000000, 5000000)
+}
