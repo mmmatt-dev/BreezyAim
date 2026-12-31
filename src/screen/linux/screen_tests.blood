@@ -372,7 +372,7 @@ test "our own images and tearing leave plain VSync's frames time to be shown" {
             if e is .Motion { dx, dy, .. } { x = x + dx.to_f64(); y = y + dy.to_f64() }
             if e is .Wheel { dy, .. } { clicks = clicks + dy.to_f64() }
         }
-        assert x == 5000.0 && y == -5000.0 && clicks == 200.0
+        assert x == 5000.0 && y == -5000.0 && clicks == -200.0
         assert w.queue.read().lost == 0
         discard(move w)
     }

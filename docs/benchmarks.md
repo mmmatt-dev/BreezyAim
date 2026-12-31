@@ -28,7 +28,7 @@ The first benchmark picks the completed player run with the most mouse input per
 
 Every benchmark that finishes is kept, whether you start it in the game, from the CLI or through MCP. The first time, the history also takes in the latest result and the baselines that older versions left. `latest.json`, the baselines and `--save` work as before.
 
-In the Performance Lab, choose **History** or press H. Open a result to compare it, open its report, export it or delete it. Drop a file on the list to import it.
+In the Performance Lab, choose **History** or press H. Open a result to compare it, open its report, export it or delete it. A long list has pages: use the arrows at the top, or ← and →. Drop a file on the list to import it.
 
 ```sh
 ./aim bench-history --suite modes              # newest first, 20 unless you pass --limit

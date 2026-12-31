@@ -1,0 +1,117 @@
+/// Lists that are longer than their panel and move with the wheel.
+namespace aim
+
+/// How many rows one click of the wheel moves.
+const CLICK_ROWS: f64 = 3.0
+
+/// How far down a list is, in rows. A click of the wheel glides there. A touchpad already moves in small steps, so it moves the list directly.
+struct Scroll { at: f64 = 0.0, ease: Option<motion.WheelEase> = .None, kind: motion.WheelDeltaKind = .Idle, seen: u64 = 0, row: f64 = 0.0 }
+
+fn Scroll.moving(s: Scroll) -> bool { s.ease.is_some() }
+
+/// Where it is going.
+fn Scroll.target(s: Scroll) -> f64 { if s.ease is .Some(e) { e.target() } else { s.at } }
+
+/// The wheel turned at `now`, over a list whose rows are `row` pixels tall. True if that moves it. Without `glide` it gets there at once.
+fn Scroll.wheel(mut s: Scroll, dy: f64, count: u64, shown: u64, row: f64, now: u64, glide: bool) -> bool {
+    let most = count.saturating_sub(shown).to_f64()
+    let from = std.f64.min(s.target(), most)
+    let to = std.f64.clamp(from + CLICK_ROWS * dy, 0.0, most)
+    let clicks = s.kind.step(now.to_f64() / 1e9, dy == std.f64.floor(dy))
+    s.row = row
+    if to == from { return false }
+    if !glide || !clicks {
+        s.ease = .None
+        s.at = to
+        return true
+    }
+    let e = s.ease ?? motion.WheelEase.still(std.f64.min(s.at, most), .Chromium)
+    if s.ease.is_none() { s.seen = now }
+    if e.retarget(to, row) { s.ease = .Some(e) } else { s.ease = .None; s.at = to }
+    true
+}
+
+/// Move on to `now`. True if it was moving, so there is something to draw.
+fn Scroll.advance(mut s: Scroll, now: u64) -> bool {
+    let .Some(e) = s.ease else { return false }
+    e.advance(now.saturating_sub(s.seen).to_f64() / 1e9, false)
+    s.seen = now
+    s.at = e.value()
+    s.ease = if e.done() { .None } else { .Some(e) }
+    true
+}
+
+/// The rows in view, from `first` up to `end`. The outer two may be cut off. `at` falls on a whole pixel, so text stays sharp.
+@derive(Copy) struct Rows { first: u64, end: u64, at: f64 }
+
+fn Scroll.rows(s: Scroll, count: u64, shown: u64) -> Rows {
+    let most = count.saturating_sub(shown).to_f64()
+    let at = std.f64.clamp(s.at, 0.0, most)
+    if s.row > 0.0 { at = motion.on_grid_or_end(at, most, s.row) }
+    Rows { first: at.to_u64(), end: std.num.min(count, std.f64.ceil(at).to_u64() + shown), at: at }
+}
+
+/// The top of row `i` in a list that starts at `top` with rows `step` apart.
+fn Rows.y(r: Rows, i: u64, top: f64, step: f64) -> f64 { top + step * (i.to_f64() - r.at) }
+
+/// Whether no row is cut off.
+fn Rows.whole(r: Rows) -> bool { r.at == std.f64.floor(r.at) }
+
+/// Remove what was drawn above `top` or below `bottom` since `out` had `start` corners. Triangles across an edge are cut there.
+fn Canvas.trim_rows(mut c: Canvas, start: u64, top: f64, bottom: f64) {
+    let low = (c.y + c.s * top).to_f32()
+    let high = (c.y + c.s * bottom).to_f32()
+    let drawn = c.out[start..].to_vec()
+    c.out.truncate(start)
+    for i in 0..drawn.len() / 3 {
+        let shape: Vec<screen.Vertex> = [drawn[3 * i], drawn[3 * i + 1], drawn[3 * i + 2]]
+        if shape.all({ v => v.y >= low && v.y <= high }) {
+            for v in shape { c.out.push(v) }
+            continue
+        }
+        shape = cut_at(cut_at(shape, low, true), high, false)
+        for k in 2..shape.len() {
+            c.out.push(shape[0])
+            c.out.push(shape[k - 1])
+            c.out.push(shape[k])
+        }
+    }
+}
+
+/// The part of a shape without dents that is below `edge` on the screen, or above it.
+fn cut_at(shape: Vec<screen.Vertex>, edge: f32, below: bool) -> Vec<screen.Vertex> {
+    let out: Vec<screen.Vertex> = []
+    for i in 0..shape.len() {
+        let a = shape[i]
+        let b = shape[(i + 1) % shape.len()]
+        let a_in = if below { a.y >= edge } else { a.y <= edge }
+        let b_in = if below { b.y >= edge } else { b.y <= edge }
+        if a_in { out.push(a) }
+        if a_in != b_in {
+            let part = (edge - a.y) / (b.y - a.y)
+            out.push(screen.Vertex { x: a.x + (b.x - a.x) * part, y: edge, u: a.u + (b.u - a.u) * part, v: a.v + (b.v - a.v) * part, ink: a.ink })
+        }
+    }
+    out
+}
+
+fn Shelf.moving(s: Shelf) -> bool { s.recent.moving() || s.board.scroll.moving() }
+
+fn Shelf.advance(mut s: Shelf, now: u64) -> bool {
+    let runs = s.recent.advance(now)
+    s.board.scroll.advance(now) || runs
+}
+
+/// Sleep until the screen is ready for another frame.
+fn Game.next_frame(mut g: Game) needs { Stage, std.sys.Clock } fails { Problem } {
+    g.desk[0].window.wait_for_refresh(g.shown_at + std.num.max(g.desk[0].window.interval(), 8333333))
+    g.desk[0].pump(0)?
+}
+
+/// The next event while a list moves, or a redraw for its next frame. Once it stops, `board_event` sleeps as before.
+fn Game.glide_event(mut g: Game, q: BoardQueue) -> screen.Event needs { Stage, std.sys.Clock } fails { Problem } {
+    if g.poll() is .Some(e) { return e }
+    g.shelf.board.collect(q)
+    g.next_frame()?
+    .Redraw
+}

@@ -5,22 +5,58 @@ namespace aim
 struct FormRow { title: str, about: str, label: str = "", act: Act = .None }
 
 /// With `drops`, a file or folder dropped on it is `.Import`.
-struct Form { heading: str = "Account", drops: bool = false, title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", scroll: f64 = 0.0 }
+struct Form { heading: str = "Account", drops: bool = false, title: str, about: Vec<str> = [], rows: Vec<FormRow> = [], buttons: Vec<Button> = [], chosen: Act = .None, note: str = "", page: u64 = 0
+    /// Sentences below the rows.
+    foot: Vec<str> = [] }
 
-/// Enough for every row of the Account page. Only lists that can grow, like scores, have to scroll.
+/// Enough for every row of the Account page. Lists that can grow, like scores, go in two columns of smaller rows when there are more.
 const FORM_ROWS: u64 = 6
+/// The most that fit then. The rest are on further pages.
+const FORM_PAGE: u64 = 18
+const SMALL_STEP: f64 = 22.0
+const FOOT_STEP: f64 = 10.0
 const FORM_TOP: f64 = 74.0
 const FORM_STEP: f64 = 33.0
 
-fn Form.first(s: Form) -> u64 { first_row(s.scroll, s.rows.len(), FORM_ROWS) }
+fn Form.small(s: Form) -> bool { s.rows.len() > FORM_ROWS || !s.foot.is_empty() }
+
+/// How many rows a page has space for. Sentences below them take some of it.
+fn Form.room(s: Form) -> u64 {
+    if s.foot.is_empty() { return FORM_PAGE }
+    let left = SMALL_STEP * (FORM_PAGE / 2).to_f64() - 6.0 - FOOT_STEP * s.foot.len().to_f64()
+    2 * std.num.max(2u64, std.f64.max(0.0, left / SMALL_STEP).to_u64())
+}
+
+fn Form.pages(s: Form) -> u64 { std.num.max(1u64, (s.rows.len() + s.room() - 1) / s.room()) }
+
+/// The rows on this page, from the first up to the second. Pages can have gone since it was picked.
+fn Form.span(s: Form) -> (u64, u64) {
+    let first = std.num.min(s.page, s.pages() - 1) * s.room()
+    (first, std.num.min(s.rows.len(), first + s.room()))
+}
+
+/// Its label is drawn with the row.
+fn FormRow.small_button(r: FormRow, at: (f64, f64)) -> Button { area(r.act, at.0 + 210.0, at.1 + 3.0, 52.0, 14.0) }
+
+/// Where row `i` goes, reading down the first column and then the second.
+fn Form.spot(s: Form, i: u64) -> (f64, f64) {
+    if !s.small() { return (20.0, FORM_TOP + FORM_STEP * i.to_f64()) }
+    let span = s.span()
+    let deep = (span.1 - span.0 + 1) / 2
+    let n = i - span.0
+    (20.0 + 270.0 * (n / deep).to_f64(), FORM_TOP + SMALL_STEP * (n % deep).to_f64())
+}
 
 fn Form.all_buttons(s: Form) -> Vec<Button> {
     let out = s.buttons.clone()
-    let first = s.first()
-    for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
+    let span = s.span()
+    for i in span.0..span.1 {
         let row = s.rows[i]
-        if !row.label.is_empty() { out.push(Button { act: row.act, x: 434.0, y: FORM_TOP + FORM_STEP * (i - first).to_f64() + 3.5, w: 112.0, label: row.label.clone() }) }
+        let at = s.spot(i)
+        if row.label.is_empty() { continue }
+        out.push(if s.small() { row.small_button(at) } else { Button { act: row.act, x: 434.0, y: at.1 + 3.5, w: 112.0, label: row.label.clone() } })
     }
+    if s.pages() > 1 { for up in [false, true] { out.push(Button { act: .Page { up: up }, x: if up { 534.0 } else { 466.0 }, y: 14.0, w: 22.0, label: if up { ">" } else { "<" } }) } }
     out
 }
 
@@ -31,19 +67,47 @@ fn Game.draw_form(mut g: Game, s: Form, hot: Act) needs { Stage, std.sys.Clock }
     g.canvas.text(24.0, 49.0, cut(ascii(s.title), 60), WHITE)
     let y: f64 = if s.rows.is_empty() { 82.0 } else { 62.0 }
     for line in s.about { g.canvas.fit_note(24.0, y, 528.0, ascii(line), t.second); y += 14.0 }
-    let first = s.first()
-    for i in first..std.num.min(s.rows.len(), first + FORM_ROWS) {
+    let span = s.span()
+    if s.pages() > 1 { g.canvas.label_in(511.0, 21.5, "${span.0 / s.room() + 1} of ${s.pages()}", WHITE) }
+    for i in span.0..span.1 {
         let row = s.rows[i]
-        let top = FORM_TOP + FORM_STEP * (i - first).to_f64()
+        let at = s.spot(i)
+        let top = at.1
+        if s.small() {
+            let wide = if row.label.is_empty() { 250.0 } else { 194.0 }
+            g.canvas.box(at.0, top, 266.0, 20.0, 5.0, t.tile)
+            g.canvas.squeeze(at.0 + 8.0, top + 2.6, wide, ascii(row.title), 0.9, WHITE)
+            g.canvas.squeeze(at.0 + 8.0, top + 12.0, wide, ascii(row.about), 0.74, t.muted)
+            if !row.label.is_empty() {
+                let b = row.small_button(at)
+                g.canvas.box(b.x, b.y, b.w, b.h, 4.0, if hot == b.act { t.main } else { t.button })
+                g.canvas.note_in(b.x + b.w / 2.0, b.y + 4.0, row.label, if hot == b.act { DARK } else { WHITE })
+            }
+            continue
+        }
         g.canvas.box(20.0, top, 536.0, 29.0, 6.0, t.tile)
         g.canvas.text(30.0, top + 5.0, cut(ascii(row.title), 48), WHITE)
         g.canvas.fit_note(30.0, top + 17.5, 392.0, ascii(row.about), t.muted)
     }
-    g.canvas.scrollbar(561.0, FORM_TOP, FORM_STEP * FORM_ROWS.to_f64() - 4.0, first, FORM_ROWS, s.rows.len())
+    let deep = (span.1 - span.0 + 1) / 2
+    for i in 0..s.foot.len() { g.canvas.fit_note(24.0, FORM_TOP + SMALL_STEP * deep.to_f64() + 6.0 + FOOT_STEP * i.to_f64(), 528.0, ascii(s.foot[i]), t.muted) }
     if !s.note.is_empty() { g.canvas.fit_note(24.0, 273.0, 528.0, ascii(s.note), t.second) }
     g.canvas.buttons(s.all_buttons(), hot, s.chosen)
     g.show()?
 }
+
+/// Text no wider than `w`: smaller if need be, and cut short when that would make it hard to read.
+fn Canvas.squeeze(mut c: Canvas, x: f64, y: f64, w: f64, text: str, most: f64, rgb: u32) {
+    let least = 0.7 * most
+    let shown = text.clone()
+    let count = text.len()
+    while count > 1 && width(BODY, shown, least) > w { count -= 1; shown = "${text[..count]}..." }
+    let size = std.f64.clamp(w / std.f64.max(1.0, width(BODY, shown, 1.0)), least, most)
+    c.glyphs(x, y + (most - size) * 3.5, BODY, shown, size, ink(rgb, GLYPH))
+}
+
+/// Turn to another page, and round to the other end from the last.
+fn Form.turn(mut s: Form, up: bool) { s.page = (s.span().0 / s.room() + (if up { 1 } else { s.pages() - 1 })) % s.pages() }
 
 /// Show it until the player picks something. Escape and closing the window go back.
 fn Game.form(mut g: Game, mut s: Form) -> Act needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
@@ -56,21 +120,19 @@ fn Game.form(mut g: Game, mut s: Form) -> Act needs { Stage, std.sys.Clock, std.
             match e {
                 .Close => { g.closed = true; return .Back }
                 .Key { sym: ESCAPE, .. } => { return .Back }
+                // The arrows, Page Up and Page Down.
+                .Key { sym, .. } if s.pages() > 1 && (sym == 0xff51 || sym == 0xff53 || sym == 0xff55 || sym == 0xff56) => { s.turn(sym == 0xff53 || sym == 0xff56); hot = .None; break }
                 .Redraw => { break }
                 .Drop if s.drops => { return .Import }
                 .Button { button: 1, down: true, x, y, .. } => {
                     let act = hit(s.all_buttons(), p, x, y)
+                    if act is .Page { up } { s.turn(up); break }
                     if act != .None { return act }
                 }
                 .Point { x, y } => {
                     g.mouse = [x, y]
                     let over = hit(s.all_buttons(), p, x, y)
                     if over != hot { hot = over; break }
-                }
-                .Wheel { dy, .. } => {
-                    if !scroll(mut s.scroll, dy.to_f64(), s.rows.len(), FORM_ROWS) { continue }
-                    hot = hit(s.all_buttons(), p, g.mouse[0], g.mouse[1])
-                    break
                 }
                 _ => {}
             }
@@ -164,7 +226,7 @@ fn scores_form(all: Submissions, note: str) -> Form {
         if l.deleted {
             let score = ""
             for d in all.deleted { if d.board == l.board { score = score_label(d.score, d.unit) } }
-            s.rows.push(FormRow { title: "${cut(l.title, 32)}: deleted", about: "Only a run that beats $score goes up. Restore lets your saved best go up again.", label: "Restore", act: .Restore { n: n } })
+            s.rows.push(FormRow { title: "${cut(l.title, 32)}: deleted", about: "Beat $score to go up, or restore to let your best go up.", label: "Restore", act: .Restore { n: n } })
             continue
         }
         let count: u64 = 0
@@ -291,14 +353,14 @@ fn Game.account_page(mut g: Game, o: Online)
 fn Game.scores_page(mut g: Game, o: Online) -> str
         needs { std.sys.Net, Stage, std.tasks.Tasks, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Clock } fails { Problem } {
     let note = ""
-    let down: f64 = 0.0
+    let page: u64 = 0
     while !g.closed {
         let all = try { if g.ask_server(o, .Scores)? is .Scores { all } { all.clone() } else { return "" } } catch { Problem { message } => { return message.clone() } }
         let lines = all.lines()
         let s = scores_form(all, note)
-        s.scroll = down
+        s.page = page
         let act = g.form(mut s)?
-        down = s.scroll
+        page = s.page
         note = ""
         match act {
             .DeleteScore { n } => {

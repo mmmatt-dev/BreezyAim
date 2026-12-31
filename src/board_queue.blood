@@ -83,7 +83,7 @@ fn Rankings.fetch(mut r: Rankings, q: BoardQueue, id: str, refresh: bool) needs 
     r.ticket += 1
     r.notice = ""
     r.unavailable = false
-    if r.id != id { r.id = id.clone(); r.board = .None; r.scroll = 0.0 }
+    if r.id != id { r.id = id.clone(); r.board = .None; r.scroll = Scroll {} }
     r.pending = false
     if r.published is .Some(ids) && !ids.contains(id) {
         if !refresh { return }

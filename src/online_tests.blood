@@ -68,13 +68,13 @@ test "a scrolled leaderboard keeps server ranks and watch the right run" {
     assert b.entries[0].score == 949.099
     for _ in 0..10u64 { b.entries.push(b.entries[0].clone()) }
     let r = Rankings { open: true, id: id, board: .Some(b) }
-    assert scroll(mut r.scroll, 1.0, r.count(), BOARD_ROWS) && !scroll(mut r.scroll, 5.0, r.count(), BOARD_ROWS)
+    assert r.scroll.wheel(1.0, r.count(), BOARD_ROWS, 36.0, 0, false) && !r.scroll.wheel(5.0, r.count(), BOARD_ROWS, 36.0, 0, false)
     let buttons: Vec<Button> = []
     r.buttons(mut buttons)
-    assert r.first() == 1
+    assert r.rows().first == 1
     assert hit(buttons, Place { x: 0.0, y: 0.0, s: 1.0 }, 350.0, 79.0) is .WatchOnline { n: 1 }
     assert hit(buttons, Place { x: 0.0, y: 0.0, s: 1.0 }, 327.0, 79.0) is .CopyReplay { n: 1 }
-    assert scroll(mut r.scroll, -1.0, r.count(), BOARD_ROWS) && r.first() == 0
+    assert r.scroll.wheel(-1.0, r.count(), BOARD_ROWS, 36.0, 0, false) && r.rows().first == 0
 }
 
 test "leaderboard submission distinguishes a rank from an unchanged best" {

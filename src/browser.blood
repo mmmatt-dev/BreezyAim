@@ -11,6 +11,9 @@ const LIST_TOP: f64 = 106.0
 const LIST_LINES: u64 = 17
 const LINE_H: f64 = 12.0
 const RECENT_ROWS: u64 = 6
+const RECENT_TOP: f64 = 215.0
+const RECENT_STEP: f64 = 16.0
+const RECENT_END: f64 = RECENT_TOP + RECENT_STEP * 6.0
 /// The number editor sits in the middle of a page.
 const EDITOR_X: f64 = 134.0
 
@@ -173,9 +176,8 @@ fn Shelf.list_buttons(s: Shelf, entries: Vec<Entry>, at: u64, visible: Vec<u64>)
     for online in [false, true] { out.push(score_tab(online)) }
     if s.board.open { s.board.buttons(mut out) }
     else if s.index.lookup(entries[at].variant) is .Some(k) {
-        let count = s.records[k].runs.len()
-        let first = first_row(s.recent, count, RECENT_ROWS)
-        for i in first..std.num.min(first + RECENT_ROWS, count) { out.push(area(.Recent { n: i }, 201.0, 215.0 + (i - first).to_f64() * 16.0, 174.0, 15.0)) }
+        let rows = s.recent.rows(s.records[k].runs.len(), RECENT_ROWS)
+        for i in rows.first..rows.end { out.push(area(.Recent { n: i }, 201.0, rows.y(i, RECENT_TOP, RECENT_STEP), 174.0, 15.0).within(RECENT_TOP, RECENT_END)) }
     }
     let wall = entries[at].wall.is_some() && !entries[at].general
     if entries[at].wall.is_some() {
@@ -258,11 +260,12 @@ fn Canvas.browser_scores(mut c: Canvas, s: Shelf, e: Entry, hot: Act) needs { st
     c.browser_history(r)
     c.loud(203.0, 199.0, "Recent runs", WHITE)
     c.note_to(373.0, 200.0, "Click for details", t.muted)
-    let first = first_row(s.recent, r.runs.len(), RECENT_ROWS)
-    c.scrollbar(377.5, 215.0, 95.0, first, RECENT_ROWS, r.runs.len())
-    for i in first..std.num.min(first + RECENT_ROWS, r.runs.len()) {
+    let rows = s.recent.rows(r.runs.len(), RECENT_ROWS)
+    c.scrollbar(377.5, 215.0, 95.0, rows.at, RECENT_ROWS, r.runs.len())
+    let start = c.out.len()
+    for i in rows.first..rows.end {
         let item = r.runs[i]
-        let y = 215.0 + (i - first).to_f64() * 16.0
+        let y = rows.y(i, RECENT_TOP, RECENT_STEP)
         let rgb = if i == 0 { t.main } else { t.second }
         if hot == (Act.Recent { n: i }) { c.box(201.0, y, 174.0, 15.0, 4.0, t.button) }
         else if i % 2 == 0 { c.pane(201.0, y, 174.0, 15.0, 4.0, ink(WHITE, see_through(7))) }
@@ -271,6 +274,7 @@ fn Canvas.browser_scores(mut c: Canvas, s: Shelf, e: Entry, hot: Act) needs { st
         if item.score > 0.0 { c.box(276.0, y + 6.0, std.f64.max(3.5, 46.0 * item.score / std.f64.max(1.0, r.best)), 3.5, 1.75, rgb) }
         c.note_to(370.0, y + 4.5, r.show(item.score), if i == 0 { t.main } else { WHITE })
     }
+    if !rows.whole() { c.trim_rows(start, RECENT_TOP, RECENT_END) }
 }
 
 fn Canvas.browser_history(mut c: Canvas, r: Record) {
@@ -325,7 +329,7 @@ fn Canvas.library_list(mut c: Canvas, s: Shelf, entries: Vec<Entry>, at: u64, vi
         else { c.section_line(s, lines[i], y, hot) }
         y += LINE_H
     }
-    c.scrollbar(183.5, LIST_TOP, LINE_H * LIST_LINES.to_f64(), s.top, LIST_LINES, lines.len())
+    c.scrollbar(183.5, LIST_TOP, LINE_H * LIST_LINES.to_f64(), s.top.to_f64(), LIST_LINES, lines.len())
 }
 
 fn Canvas.section_line(mut c: Canvas, s: Shelf, l: Line, y: f64, hot: Act) {
@@ -652,11 +656,12 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
         if g.linked() { return .Link { at: at } }
         entries[at].refresh(g.look)
         if at != shown { shown = at; g.shelf.open = entries[at].section(g.shelf.by_level) }
-        if g.shelf.recent_of != entries[at].variant { g.shelf.recent_of = entries[at].variant.clone(); g.shelf.recent = 0.0 }
+        if g.shelf.recent_of != entries[at].variant { g.shelf.recent_of = entries[at].variant.clone(); g.shelf.recent = Scroll {} }
         if g.shelf.board.open && g.shelf.board.id != entries[at].variant {
             if sliding.is_none() { g.shelf.board.fetch(q, entries[at].variant, false) }
             else { g.shelf.board.board = .None; g.shelf.board.id = "" }
         }
+        if g.shelf.advance(std.sys.Clock.now()) { scrolled = true }
         let visible = g.shelf.visible(entries)
         g.shelf.reveal(entries, at, visible)
         let buttons = g.shelf.buttons(entries, at, visible)
@@ -665,7 +670,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
         let act = Act.None
         // Until there is something new to show.
         loop {
-            let e = g.board_event(q, g.shelf.board.open && g.shelf.board.pending && sliding.is_none())?
+            let e = if g.shelf.moving() { g.glide_event(q)? } else { g.board_event(q, g.shelf.board.open && g.shelf.board.pending && sliding.is_none())? }
             let p = page_place(g.canvas)
             if e is .Close { return .Leave }
             if e is .Redraw { break }
@@ -758,14 +763,14 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                 .Wheel { dy, .. } => {
                     let x = (g.mouse[0] - p.x) / p.s
                     if x >= 194.0 && x < 382.0 {
-                        scrolled = if g.shelf.board.open { scroll(mut g.shelf.board.scroll, dy.to_f64(), g.shelf.board.count(), BOARD_ROWS) }
-                            else if g.shelf.index.lookup(entries[at].variant) is .Some(k) { scroll(mut g.shelf.recent, dy.to_f64(), g.shelf.records[k].runs.len(), RECENT_ROWS) }
+                        scrolled = if g.shelf.board.open { g.shelf.board.scroll.wheel(dy.to_f64(), g.shelf.board.count(), BOARD_ROWS, p.s * BOARD_STEP, std.sys.Clock.now(), !g.desk.is_empty()) }
+                            else if g.shelf.index.lookup(entries[at].variant) is .Some(k) { g.shelf.recent.wheel(dy.to_f64(), g.shelf.records[k].runs.len(), RECENT_ROWS, p.s * RECENT_STEP, std.sys.Clock.now(), !g.desk.is_empty()) }
                             else { false }
                         if scrolled { break }
                         continue
                     }
-                    if dy > 0.0 { act = nearby(visible, at, false, false) }
-                    if dy < 0.0 { act = nearby(visible, at, true, false) }
+                    if dy > 0.0 { act = nearby(visible, at, true, false) }
+                    if dy < 0.0 { act = nearby(visible, at, false, false) }
                 }
                 .Key { sym, repeat: false, .. } => {
                     act = match sym {

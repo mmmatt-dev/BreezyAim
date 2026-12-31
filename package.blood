@@ -3,7 +3,7 @@ Package {
     version: "0.2.1"
     entry: "aim.main"
     src: "src"
-    deps: [Dep { name: "image", source: .Blood }, Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "motion", source: .Blood }, Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
     test_deps: [Dep { name: "zip", source: .Blood }]
     ffi: Ffi {
         symbols: ["calloc", "free", "memcpy", "poll", "close", "pipe", "read", "write", "mmap", "munmap", "madvise", "malloc_trim", "signal", "setenv", "unsetenv", "getrusage", "socketpair", "aim_*",

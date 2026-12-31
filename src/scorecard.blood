@@ -61,7 +61,7 @@ const THIS_RUN: u64 = 0
 const HISTORY: u64 = 1
 const TECHNIQUE: u64 = 2
 /// `settings` shows the graph's settings in place of the runs. `fit` fills `curve`.
-struct Chart { online: bool = false, scroll: f64 = 0.0, copied: Option<u64> = .None, tab: u64 = 0, settings: bool = false, sd: u64 = 0, curve: Vec<f64> = []
+struct Chart { online: bool = false, scroll: Scroll = Scroll {}, copied: Option<u64> = .None, tab: u64 = 0, settings: bool = false, sd: u64 = 0, curve: Vec<f64> = []
     party_ms: u64 = PARTY_MS
     shared: Option<SharedNote> = .None
     /// The score at the top of the graph.
@@ -85,6 +85,7 @@ const BASELINE: f64 = 276.0
 const RUN_ROWS: u64 = 11
 const ROWS_TOP: f64 = 66.0
 const ROW_H: f64 = 20.5
+const ROWS_END: f64 = ROWS_TOP + ROW_H * 11.0
 const TECHNIQUE_TOP: f64 = 119.0
 /// A run starts away from the target, so its first two seconds are never its weakest. Reviewing a moment starts as long before it.
 const LEAD_MS: u64 = 2000
@@ -129,20 +130,19 @@ fn Chart.buttons(chart: Chart, r: Results, board: Rankings) -> Vec<Button> {
         let buttons: Vec<Button> = []
         board.buttons(mut buttons)
         let p = CARD_BOARD
-        for b in buttons { out.push(area(b.act, p.x + p.s * b.x, p.y + p.s * b.y, p.s * b.w, p.s * b.h)) }
+        for b in buttons { out.push(area(b.act, p.x + p.s * b.x, p.y + p.s * b.y, p.s * b.w, p.s * b.h).within(p.y + p.s * b.top, p.y + p.s * b.bottom)) }
         return out
     }
-    let first = chart.first(r)
-    for n in first..std.num.min(first + RUN_ROWS, r.history.len() + 1) {
-        let y = ROWS_TOP + ROW_H * (n - first).to_f64()
-        out.push(Button { act: .Pick { n: n }, x: 439.0, y: y, w: 151.0, h: ROW_H, label: "" })
-        out.push(Button { act: .PlayRow { n: n }, x: 590.0, y: y, w: 20.0, h: ROW_H, label: "" })
+    let rows = chart.rows(r)
+    for n in rows.first..rows.end {
+        let y = rows.y(n, ROWS_TOP, ROW_H)
+        out.push(area(.Pick { n: n }, 439.0, y, 151.0, ROW_H).within(ROWS_TOP, ROWS_END))
+        out.push(area(.PlayRow { n: n }, 590.0, y, 20.0, ROW_H).within(ROWS_TOP, ROWS_END))
     }
     out
 }
 
-/// The first row in view.
-fn Chart.first(chart: Chart, r: Results) -> u64 { first_row(chart.scroll, r.history.len() + 1, RUN_ROWS) }
+fn Chart.rows(chart: Chart, r: Results) -> Rows { chart.scroll.rows(r.history.len() + 1, RUN_ROWS) }
 
 /// Where the curve is highest and lowest, unless the run is too short or steady to tell.
 fn Chart.moments(chart: Chart, total: u64) -> Option<(u64, u64)> {
@@ -252,11 +252,11 @@ fn Canvas.note_to(mut c: Canvas, x: f64, y: f64, text: str, rgb: u32) { c.note(x
 fn see_through(percent: u32) -> u32 { FADED + percent * 63 / 100 }
 
 /// Which part of a longer list is in view. Nothing when all of it is.
-fn Canvas.scrollbar(mut c: Canvas, x: f64, y: f64, h: f64, first: u64, shown: u64, count: u64) {
+fn Canvas.scrollbar(mut c: Canvas, x: f64, y: f64, h: f64, first: f64, shown: u64, count: u64) {
     if count <= shown { return }
     let size = std.f64.max(8.0, h * shown.to_f64() / count.to_f64())
     c.pane(x, y, 2.0, h, 1.0, ink(WHITE, see_through(10)))
-    c.box(x, y + (h - size) * first.to_f64() / (count - shown).to_f64(), 2.0, size, 1.0, c.t.muted)
+    c.box(x, y + (h - size) * first / (count - shown).to_f64(), 2.0, size, 1.0, c.t.muted)
 }
 
 const ARC: u64 = 6
@@ -705,7 +705,7 @@ fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Op
     } else if g.shelf.board.posts.get_view(r.shown_id()) is .Some(post) {
         g.canvas.fit_note(296.0, 288.0, 121.0, cut(ascii(post.line()), 48), if post.state == .Failed { GOLD } else { t.second })
     }
-    if !chart.settings && !chart.online { g.canvas.scrollbar(611.5, ROWS_TOP, ROW_H * RUN_ROWS.to_f64(), chart.first(r), RUN_ROWS, r.history.len() + 1) }
+    if !chart.settings && !chart.online { g.canvas.scrollbar(611.5, ROWS_TOP, ROW_H * RUN_ROWS.to_f64(), chart.rows(r).at, RUN_ROWS, r.history.len() + 1) }
     if chart.settings { g.canvas.graph_settings(chart.sd, hot) }
     else if chart.online {
         let p = CARD_BOARD
@@ -713,7 +713,9 @@ fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Op
         g.canvas.rankings(g.shelf.board, hot)
         g.canvas.frame(place.x, place.y, place.s)
     }
+    let cut_off = !chart.rows(r).whole()
     for b in chart.buttons(r, g.shelf.board) {
+        let start = g.canvas.out.len()
         if b.act is .LocalScores | .Rankings {
             g.canvas.chip(b, if b.act == .Rankings { "Leaderboard" } else { "Your runs" }, hot, chart.online == (b.act == .Rankings))
         } else if b.act is .SameSeed | .Share | .CopyLink {
@@ -738,6 +740,7 @@ fn Game.draw_results(mut g: Game, r: Results, chart: Chart, hot: Act, cursor: Op
             g.canvas.box(b.x, b.y, b.w, b.h, 4.5, if active { t.main } else if hot == b.act { t.button } else { t.tile })
             g.canvas.note_in(b.x + b.w / 2.0, b.y + 5.5, b.label, if active { DARK } else { WHITE })
         } else if !b.label.is_empty() { g.canvas.button(b.x, b.y, b.w, b.label, ButtonStyle { hot: hot == b.act, primary: b.act == Act.Apply }) }
+        if cut_off && b.act is .Pick | .PlayRow { g.canvas.trim_rows(start, ROWS_TOP, ROWS_END) }
     }
     if chart.tab == THIS_RUN {
         let back = if chart.settings { t.main } else if hot is .Settings { t.button } else { t.tile }
@@ -768,7 +771,8 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
         if g.linked() { return .Library }
         // A new personal best has just gone up.
         if chart.online && g.shelf.board.id.is_empty() { g.shelf.board.fetch(q, r.entry.variant, true) }
-        let e = if chart.party_ms >= PARTY_MS || g.desk.is_empty() { g.board_event(q, chart.online && !chart.settings && g.shelf.board.pending || g.shelf.board.sending(r.shown_id()))? }
+        let e = if chart.party_ms >= PARTY_MS && (chart.scroll.moving() || g.shelf.moving()) { g.glide_event(q)? }
+            else if chart.party_ms >= PARTY_MS || g.desk.is_empty() { g.board_event(q, chart.online && !chart.settings && g.shelf.board.pending || g.shelf.board.sending(r.shown_id()))? }
             else if g.poll() is .Some(event) { event }
             else {
                 g.shelf.board.collect(q)
@@ -790,8 +794,8 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
             .Wheel { dy, .. } => {
                 let p = results_place(g.canvas)
                 if chart.settings || (g.mouse[0] - p.x) / p.s < 433.0 { continue }
-                let moved = if chart.online { scroll(mut g.shelf.board.scroll, dy.to_f64(), g.shelf.board.count(), BOARD_ROWS) }
-                    else { scroll(mut chart.scroll, dy.to_f64(), r.history.len() + 1, RUN_ROWS) }
+                let moved = if chart.online { g.shelf.board.scroll.wheel(dy.to_f64(), g.shelf.board.count(), BOARD_ROWS, p.s * CARD_BOARD.s * BOARD_STEP, std.sys.Clock.now(), !g.desk.is_empty()) }
+                    else { chart.scroll.wheel(dy.to_f64(), r.history.len() + 1, RUN_ROWS, p.s * ROW_H, std.sys.Clock.now(), !g.desk.is_empty()) }
                 if !moved { continue }
                 hot = hit(chart.buttons(r, g.shelf.board), p, g.mouse[0], g.mouse[1])
             }
@@ -875,7 +879,12 @@ fn Game.results_with(mut g: Game, r: Results, mut chart: Chart, q: BoardQueue) -
                 hot = over
                 cursor = near
             }
-            .Redraw => {}
+            .Redraw => {
+                let now = std.sys.Clock.now()
+                let runs = chart.scroll.advance(now)
+                // Other rows are under the pointer now.
+                if (g.shelf.advance(now) || runs) && !sliding { hot = hit(chart.buttons(r, g.shelf.board), results_place(g.canvas), g.mouse[0], g.mouse[1]) }
+            }
             _ => { continue }
         }
         g.draw_results(r, chart, hot, cursor)?

@@ -603,9 +603,9 @@ fn Window.point(mut w: Window, e: Letter) needs { Wl, std.sys.Clock } {
         }
         // One click of the wheel is 1 in the older message and 120 in the newer. Down is positive.
         8 | 9 => {
-            let clicks = -(low(a[1]).to_i32().to_f64() / if e.op == 8 { 1.0 } else { 120.0 }).to_f32()
+            let clicks = (low(a[1]).to_i32().to_f64() / if e.op == 8 { 1.0 } else { 120.0 }).to_f32()
             let at = w.latest
-            w.events.push(if low(a[0]) == 0 { .Wheel { dx: 0.0, dy: clicks, at: at } } else { .Wheel { dx: -clicks, dy: 0.0, at: at } })
+            w.events.push(if low(a[0]) == 0 { .Wheel { dx: 0.0, dy: clicks, at: at } } else { .Wheel { dx: clicks, dy: 0.0, at: at } })
         }
         _ => {}
     }

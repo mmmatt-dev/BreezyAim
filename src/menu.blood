@@ -16,7 +16,13 @@ namespace aim
 @derive(Copy, Eq) enum Field { Seed, Speed, Size, Accel, Distance, Elevation, Duration, Row { row: u64 } }
 
 /// Something to click. The same list is drawn and hit tested. Without a label it is only an area.
-struct Button { act: Act, x: f64, y: f64, w: f64, label: str, h: f64 = 22.0 }
+struct Button {
+    act: Act, x: f64, y: f64, w: f64, label: str, h: f64 = 22.0
+    /// Only the part between these can be clicked. A row at the edge of a list may be cut off.
+    top: f64 = -10000.0, bottom: f64 = 10000.0
+}
+
+fn Button.within(b: Button, top: f64, bottom: f64) -> Button { Button { top: top, bottom: bottom, ..b.clone() } }
 
 /// Where a menu's units fall in the window.
 @derive(Copy) struct Place { x: f64, y: f64, s: f64 }
@@ -36,7 +42,7 @@ fn hit(buttons: Vec<Button>, p: Place, px: f64, py: f64) -> Act {
     let x = (px - p.x) / p.s
     let y = (py - p.y) / p.s
     let out = Act.None
-    for b in buttons { if x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h { out = b.act } }
+    for b in buttons { if x >= b.x && x < b.x + b.w && y >= std.f64.max(b.y, b.top) && y < std.f64.min(b.y + b.h, b.bottom) { out = b.act } }
     out
 }
 
