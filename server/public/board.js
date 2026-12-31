@@ -9,6 +9,9 @@ const ABOUT = {
     Snapglide: 'Snap back after each turn.',
     Swiftglide: 'Stay with a fast ball.',
     Slowglide: 'Follow a small, slow ball.',
+    Shortsnap: 'Flick between close targets.',
+    Midsnap: 'Flick at medium range.',
+    Widesnap: 'Flick between far targets.',
 }
 
 /** With more scenarios than this, the picker is compact, scrolls by itself and has a search. */

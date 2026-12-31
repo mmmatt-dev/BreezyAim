@@ -39,6 +39,8 @@ struct Weapon {
     jam: f64 = 0.0
     /// The most shots in a second.
     rate: f64 = 10.0
+    /// Shots that a kill puts back.
+    @std.Json(omit_empty: true) refill: Option<f64> = .None
     /// Seconds.
     reload: f64 = 1.5
 }
@@ -85,6 +87,9 @@ fn check_range(s: Scenario) fails { Problem } {
         check_span("weapon: jam", just(w.jam), 0.0, 60.0)?
         check_span("weapon: rate", just(w.rate), 0.1, 100.0)?
         check_span("weapon: reload", just(w.reload), 0.00001, 60.0)?
+        check_span("weapon: refill", just(w.refill ?? 0.0), 0.0, 100000.0)?
+        if fires == BEAM && w.refill.is_some() { refuse("weapon: a beam cannot refill")? }
+        if w.refill is .Some(n) && n != std.f64.floor(n) { refuse("weapon: refill must be a whole number of shots")? }
         if fires == BEAM && w.jam > 0.0 { refuse("weapon: a beam cannot jam. Use miss in score to take points away")? }
         if fires != BEAM && w.ammo != std.f64.floor(w.ammo) { refuse("weapon: ammo must be a whole number of shots")? }
     }
@@ -110,7 +115,7 @@ struct Arms {
     timed: bool = false, delay: Span = just(0.0), lifetime: Span = just(0.0)
     /// 0 never dies from damage.
     health: f64 = 0.0
-    fires: u64 = 0, damage: f64 = 100.0, every: u64 = 0, ammo: f64 = 0.0, reload: u64 = 0, jam: u64 = 0
+    fires: u64 = 0, damage: f64 = 100.0, every: u64 = 0, ammo: f64 = 0.0, refill: f64 = 0.0, reload: u64 = 0, jam: u64 = 0
     walk: WalkRule = WalkRule {}
     by: u64 = 0, each: f64 = 1.0, miss: f64 = 0.0, strict: bool = false
 }
@@ -129,7 +134,7 @@ fn Scenario.arms(s: Scenario) -> Arms {
     Arms { count: std.num.min(t.count, MOST_TARGETS), gap: t.gap, wide: t.wide, high: t.high, respawn: (t.respawn * 1000.0).to_u64()
         timed: t.delay.is_some() || t.lifetime.is_some(), delay: t.delay ?? just(0.0), lifetime: t.lifetime ?? just(0.0)
         health: if s.health is .Some(h) { h.value } else { 0.0 }
-        fires: option_index(FIRES, w.fires) ?? BEAM, damage: w.damage, every: nanos(1.0 / w.rate), ammo: w.ammo, reload: nanos(w.reload), jam: nanos(w.jam)
+        fires: option_index(FIRES, w.fires) ?? BEAM, damage: w.damage, every: nanos(1.0 / w.rate), ammo: w.ammo, refill: w.refill ?? 0.0, reload: nanos(w.reload), jam: nanos(w.jam)
         walk: p.walk_rule()
         by: option_index(EARNS, p.by) ?? BY_DAMAGE, each: p.each, miss: p.miss, strict: p.accuracy }
 }
@@ -335,6 +340,7 @@ fn Run.shoot(mut r: Run, c: Config, at: u64) {
     r.score.shots += 1
     if !r.empty { r.score.reaction.fire(at) }
     r.gun.ready = at + a.every
+    let kills = r.score.kills
     if r.under() is .Some(i) {
         r.score.landed += 1
         r.score.reaction.land(at)
@@ -347,6 +353,7 @@ fn Run.shoot(mut r: Run, c: Config, at: u64) {
     }
     if a.ammo > 0.0 {
         r.gun.rounds -= 1.0
+        if r.score.kills > kills { r.gun.rounds = std.f64.min(a.ammo, r.gun.rounds + a.refill) }
         if r.gun.rounds <= 0.0 { r.reload(c, at) }
     }
 }

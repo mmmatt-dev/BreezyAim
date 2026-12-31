@@ -961,10 +961,10 @@ test "the list groups scenarios by type or difficulty, one section at a time" {
         provide { std.sys.Env.Fixed(quiet()) } {
             let list = catalogue(home, .None)?.entries
             let s = Shelf { open: "Swiftglide" }
-            assert outline_of(list, s) == "Snapglide 4, Swiftglide 6, - Novice, - Easy, - Normal, - Hard, - Mine, - Mine again, Slowglide 4, Your scenarios 1"
+            assert outline_of(list, s) == "Snapglide 4, Swiftglide 6, - Novice, - Easy, - Normal, - Hard, - Mine, - Mine again, Slowglide 4, Shortsnap 4, Midsnap 4, Widesnap 4, Your scenarios 1"
             s.by_level = true
             s.open = "Hard"
-            assert outline_of(list, s) == "Novice 3, Easy 3, Normal 3, Hard 3, - Snapglide, - Swiftglide, - Slowglide, Your scenarios 3"
+            assert outline_of(list, s) == "Novice 6, Easy 6, Normal 6, Hard 6, - Snapglide, - Swiftglide, - Slowglide, - Shortsnap, - Midsnap, - Widesnap, Your scenarios 3"
             s.query = "slowglide h"
             assert outline_of(list, s) == "Hard 1, - Slowglide"
 
@@ -983,6 +983,29 @@ test "the list groups scenarios by type or difficulty, one section at a time" {
             keys(mut g, [DOWN, RETURN])
             assert g.browse(mut list, at, "")? is .Play { at: below } && below == named(list, "Slowglide Hard")
             assert g.look.choices[LIST_BY] == 1 && g.typed.is_empty()
+        }
+    } }
+}
+
+test "clicking a tag lists the scenarios that have it, and again lists them all" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        let home = fresh("tags")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        assert About { tags: "Static, ,Clicking " }.tag_list() == ["Static", "Clicking"]
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let list = catalogue(home, .None)?.entries
+            let found = Shelf { query: "static" }.visible(list)
+            assert found.len() == 12 && found.all({ i => list[i].name.contains("snap ") || list[i].name.ends_with("snap") })
+            let g = Game.open(plain_look())?
+            let at = named(list, "Midsnap")
+            let chips = tag_chips(list[at])
+            assert chips.len() == 2 && chips[0].label == "Static"
+            for want in ["Static", ""] {
+                g.typed.push(tap(64.0 + 2.0 * (chips[0].x + 4.0), 40.0 + 2.0 * (chips[0].y + 4.0)))
+                keys(mut g, [RETURN])
+                assert g.browse(mut list, at, "")? is .Play { at: same } && same == at
+                assert g.shelf.query == want
+            }
         }
     } }
 }
@@ -1144,19 +1167,18 @@ test "a whole session: play, retry, choose from the list, replay" {
             g.shelf.scores(Runs.open(home)?)
             assert g.shelf.records.len() == 1 && g.shelf.records[0].runs[1].id == rows[1].run
             let library = catalogue(home, .Some((lookup(home, "Test range")?.member_key(), Setup { speed: 200.0, shape: "pill" })))?
-            let selected: u64 = 12
-            assert library.entries[selected].name == "Test range"
+            let selected = named(library.entries, "Test range")
             g.typed.push(tap(520.0, 268.0))
             g.typed.push(tap(754.0, 268.0))
             g.typed.push(tap(640.0, 515.0))
-            assert g.browse(mut library.entries, selected, "")? is .Recent { at: 12, n: 1 }
+            assert g.browse(mut library.entries, selected, "")? is .Recent { at: recent, n: 1 } && recent == selected
             // The wheel scrolls the runs under the pointer, and stops at the oldest.
             let kept = g.shelf.records[0].runs.clone()
             for _ in 0..9u64 { g.shelf.records[0].runs.push(kept[0].clone()) }
             g.typed.push(.Point { x: 640.0, y: 515.0 })
             for _ in 0..3u64 { g.typed.push(.Wheel { dx: 0.0, dy: 1.0, at: 0 }) }
             g.typed.push(tap(640.0, 515.0))
-            assert g.browse(mut library.entries, selected, "")? is .Recent { at: 12, n: 7 }
+            assert g.browse(mut library.entries, selected, "")? is .Recent { at: older, n: 7 } && older == selected
             g.shelf.records[0].runs = kept
             library.entries[selected].speed = 99.0
             library.entries[selected].refresh(g.look)

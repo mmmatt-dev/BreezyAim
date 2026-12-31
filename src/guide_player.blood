@@ -249,6 +249,7 @@ struct Take { seed: u64, frames: Vec<LessonFrame> }
 
 fn Guide.takes(guide: Guide, look: Look) -> Vec<Take> fails { Problem } {
     let takes: Vec<Take> = []
+    if guide.clicking().is_some() { return takes }
     for cue in guide.cues {
         if takes.any({ t => t.seed == cue.seed }) { continue }
         let end: u64 = 0
@@ -434,17 +435,24 @@ fn Game.draw_lesson(mut g: Game, v: Lesson, guide: Guide, frames: [LessonFrame],
         g.canvas.guide_arrow(run.aim, run.target, frames[ms + 120].target, g.look.fov, v.cue == 1 && guide.scenario == "Snapglide")
     }
     g.look.fov = fov
+    g.lesson_panels(v, guide, ms)
+}
+
+/// What the lesson says, and its controls.
+fn Game.lesson_panels(mut g: Game, v: Lesson, guide: Guide, ms: u64) {
     let p = lesson_place(g.canvas)
     g.canvas.frame(p.x, p.y, p.s)
     let cue = guide.cues[v.cue]
     let t = g.canvas.t
+    // Clicking lessons come from runs with other target sizes.
+    let level = if guide.clicking().is_some() { "   /   FROM A REAL RUN" } else { "   /   NORMAL" }
     let state = if ms == cue.until_ms { "Finished" } else if v.paused { "Paused" } else { "Playing" }
     g.canvas.box(0.0, 0.0, 288.0, 50.0, 9.0, t.panel)
     g.canvas.playback_bar(14.0, 10.0, 260.0, v.elapsed, (cue.until_ms - cue.at_ms) * MS)
     g.canvas.buttons(v.controls(guide), v.hot, .Skip { forward: true })
     g.canvas.frame((g.canvas.w - 450.0 * p.s) / 2.0, 12.0 * p.s, p.s)
     g.canvas.box(0.0, 0.0, 450.0, if cue.reason.is_empty() { 56.0 } else { 68.0 }, 10.0, if cue.mistake { 0x48242a } else { t.panel })
-    g.canvas.note(13.0, 9.0, if cue.mistake { "MISTAKE TO AVOID   /   NORMAL" } else { "${std.text.upper(guide.scenario)}   /   NORMAL" }, if cue.mistake { 0xffaa75 } else { t.main })
+    g.canvas.note(13.0, 9.0, if cue.mistake { "MISTAKE TO AVOID$level" } else { "${std.text.upper(guide.scenario)}$level" }, if cue.mistake { 0xffaa75 } else { t.main })
     g.canvas.note_to(437.0, 9.0, "$state     ${v.cue + 1} / ${guide.cues.len()}", t.main)
     g.canvas.heading(13.0, 21.0, cue.title, 1.4, WHITE)
     g.canvas.fit_note(13.0, 39.0, 424.0, cue.action, WHITE)
@@ -454,6 +462,7 @@ fn Game.draw_lesson(mut g: Game, v: Lesson, guide: Guide, frames: [LessonFrame],
 fn Game.show_guide(mut g: Game, guide: Guide) needs { Stage, std.sys.Clock, std.sys.Fs } fails { Problem } {
     let c = guide.config(g.look, guide.cues[0].seed)?
     let takes = guide.takes(g.look)?
+    let clips = guide.clips()
     let run = Run.new(c)
     g.prepare(c, MODE_WATCH)
     g.title("${guide.scenario} / How to play")
@@ -463,7 +472,10 @@ fn Game.show_guide(mut g: Game, guide: Guide) needs { Stage, std.sys.Clock, std.
     let last = std.sys.Clock.now()
     let redraw = true
     loop {
-        if redraw { g.draw_lesson(v, guide, takes[take_of(takes, guide.cues[v.cue].seed)].frames, mut run); g.show()? }
+        if redraw {
+            if clips.is_empty() { g.draw_lesson(v, guide, takes[take_of(takes, guide.cues[v.cue].seed)].frames, mut run) } else { g.draw_click_lesson(v, guide, clips[v.cue], mut run) }
+            g.show()?
+        }
         let before = v
         redraw = false
         let event: Option<screen.Event> = .None

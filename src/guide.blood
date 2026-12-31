@@ -17,7 +17,7 @@ fn Scenario.has_guide(s: Scenario) -> bool {
 /// The Normal version that every level of a drill learns from.
 fn Scenario.lesson(s: Scenario) -> Option<str> {
     let drill = (s.id ?? "").split("-")[0]
-    for name in ["Snapglide", "Swiftglide", "Slowglide"] { if std.text.lower(name) == drill { return .Some(name.clone()) } }
+    for name in ["Snapglide", "Swiftglide", "Slowglide", "Shortsnap", "Midsnap", "Widesnap"] { if std.text.lower(name) == drill { return .Some(name.clone()) } }
     .None
 }
 
@@ -26,6 +26,9 @@ fn Scenario.guide(s: Scenario) -> Guide fails { Problem } {
     let name = s.lesson() ?? ""
     if name == "Swiftglide" { return glide_guide(name, 1709061820390297, [42800, 44000], [45900, 46900]) }
     if name == "Slowglide" { return glide_guide(name, 8721046130506346, [19840, 20980], [33500, 34250]) }
+    if name == "Shortsnap" { return shortsnap_guide() }
+    if name == "Midsnap" { return midsnap_guide() }
+    if name == "Widesnap" { return widesnap_guide() }
     // Each is a moment from a real run. The good turn and the overflick are from the same one.
     let turn: u64 = 9003783688196574
     Guide { scenario: "Snapglide", cues: [
@@ -50,6 +53,70 @@ fn Scenario.guide(s: Scenario) -> Guide fails { Problem } {
         Cue { seed: 4387602116074220, at_ms: 3300, until_ms: 3760, mistake: true, title: "Stopping after the snap",
             action: "Keep your mouse moving and glide with the ball.",
             reason: "Keeping your momentum means you don't have to tense up again for a second flick." }
+    ] }
+}
+
+/// Every moment of the three clicking guides is from one real run each, in the order of `Guide.clips`.
+fn shortsnap_guide() -> Guide {
+    let seed: u64 = 1780189743794051
+    Guide { scenario: "Shortsnap", cues: [
+        Cue { seed: seed, at_ms: 17560, until_ms: 17960, title: "Flick, stop, click",
+            action: "Make one small, quick movement. Click as the crosshair stops on the target.",
+            reason: "Use your fingertips and wrist. Keep your grip light so the flick can stop cleanly." },
+        Cue { seed: seed, at_ms: 51960, until_ms: 53080, title: "Leave on the kill",
+            action: "Start the next flick as soon as the target disappears. Pick where you're going before you click.",
+            reason: "The flicks are short, so most of the time you can save is between them." },
+        Cue { seed: seed, at_ms: 22540, until_ms: 23240, mistake: true, title: "Clicking before you land",
+            action: "The click comes while the crosshair is still short of the target. Now you have to aim and click again.",
+            reason: "If this keeps happening, wait for the stop. Speed up again once your clicks land." },
+        Cue { seed: seed, at_ms: 37240, until_ms: 38140, mistake: true, title: "Overflicking",
+            action: "The crosshair goes past the target, so you have to stop and come back.",
+            reason: "Aim for the near side. If you land short, you can finish in the same direction." }
+    ] }
+}
+
+fn midsnap_guide() -> Guide {
+    let seed: u64 = 3449988029897262
+    Guide { scenario: "Midsnap", cues: [
+        Cue { seed: seed, at_ms: 50680, until_ms: 51140, title: "Land it in one",
+            action: "Look at the target, then flick to it in a single movement.",
+            reason: "Slow down as you arrive. A clean landing leaves nothing to correct." },
+        Cue { seed: seed, at_ms: 37520, until_ms: 38060, title: "Land short, then finish",
+            action: "On a longer flick, land just short and close the gap with one small movement.",
+            reason: "You're already going the right way, so it can flow straight out of the flick." },
+        Cue { seed: seed, at_ms: 47090, until_ms: 48380, title: "Repeat",
+            action: "Flick, finish, click, then leave for the next target as soon as this one disappears.",
+            reason: "" },
+        Cue { seed: seed, at_ms: 35660, until_ms: 36380, mistake: true, title: "Clicking before you finish",
+            action: "The flick lands short and the click comes before the small movement that would finish it.",
+            reason: "Landing short is fine. Click once the crosshair is on the target." },
+        Cue { seed: seed, at_ms: 4990, until_ms: 5720, mistake: true, title: "Overflicking",
+            action: "Going past the target means stopping and turning back, which costs more than landing short.",
+            reason: "Aim for the near side and ease off the tension before you arrive." }
+    ] }
+}
+
+fn widesnap_guide() -> Guide {
+    let seed: u64 = 4763769472745233
+    Guide { scenario: "Widesnap", cues: [
+        Cue { seed: seed, at_ms: 53170, until_ms: 53770, title: "Know where you're going",
+            action: "Spot the next target from the corner of your eye while you finish this one.",
+            reason: "Then you can leave as soon as the target disappears instead of stopping to search." },
+        Cue { seed: seed, at_ms: 16120, until_ms: 16570, title: "Fast, then ease off",
+            action: "Start the flick quickly. Release the tension before you arrive so it slows down by itself.",
+            reason: "Let your arm carry the long part, with your wrist free for the landing." },
+        Cue { seed: seed, at_ms: 38250, until_ms: 38840, title: "Land short, then finish",
+            action: "On a very long flick, aim for just short and close the gap with one small movement.",
+            reason: "The faster you flick, the harder it is to land exactly. Leave yourself the easy correction." },
+        Cue { seed: seed, at_ms: 48500, until_ms: 50120, title: "Repeat",
+            action: "Spot the next one, flick fast, ease off, finish and click.",
+            reason: "" },
+        Cue { seed: seed, at_ms: 56570, until_ms: 57290, mistake: true, title: "Overflicking",
+            action: "Too much speed at the end carries you past the target. Then you have to turn back.",
+            reason: "Ease off earlier. Don't slow down the start of the flick to fix the end." },
+        Cue { seed: seed, at_ms: 28660, until_ms: 29430, mistake: true, title: "Clicking before you finish",
+            action: "The flick lands short and the click comes before the crosshair reaches the target.",
+            reason: "Make the small finishing movement first. A miss costs more time than it takes." }
     ] }
 }
 

@@ -19,10 +19,10 @@ fn Scenario.member_key(s: Scenario) -> str {
 
 fn breezy_groups() -> Vec<Collection> {
     [
-        Collection { name: "Breezy Novice", members: ["id snapglide-novice", "id swiftglide-novice", "id slowglide-novice"] },
-        Collection { name: "Breezy Easy", members: ["id snapglide-easy", "id swiftglide-easy", "id slowglide-easy"] },
-        Collection { name: "Breezy", members: ["id snapglide", "id swiftglide", "id slowglide"] },
-        Collection { name: "Breezy Hard", members: ["id snapglide-hard", "id swiftglide-hard", "id slowglide-hard"] }
+        Collection { name: "Breezy Novice", members: ["id snapglide-novice", "id swiftglide-novice", "id slowglide-novice", "id shortsnap-novice", "id midsnap-novice", "id widesnap-novice"] },
+        Collection { name: "Breezy Easy", members: ["id snapglide-easy", "id swiftglide-easy", "id slowglide-easy", "id shortsnap-easy", "id midsnap-easy", "id widesnap-easy"] },
+        Collection { name: "Breezy", members: ["id snapglide", "id swiftglide", "id slowglide", "id shortsnap", "id midsnap", "id widesnap"] },
+        Collection { name: "Breezy Hard", members: ["id snapglide-hard", "id swiftglide-hard", "id slowglide-hard", "id shortsnap-hard", "id midsnap-hard", "id widesnap-hard"] }
     ]
 }
 
@@ -30,7 +30,7 @@ fn collections(home: str) -> Vec<Collection> needs { std.sys.Fs } fails { Proble
     let path = "$home/groups.json"
     if !std.sys.Fs.exists(path)? { return breezy_groups() }
     let saved = std.json.decode_bytes<Vec<Collection>>(std.sys.Fs.read(path)?) ?? { fail Problem { message: "Invalid group file $path" } }
-    split_old_groups(saved)
+    with_new_members(split_old_groups(saved))
 }
 
 fn split_old_groups(saved: Vec<Collection>) -> Vec<Collection> {
@@ -44,6 +44,20 @@ fn split_old_groups(saved: Vec<Collection>) -> Vec<Collection> {
     }
     for i in 1..saved.len() { groups.push(saved[i].clone()) }
     groups
+}
+
+/// How many scenarios each Breezy group had before the static flicks.
+const FIRST_MEMBERS: u64 = 3
+
+/// Add newer built-ins to the saved Breezy groups. Only if all four are untouched, so that taking some out of a group sticks.
+fn with_new_members(saved: Vec<Collection>) -> Vec<Collection> {
+    let out = saved.clone()
+    for g in breezy_groups() {
+        let old: Vec<str> = []
+        for i in 0..FIRST_MEMBERS { old.push(g.members[i].clone()) }
+        if out.find_index({ s => s.name == g.name && s.members == old }) is .Some(at) { out[at] = g.clone() } else { return saved.clone() }
+    }
+    out
 }
 
 fn store_groups(home: str, groups: Vec<Collection>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -177,7 +191,7 @@ fn Shelf.visible(s: Shelf, entries: Vec<Entry>) -> Vec<u64> {
     for i in 0..entries.len() {
         if s.group != 0 && !s.groups[s.group - 1].members.contains(entries[i].key) { continue }
         if find.is_empty() || std.text.lower(entries[i].name).contains(find) { out.push(i); continue }
-        if entries[i].base.about is .Some(a) && std.text.lower(a.technique).contains(find) { out.push(i) }
+        if entries[i].base.about is .Some(a) && (std.text.lower(a.technique).contains(find) || std.text.lower(a.tags).contains(find)) { out.push(i) }
     }
     if s.group != 0 {
         let spots: Vec<u64> = []

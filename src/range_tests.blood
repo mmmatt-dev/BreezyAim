@@ -48,6 +48,63 @@ test "a click gun fires once for each press, as fast as it can and no faster" {
     assert play_through(stand(.None, Weapon { fires: "auto", rate: 5.0 }, Scoring {}), held)?.score.shots == 50
 }
 
+test "with refill only shots that miss use up ammo" {
+    let gun = Weapon { fires: "click", rate: 20.0, ammo: 3.0, reload: 1.0 }
+    let clicks: Vec<Input> = []
+    for i in 0..6u64 { clicks.push(trigger(i * 200, true)); clicks.push(trigger(i * 200 + 50, false)) }
+    // Every click kills. Without a refill the fourth finds an empty gun.
+    let s = stand(.Some(whole(100)), gun, Scoring { by: "kills", each: 1.0 })
+    assert play_through(s, clicks)?.score.kills < 6
+    s.weapon = .Some(Weapon { refill: .Some(1.0), ..gun.clone() })
+    let again = read_sheet(std.bytes.of_str(definition(s)))?
+    assert again.weapon == s.weapon
+    let kept = play_through(again, clicks)?
+    assert kept.score.kills == 6 && kept.gun.rounds == 3.0 && !kept.gun.reloading
+    // More than one wins back an earlier miss, so misses spread out never empty the gun.
+    s.weapon = .Some(Weapon { refill: .Some(2.0), ..gun.clone() })
+    let config = make_rules(s, Setup {}, 5, Look.defaults())?.engine()
+    let mixed = Run.new(config)
+    let shots: Vec<Input> = []
+    for i in 0..12u64 { shots.push(trigger(i * 100 + 10, true)); shots.push(trigger(i * 100 + 40, false)) }
+    for i in 0..12u64 {
+        mixed.aim.yaw = mixed.target.yaw + if i % 2 == 1 { 1.0 } else { 0.0 }
+        mixed.aim.pitch = mixed.target.pitch
+        mixed.advance(config, shots, (i + 1) * 100)
+        assert !mixed.gun.reloading
+    }
+    assert mixed.score.shots == 12 && mixed.score.kills == 6
+    // Look away and the same clicks empty it.
+    clicks.insert(0, move_at(0, 4000.0, 0.0))?
+    let c = make_rules(again, Setup {}, 5, Look.defaults())?.engine()
+    let missed = Run.new(c)
+    missed.advance(c, clicks, 500)
+    assert missed.score.kills == 0 && missed.gun.reloading
+    assert (try check_range(stand(.None, Weapon { refill: .Some(1.0) }, Scoring {}))).is_err()
+}
+
+test "health bars stay off still targets unless switched on" {
+    let g = bench_game(1, 0)
+    g.canvas.start(1280, 720)
+    let moving = still(1.0)
+    moving.speed = whole(300)
+    for (s, bars) in [(still(1.0), false), (moving, true)] {
+        let run = Run.new(make_rules(s, Setup {}, 5, Look.defaults())?.engine())
+        run.aim.yaw = run.target.yaw
+        run.aim.pitch = run.target.pitch
+        assert run.still == !bars
+        let drawn = [0u64, 0, 0]
+        for (i, look) in [(0u64, (0u32, 0u32)), (1, (0, 1)), (2, (2, 1))] {
+            g.look.choices[HEALTH_BARS] = look.0
+            g.look.choices[STATIC_BARS] = look.1
+            g.canvas.out.clear()
+            g.draw_run(run)
+            drawn[i] = g.canvas.out.len()
+        }
+        // On when asked for, and never when health bars are off altogether.
+        assert drawn[1] > drawn[2] && (drawn[0] == drawn[1]) == bars
+    }
+}
+
 test "shots run out, and reloading early takes as long" {
     let gun = Weapon { fires: "auto", rate: 10.0, ammo: 5.0, reload: 1.5 }
     // Five shots take 0.4 s, then a reload: one magazine every 1.9 s, so six of them.

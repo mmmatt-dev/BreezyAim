@@ -34,7 +34,7 @@ The commands in these guides start with `./aim`, which is this build. For an ins
 
 ## Practise a tricky movement
 
-Every built-in scenario comes in four groups. Choose **Breezy** for the original, or **Breezy Novice**, **Breezy Easy** or **Breezy Hard** for an adjusted version. **Snapglide** practises flicking into smooth tracking. **Swiftglide** and **Slowglide** practise staying with a fast or slow ball for longer. Your own scenarios and saved copies live in your player data. [Make a JSON scenario](docs/agents.md#making-your-own-scenario) to practise something else.
+Every built-in scenario comes in four groups. Choose **Breezy** for the original, or **Breezy Novice**, **Breezy Easy** or **Breezy Hard** for an adjusted version. **Snapglide** practises flicking into smooth tracking. **Swiftglide** and **Slowglide** practise staying with a fast or slow ball for longer. **Shortsnap**, **Midsnap** and **Widesnap** practise short, medium and wide flicks between static targets. Your own scenarios and saved copies live in your player data. [Make a JSON scenario](docs/agents.md#making-your-own-scenario) to practise something else.
 
 ![Scenarios grouped by type, recent runs and tuning controls in the scenario browser](docs/images/browser.png)
 

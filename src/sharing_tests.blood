@@ -332,7 +332,7 @@ test "built-in replay IDs keep their original rules" {
 test "adjusted built-ins travel by ID and tuning and only open with the exact variant" {
     for base in breezy_bench() {
         let setup = Setup { speed: 81.25, acceleration: 113.5, distance: 96.21, size: 87.75, duration: .Some(1.25),
-            elevation: .Some(5.1), shape: "pill", racing_line: .Some(true) }
+            elevation: .Some(5.1), shape: "pill", racing_line: if base.foreseen() { .Some(true) } else { .None } }
         let rules = make_rules(base, setup, 7, Look.defaults())?
         let run = simulate(rules, hold(900))
         let s = Saved { meta: Meta { run: "", rules: rules.clone(), look: "{}", summary: summarise(run.score), kind: "player", complete: true }, rules: rules.clone(), events: hold(900) }

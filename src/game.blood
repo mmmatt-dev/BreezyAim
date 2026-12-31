@@ -71,7 +71,7 @@ struct Game {
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
     aim: Aim, target: Target, elapsed: u64, hit: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 30], numbers: [u32; 13], usable: [bool; 3]
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 31], numbers: [u32; 13], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -733,7 +733,7 @@ fn Game.draw_review(mut g: Game, run: Run, trail: Trail) {
 fn Game.draw_scene(mut g: Game, run: Run, trail: Trail, meter_top: f64) {
     g.draw_arena(run, true, trail)
     if run.score.movement && g.look.choices[SHOW_SCORE] == 0 { g.canvas.footing(run, g.look.numbers[HUD_OPACITY]) }
-    if run.magazine > 0.0 { g.canvas.magazine(run) }
+    if run.magazine > 0.0 { g.canvas.magazine(run, g.look.numbers[HUD_OPACITY]) }
     g.canvas.hud(g.look, g.canvas.w / 2.0, run.score, g.duration, HudState { watching: g.mode == MODE_WATCH, assisted: run.assisted, meter_top: meter_top, lab: g.lab_mode, offset: g.lab_offset }, g.pace.text)
     if g.warns() { g.canvas.toast("Aimbot runs aren't scored", g.look) }
 }
@@ -752,8 +752,9 @@ fn Game.draw_arena(mut g: Game, run: Run, bars: bool, trail: Trail) {
     g.canvas.room(view, g.look, g.usable)
     let on = run.on_target()
     if bars { g.draw_racing_line(view, run) }
+    let health = bars && (!run.still || g.look.choices[STATIC_BARS] == 1)
     if trail.speedy { g.draw_trail(run.aim, trail) }
-    if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if bars { .Some(1.0) } else { .None }) } else { g.draw_foes(run, bars) }
+    if run.foes.is_empty() { g.draw_target(run.aim, run.target, on, if health { .Some(1.0) } else { .None }) } else { g.draw_foes(run, health) }
     if !trail.speedy { g.draw_trail(run.aim, trail) }
     g.canvas.crosshair(g.canvas.w / 2.0, g.canvas.h / 2.0, g.look, on, g.canvas.d)
 }

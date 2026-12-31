@@ -7,9 +7,15 @@
 - **Falling behind or running ahead**. Lower the speed or raise the size until you can settle into the ball's speed between changes.
 - **Staying on without matching its speed**. Lower the size. **Technique** shows your **speed matching** and **shakiness** after each run, so compare those as well as your score.
 
+## Static flicks
+
+**Shortsnap**, **Midsnap** and **Widesnap** practise flicking between targets that stand still. There are always four. In Shortsnap they're close together, Midsnap is medium range, and Widesnap needs the longest flicks. **Novice**, **Easy** and **Hard** only change the size of the targets.
+
+The gun holds four shots. A hit puts its own shot back and one you missed earlier, so you only have to reload after missing several times close together.
+
 ## Starting a run
 
-Open **Groups** to choose **Breezy Novice**, **Breezy Easy**, **Breezy** or **Breezy Hard**. Each has a version of **Snapglide**, **Swiftglide** and **Slowglide**, and **Breezy** has the originals. They all show the **Breezy** label in the scenario list. To add your own scenarios, drop a [JSON scenario](agents.md#making-your-own-scenario) onto the window, or run `./aim import FILE` before opening it.
+Open **Groups** to choose **Breezy Novice**, **Breezy Easy**, **Breezy** or **Breezy Hard**. Each has a version of **Snapglide**, **Swiftglide**, **Slowglide**, **Shortsnap**, **Midsnap** and **Widesnap**, and **Breezy** has the originals. They all show the **Breezy** label in the scenario list. To add your own scenarios, drop a [JSON scenario](agents.md#making-your-own-scenario) onto the window, or run `./aim import FILE` before opening it.
 
 Run `./aim` to open the scenario browser. Select a scenario with the mouse or arrow keys and press **Enter** or **Play**. `./aim play NAME` goes directly to that scenario's ready screen. Both keep the window open between runs. A named scenario retains its launch overrides when reselected. Add `--once` for a single attempt.
 
@@ -17,7 +23,7 @@ In a session, click the **Seed** number at the bottom of the ready screen, type 
 
 The crosshair starts on the target at the beginning of each attempt. If several targets are present, the game centres the one closest to your initial aim. If the room starts empty, you aim at the first target yourself. Respawns never move your crosshair.
 
-Hold **left click** to start and fire, or press **Space** to start without firing. A coral marker points towards a target outside your view.
+Hold **left click** to start and fire, or press **Space** to start without firing. A coral marker points towards a target outside your view. If the gun has limited ammo, what's left is a number and a bar below the crosshair.
 
 | During a run | Default control |
 | --- | --- |
@@ -38,7 +44,7 @@ You can rebind the game controls except **Esc**. Click **Scenarios** at the top 
 
 ## Finding scenarios and scores
 
-Click a row to select its scenario. The arena behind the panels shows a still from the selected setup. Use **Search scenarios** to filter by name, the mouse wheel or up and down arrows to change selections, and **Page Up** or **Page Down** to move 15 at a time. **Esc** goes to the selected scenario's ready screen, and **Esc** there comes back to the list.
+Click a row to select its scenario. The arena behind the panels shows a still from the selected setup. Use **Search scenarios** to filter by name or tag. Tags such as **Static** and **Tracking** are below the name of the selected scenario. Click one to list every scenario that has it, and again to clear the search. Use the mouse wheel or up and down arrows to change selections, and **Page Up** or **Page Down** to move 15 at a time. **Esc** goes to the selected scenario's ready screen, and **Esc** there comes back to the list.
 
 **By type** puts every level of a scenario together, and **By difficulty** puts every scenario of a level together. Click a heading to open it at the scenario most like the one you had selected. Left and right step through a scenario's levels in either view. Copies that you save stay with the type they came from, and everything else of yours is under **Your scenarios**. The game remembers which view you chose.
 
@@ -83,6 +89,8 @@ Land just short of centre and ease towards the middle as you match speed. Carry 
 The **(i)** works the same way on every **Swiftglide** and **Slowglide** level, and is about the glide itself. It starts with what to aim with: your arm with a little wrist for Swiftglide, or your wrist and fingertips for Slowglide. Then match the ball's speed and let your mouse glide. The player movement is an excerpt from a recorded Normal run, with no smoothing. The mistakes are overaiming, catching up in steps and shaking. Overaiming is a real moment from that run. The other two are the clean excerpt with the mistake added.
 
 ![Swiftglide shows the crosshair gliding at the ball's speed with a smooth trail behind it](images/swiftglide-guide.png)
+
+On **Shortsnap**, **Midsnap** and **Widesnap**, the **(i)** shows real flicks, with a white mark where a shot hit and a red one where it missed. The arrow points to the next target. The mistakes are clicking before the crosshair is on the target and overflicking.
 
 A scenario opens on its ready screen, which waits for you. Press **Space** to start without firing, or hold the fire button to start with a shot. **Preview**, or **V**, shows an aimbot playing the run you are about to start, with the same seed and tuning. Use the replay controls to pause, slow down or jump ahead. Press **Esc** to return to the ready screen. Previews don’t save a run or change your scores.
 
@@ -143,7 +151,7 @@ Click **Settings** in the scenario browser or press **F1**. Pick a page in the s
 - Click a colour to open the **colour box**, which has every preset at once. For any other colour, drag in the square and along the hues, or type or paste six hex digits. The change shows at once. **Enter** keeps it and **Esc** puts the old one back. It works for the room, target, crosshair, outline and menus.
 - **Theme** covers what you see and hear in a run.
   - **Arena** offers grid, tiles, plain, brick, stripes and diamonds. Drop a PNG or BMP up to 2048 × 2048 onto the **Walls**, **Floor** or **Ceiling** row to tile it there. The trainer saves the path, so keep the file in place for replays.
-  - **Target** has a colour, another for while you're on it, and three finishes. It starts ice and turns blue. The on-target colour can be off. **Health bars** can show always, only once a target is hurt, or never.
+  - **Target** has a colour, another for while you're on it, and three finishes. It starts ice and turns blue. The on-target colour can be off. **Health bars** can show always, only once a target is hurt, or never. Targets that stand still have none unless you turn on **Static health bars**.
   - **Crosshair** shows magnified previews off and on target, even while paused. Choose a dot, cross or circle (with or without a centre dot), Small +, Plus or T. Small + has fixed three-pixel arms. Plus lets you adjust their length. Cross and T let you set the gap. You can change thickness, colour, on-target colour and outline colour for every style. It starts green with a black outline, and the outline can be off.
   - **Sound** lets you choose and preview single hits, tracking and kills independently. The tracking rate runs from 1 to 40 hits per second and only changes the audio.
 - **Interface** sets the menu theme, menu size and HUD. **Splat** uses the logo's pink and green, and there are eight more themes. In the CLI, use `--accent`. A dark custom colour is lightened so that you can read the menus. You can hide the timer, score, progress bar, FPS meter or off-screen target marker.
