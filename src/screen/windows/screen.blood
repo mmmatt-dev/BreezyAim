@@ -240,16 +240,21 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
     // It would go on in a menu, or while the window is minimized.
     if !playing || !s.boost || w == 0 || h == 0 { s.set_boost(false)? }
     if w == 0 || h == 0 { std.sys.Clock.sleep(std.time.millis(20)); return false }
-    // Asking twice must not take a second image: the first would never go back.
+    // Asking twice must not take a second image: the first would never go back. But a pause can come after an image of our
+    // own was chosen, and nobody would see a menu there.
     if s.held {
-        if w == s.chain.w && h == s.chain.h { return true }
+        if w == s.chain.w && h == s.chain.h && (playing || !s.ours) { return true }
         s.let_go()?
     }
+    // Nothing listens in a menu, so the time there says nothing about the driver.
+    if !playing { on.trust.asked = 0 }
     let holds = playing && s.holds(mut on)
     // Without good word of when frames are shown, wait for the screen in the plain way.
     if on.in_time { s.sync(screen.Sync { on: on.trust.blind, apart: true, idle: true, boost: s.boost }) }
-    // Menus come between plays, and are not worth another swapchain.
-    let timed = !s.timing.is_empty() && (on.timed || on.in_time || holds || !playing && s.chain.timed)
+    // Menus come between plays, and are not worth another swapchain. The first one has to be timed if play may need that: after a
+    // first one that wasn't, NVIDIA's driver never says when frames are shown.
+    let first = s.chain.images.is_empty() && !s.apart && s.mode == screen.linux.MAILBOX
+    let timed = !s.timing.is_empty() && (on.timed || on.in_time || holds || first || !playing && s.chain.timed)
     if s.stale || w != s.chain.w || h != s.chain.h || timed != s.chain.timed {
         // One we took and never drew has to be free before its swapchain goes.
         if s.taken && !s.wait_free(WAIT)? { return false }
