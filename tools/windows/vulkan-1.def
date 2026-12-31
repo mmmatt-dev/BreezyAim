@@ -57,6 +57,7 @@ EXPORTS
     vkDeviceWaitIdle
     vkEndCommandBuffer
     vkEnumerateDeviceExtensionProperties
+    vkEnumerateInstanceExtensionProperties
     vkEnumeratePhysicalDevices
     vkFreeCommandBuffers
     vkFreeMemory

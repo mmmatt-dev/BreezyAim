@@ -190,6 +190,9 @@ pub const TILING_MODIFIER: u32 = 1000158000
 @derive(Copy) @repr(C) pub struct CountFeature { s: u32 = 1000207000, next: u64 = 0, on: u32 = 1 }
 @derive(Copy) @repr(C) pub struct Counting { s: u32 = 1000207002, next: u64 = 0, kind: u32 = 1, from: u64 = 0 }
 @derive(Copy) @repr(C) pub struct Turn { s: u32 = 1000207003, next: u64 = 0, count: u32 = 1, values: u64, signal_count: u32 = 0, signals: u64 = 0 }
+/// Asks for frames with numbers and for word of when each was shown. See windows/timing.blood.
+@derive(Copy) @repr(C) pub struct NumberFeature { s: u32 = 1000479002, next: u64 = 0, on: u32 = 0 }
+@derive(Copy) @repr(C) pub struct TimingFeature { s: u32 = 1000208000, next: u64 = 0, on: u32 = 0, absolute: u32 = 0, relative: u32 = 0 }
 @derive(Copy) @repr(C) pub struct Signal { s: u32 = 1000207005, next: u64 = 0, on: Semaphore, value: u64 }
 @derive(Copy) @repr(C) pub struct FenceInfo { s: u32 = 8, next: u64 = 0, flags: u32 = 0 }
 @derive(Copy) @repr(C) pub struct MemoryBarrier { s: u32 = 46, next: u64 = 0, src: u32, dst: u32 }
@@ -206,6 +209,7 @@ pub extern service Vk {
     fn copy_features(to: std.ffi.MutPtr<Features13>, from: Features13, n: u64) -> std.ffi.Ptr<Features13> = "memcpy"
     fn copy_attachment(to: std.ffi.MutPtr<Attachment>, from: Attachment, n: u64) -> std.ffi.Ptr<Attachment> = "memcpy"
     fn create_instance(info: InstanceInfo, alloc: Option<std.ffi.Ptr<u8>>, mut out: Option<Instance>) -> i32 = "vkCreateInstance"
+    fn instance_extensions(layer: Option<std.ffi.Ptr<u8>>, mut n: u32, @ptr mut out: [Extension]) -> i32 = "vkEnumerateInstanceExtensionProperties"
     fn destroy_instance(i: Instance, alloc: Option<std.ffi.Ptr<u8>>) = "vkDestroyInstance"
     fn physicals(i: Instance, mut n: u32, @ptr mut out: [u64]) -> i32 = "vkEnumeratePhysicalDevices"
     fn properties(p: Physical, mut out: Properties) = "vkGetPhysicalDeviceProperties"

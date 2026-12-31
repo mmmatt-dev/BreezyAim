@@ -218,7 +218,7 @@ fn dismiss(move s: Share) needs { screen.C } {
         w.buffers = w.make(display, 1, w.protocols.dmabufs, 3, .None, [0])?
         let clipboard = w.make(display, 1, Wl.data_device(), 1, .Some(DATA_DEVICE), [0])?
         let s = sharing(w)?
-        let g = Gpu { instance: Instance {}, physical: Physical {}, device: Device {}, queue: Queue {}, family: 0, surface: Surface {}, pool: CommandPool {}, memory: MemoryTypes {}, name: "", node: .None, coarse: false, marks: false, sleeps: false, begin_at: 0, end_at: 0, scratch: screen.Block.new(16)? }
+        let g = Gpu { instance: Instance {}, physical: Physical {}, device: Device {}, queue: Queue {}, family: 0, surface: Surface {}, pool: CommandPool {}, memory: MemoryTypes {}, name: "", node: .None, coarse: false, marks: false, times: false, sleeps: false, boosts: false, begin_at: 0, end_at: 0, scratch: screen.Block.new(16)? }
         // We ask about the first image, and then making the second fails.
         let asked = make(w.buffers, 1, w.protocols.dmabuf, [0])?
         let _ = Wl.dispatch_to(asked, Wl.on_event(), s.tag, 0)

@@ -16,6 +16,10 @@ pub struct Gpu {
     marks: bool
     /// It goes to sleep between frames. See awake.blood.
     sleeps: bool
+    /// Whether we can ask it to keep its clocks up, on Windows.
+    boosts: bool
+    /// It says when each frame of a swapchain is shown. Windows only.
+    times: bool
     /// Where the driver keeps the calls that begin and end a frame's drawing if it only has Vulkan 1.2, or 0 on 1.3.
     begin_at: u64, end_at: u64
     /// For structs that only have to live until the call that reads them returns.
@@ -35,8 +39,9 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     let scratch = screen.Block.new(65536)?
     let instance_out: Option<Instance> = .None
     let app = scratch.put(AppInfo {})
-    let wanted = scratch.list<u64>([c"VK_KHR_surface".as_ptr(), if std.os.target() is .Windows { c"VK_KHR_win32_surface".as_ptr() } else { c"VK_KHR_wayland_surface".as_ptr() }])
-    let instance = made(Vk.create_instance(InstanceInfo { app: app, ext_count: if windowed { 2 } else { 0 }, exts: wanted }, .None, mut instance_out), move instance_out, "vkCreateInstance")?
+    let wanted = scratch.list<u64>([c"VK_KHR_surface".as_ptr(), if std.os.target() is .Windows { c"VK_KHR_win32_surface".as_ptr() } else { c"VK_KHR_wayland_surface".as_ptr() }, c"VK_KHR_get_surface_capabilities2".as_ptr()])
+    let asks = windowed && std.os.target() is .Windows && instance_extensions().any({ e => e.is("VK_KHR_get_surface_capabilities2") })
+    let instance = made(Vk.create_instance(InstanceInfo { app: app, ext_count: if asks { 3 } else if windowed { 2 } else { 0 }, exts: wanted }, .None, mut instance_out), move instance_out, "vkCreateInstance")?
     let surface = Surface {}
     if windowed {
         let surface_out: Option<Surface> = .None
@@ -82,6 +87,8 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     Vk.features(chosen.0, mut Features { next: answer.raw() })
     let coarse = shares_colours(has, answer.read())
     let extra: u64 = if coarse { scratch.put(CoarseFeatures { pipeline: 1 }).raw() } else { 0 }
+    let times = asks && says_when_shown(chosen.0, has, mut scratch)
+    if times { extra = scratch.put(NumberFeature { next: scratch.put(TimingFeature { next: extra, on: 1 }).raw(), on: 1 }).raw() }
     // Every device with Vulkan 1.2 can count.
     let count = scratch.put(CountFeature { next: extra })
     let features = if old { scratch.put(RenderingFeature { next: count.raw(), rendering: 1 }).raw() } else {
@@ -95,8 +102,11 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     if old { names.push(c"VK_KHR_dynamic_rendering".as_ptr()) }
     if windowed { names.push(c"VK_KHR_swapchain".as_ptr()) }
     if node.is_some() { for n in [c"VK_KHR_external_memory_fd", c"VK_EXT_external_memory_dma_buf", c"VK_EXT_image_drm_format_modifier"] { names.push(n.as_ptr()) } }
-    let marks = std.os.target() is .Linux && has.any({ e => e.is("VK_AMD_buffer_marker") })
+    let marks = has.any({ e => e.is("VK_AMD_buffer_marker") })
+    if times { for n in [c"VK_KHR_present_id2", c"VK_EXT_present_timing", c"VK_KHR_calibrated_timestamps"] { names.push(n.as_ptr()) } }
     if marks { names.push(c"VK_AMD_buffer_marker".as_ptr()) }
+    let boosts = times && has.any({ e => e.is("VK_NV_low_latency2") })
+    if boosts { names.push(c"VK_NV_low_latency2".as_ptr()) }
     let exts = scratch.list<u64>(names)
     let device_out: Option<Device> = .None
     let device = made(Vk.create_device(chosen.0, DeviceInfo { next: features, queues: queues, ext_count: names.len().to_u32(), exts: exts }, .None, mut device_out), move device_out, "vkCreateDevice")?
@@ -109,7 +119,7 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     scratch.clear()
     let begin_at = if old { address(device, c"vkCmdBeginRenderingKHR")? } else { 0 }
     let end_at = if old { address(device, c"vkCmdEndRenderingKHR")? } else { 0 }
-    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, sleeps: std.os.target() is .Linux && vendor == NVIDIA, begin_at: begin_at, end_at: end_at, scratch: move scratch }
+    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, times: times, sleeps: vendor == NVIDIA, boosts: boosts, begin_at: begin_at, end_at: end_at, scratch: move scratch }
 }
 
 /// What a device can be asked for on top of plain Vulkan.
@@ -119,6 +129,23 @@ fn extensions(p: Physical) -> Vec<Extension> needs { Vk } {
     if Vk.extensions(p, .None, mut count, mut all) < 0 { return [] }
     all.truncate(count.to_u64())
     all
+}
+
+fn instance_extensions() -> Vec<Extension> needs { Vk } {
+    let count: u32 = 512
+    let all = Vec.filled<Extension>(512, Extension {})
+    if Vk.instance_extensions(.None, mut count, mut all) < 0 { return [] }
+    all.truncate(count.to_u64())
+    all
+}
+
+/// Whether a device can say when a frame was shown.
+fn says_when_shown(p: Physical, has: [Extension], mut scratch: screen.Block) -> bool needs { Vk, std.Unsafe } {
+    for name in ["VK_KHR_present_id2", "VK_EXT_present_timing", "VK_KHR_calibrated_timestamps"] { if !has.any({ e => e.is(name) }) { return false } }
+    let timing = scratch.put(TimingFeature {})
+    let numbers = scratch.put(NumberFeature { next: timing.raw() })
+    Vk.features(p, mut Features { next: numbers.raw() })
+    numbers.read().on != 0 && timing.read().on != 0
 }
 
 /// Whether a device with only Vulkan 1.2 can draw without a render pass, as 1.3 always can. The extension promises the feature.

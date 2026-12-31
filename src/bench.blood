@@ -162,7 +162,8 @@ fn play_segment(mut g: Game, s: Saved, begin: u64, end: u64, warm_ms: u64, timed
     shot.gpu_wait = waits_after.gpu - waits.gpu
     shot.image_wait = waits_after.image - waits.image
     shot.present_wait = waits_after.present - waits.present
-    if timed && !g.desk.is_empty() {
+    // On Windows the times of torn frames are wrong, some even from before the movement.
+    if timed && !g.desk.is_empty() && !(std.os.target() is .Windows && g.look.tears()) {
         // The last few are still on their way.
         for _ in 0..20 { if g.desk[0].window.waiting() > 0 { g.desk[0].pump(5)? } }
         shot.follow(g.desk[0].window.landed(), moves, warm, if g.look.tears() { 0 } else { g.desk[0].window.refresh() })
@@ -432,7 +433,7 @@ struct Played {
 @derive(Copy, std.Json) struct Waited { gpu: f64, image: f64, present: f64 }
 
 /// Only Linux says when each frame was shown.
-const CAN_FOLLOW: bool = std.os.target() is .Linux
+const CAN_FOLLOW: bool = std.os.target() is .Linux || std.os.target() is .Windows
 
 fn Shot.none() -> Shot {
     Shot { renderer: "", width: 0, height: 0, frames: [], inputs: [], ready: [], handed: 0, screen: [], refreshes: 0, repeated: 0, uneven: [], growth: 0, faults: 0, preemptions: 0 }

@@ -1,0 +1,173 @@
+/// When each frame reaches the screen. Drivers with VK_EXT_present_timing say when its first pixel left for the monitor, whether
+/// Windows shows our picture directly or draws the desktop first.
+namespace screen.windows
+
+// The structs of the extension and of VK_KHR_present_id2, in Vulkan's order. The driver writes to some of these, so they hold
+// addresses as plain numbers.
+@derive(Copy) @repr(C) struct Numbered { s: u32 = 1000479001, next: u64 = 0, count: u32 = 1, ids: std.ffi.Ptr<u64> }
+@derive(Copy) @repr(C) struct Question { s: u32 = 1000208004, next: u64 = 0, flags: u32 = 0, target: u64 = 0, domain: u64 = 0, stages: u32 = FIRST_PIXEL, target_stage: u32 = 0 }
+@derive(Copy) @repr(C) struct Questions { s: u32 = 1000208003, next: u64 = 0, count: u32 = 1, list: std.ffi.Ptr<Question> }
+@derive(Copy) @repr(C) struct Reach { stage: u32 = 0, time: u64 = 0 }
+@derive(Copy) @repr(C) struct Answer { s: u32 = 1000208007, next: u64 = 0, id: u64 = 0, target: u64 = 0, count: u32 = 0, stages: u64 = 0, domain: u32 = 0, domain_id: u64 = 0, complete: u32 = 0 }
+@derive(Copy) @repr(C) struct AnswerInfo { s: u32 = 1000208005, next: u64 = 0, flags: u32 = 2, chain: screen.linux.Swapchain }
+@derive(Copy) @repr(C) struct Answers { s: u32 = 1000208006, next: u64 = 0, properties: u64 = 0, domains: u64 = 0, count: u32 = 0, list: u64 = 0 }
+@derive(Copy) @repr(C) struct Refresh { s: u32 = 1000208001, next: u64 = 0, duration: u64 = 0, interval: u64 = 0 }
+@derive(Copy) @repr(C) struct Domains { s: u32 = 1000208002, next: u64 = 0, count: u32 = 0, kinds: u64 = 0, ids: u64 = 0 }
+@derive(Copy) @repr(C) struct ChainClock { s: u32 = 1000208009, next: u64 = 0, chain: screen.linux.Swapchain, stage: u32 = FIRST_PIXEL, domain: u64 }
+@derive(Copy) @repr(C) struct Stamp { s: u32 = 1000184000, next: u64 = 0, domain: u32 }
+
+// The same for NVIDIA's VK_NV_low_latency2, which players know as Reflex.
+@derive(Copy) @repr(C) struct Boosted { s: u32 = 1000505007, next: u64 = 0, on: u32 = 1 }
+@derive(Copy) @repr(C) struct Boost { s: u32 = 1000505000, next: u64 = 0, low: u32, boost: u32, interval: u32 = 0 }
+
+const FIRST_PIXEL: u32 = 4
+/// Windows' own counter, as a time domain.
+const COUNTER: u32 = 3
+/// How many frames may wait for an answer, and how many answers to take at once.
+const ROOM: u32 = 1024
+const TAKEN: u64 = 64
+/// A swapchain that is to say when its frames are shown has these flags.
+const TIMED_CHAIN: u32 = 0x240
+
+extern service Timed {
+    @indirect fn room(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, n: u32) -> i32
+    @indirect fn refresh(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, mut out: Refresh, changes: u64) -> i32
+    @indirect fn domains(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, mut out: Domains, changes: u64) -> i32
+    @indirect fn answers(fp: u64, d: screen.linux.Device, info: AnswerInfo, mut out: Answers) -> i32
+    @indirect fn stamps(fp: u64, d: screen.linux.Device, n: u32, @ptr info: [Stamp], @ptr mut out: [u64], mut spread: u64) -> i32
+    @indirect fn boost(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, how: Boost) -> i32
+}
+
+/// What a frame on its way is remembered by: its number, when it had looked for input, the refresh it is for or 0, and when we
+/// gave it to Windows.
+@derive(Copy) pub struct Sent { id: u64 = 0, read: u64 = 0, target: u64 = 0, given: u64 = 0 }
+
+/// Windows' counter and our clock at the same moment. The clock counts the same ticks, in nanoseconds.
+@derive(Copy) struct Ticks { rate: i64, base: i64, ns: u64 }
+
+fn Ticks.now() -> Ticks needs { Win, std.sys.Clock } {
+    let t = Ticks { rate: 1, base: 0, ns: 0 }
+    let _ = Win.tick_rate(mut t.rate)
+    let _ = Win.ticks(mut t.base)
+    t.ns = std.sys.Clock.now()
+    t
+}
+
+/// The time on our clock of a count of ticks.
+fn Ticks.when(t: Ticks, at: i64) -> u64 {
+    let since = at - t.base
+    let size = if since < 0 { -since } else { since }
+    let ns = (size / t.rate * 1000000000 + size % t.rate * 1000000000 / t.rate).to_u64()
+    if since < 0 { t.ns.saturating_sub(ns) } else { t.ns + ns }
+}
+
+pub struct Timing {
+    room_at: u64, refresh_at: u64, domains_at: u64, answers_at: u64, stamps_at: u64, boost_at: u64
+    ticks: Ticks
+    /// The clock that answers are on, and how far ours is ahead of it if that isn't Windows' counter.
+    kind: u32 = 0, domain: u64 = 0, ahead: i64 = 0
+    /// Nanoseconds between refreshes, or 0 if they vary or nobody knows yet.
+    refresh: u64 = 0
+    last: u64 = 0, waiting: Vec<Sent>
+    /// What `PresentInfo.next` points at, and room for the answers.
+    id: std.ffi.MutPtr<u64>, question: std.ffi.MutPtr<Question>, chained: u64, plain: u64
+    list: std.ffi.MutPtr<Answer>, stages: std.ffi.MutPtr<Reach>, spare: std.ffi.MutPtr<u64>, block: screen.Block
+}
+
+fn Timing.open(g: screen.linux.Gpu) -> Timing needs { screen.linux.Vk, Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    let room = screen.linux.address(g.device, c"vkSetSwapchainPresentTimingQueueSizeEXT")?
+    let refresh = screen.linux.address(g.device, c"vkGetSwapchainTimingPropertiesEXT")?
+    let domains = screen.linux.address(g.device, c"vkGetSwapchainTimeDomainPropertiesEXT")?
+    let answers = screen.linux.address(g.device, c"vkGetPastPresentationTimingEXT")?
+    let stamps = screen.linux.address(g.device, c"vkGetCalibratedTimestampsKHR")?
+    let boost = if g.boosts { screen.linux.address(g.device, c"vkSetLatencySleepModeNV")? } else { 0 }
+    let block = screen.Block.new(16384)?
+    let id = block.room<u64>(1)
+    let question = block.room<Question>(1)
+    let plain = block.put(Numbered { ids: std.ffi.Ptr.as_const(id) }).raw()
+    let asks = block.put(Questions { list: std.ffi.Ptr.as_const(question) }).raw()
+    let chained = block.put(Numbered { next: asks, ids: std.ffi.Ptr.as_const(id) }).raw()
+    let list = block.room<Answer>(TAKEN)
+    let stages = block.room<Reach>(TAKEN * 4)
+    Timing { room_at: room, refresh_at: refresh, domains_at: domains, answers_at: answers, stamps_at: stamps, boost_at: boost, ticks: Ticks.now(), waiting: Vec.with_capacity<Sent>(ROOM.to_u64())
+        id: id, question: question, chained: chained, plain: plain, list: list, stages: stages, spare: block.room<u64>(64), block: move block }
+}
+
+fn Timing.close(move t: Timing) needs { screen.C } {
+    let Timing { block, .. } = move t
+    screen.Block.free(move block)
+}
+
+/// Have the GPU keep its clocks up for `chain`, or no longer. With as little to do as one frame a refresh, NVIDIA's cards slow down after
+/// a few seconds, memory and all. Then some frames miss their refresh however early they are.
+fn Timing.boost(t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain, on: bool) needs { Timed } fails { screen.Broken } {
+    let n: u32 = if on { 1 } else { 0 }
+    screen.linux.ok(Timed.boost(t.boost_at, g.device, chain, Boost { low: n, boost: n }), "vkSetLatencySleepModeNV")?
+}
+
+/// Follow a new swapchain. Frames that were on their way through the last one are forgotten.
+fn Timing.start(mut t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain) needs { Timed, std.Unsafe } fails { screen.Broken } {
+    t.waiting.clear()
+    screen.linux.ok(Timed.room(t.room_at, g.device, chain, ROOM), "vkSetSwapchainPresentTimingQueueSizeEXT")?
+    // Its kinds go in the first half of the spare room and their numbers in the second.
+    let d = Domains { count: 16, kinds: t.spare.raw(), ids: t.spare.raw() + 256 }
+    screen.linux.ok(Timed.domains(t.domains_at, g.device, chain, mut d, t.spare.raw() + 248), "vkGetSwapchainTimeDomainPropertiesEXT")?
+    if d.count == 0 { fail screen.Broken { what: "the driver has no clock for frames", code: 0 } }
+    let kinds = std.ffi.MutPtr.from_raw<u32>(t.spare.raw())
+    let pick: u64 = 0
+    for i in 0..std.num.min(d.count, 16u32).to_u64() { if kinds.read_at(i) == COUNTER { pick = i } }
+    t.kind = kinds.read_at(pick)
+    t.domain = std.ffi.MutPtr.from_raw<u64>(t.spare.raw() + 256).read_at(pick)
+    t.refresh = 0
+    t.compare(g, chain)?
+}
+
+/// Find out how far our clock is ahead of the one that answers are on.
+fn Timing.compare(mut t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain) needs { Timed, std.Unsafe } fails { screen.Broken } {
+    if t.kind == COUNTER { return }
+    let clock = std.ffi.MutPtr.from_raw<ChainClock>(t.spare.raw())
+    clock.write(ChainClock { chain: chain, domain: t.domain })
+    let out: [u64; 2] = [0; 2]
+    let spread: u64 = 0
+    screen.linux.ok(Timed.stamps(t.stamps_at, g.device, 2, [Stamp { domain: COUNTER }, Stamp { next: clock.raw(), domain: t.kind }], mut out, mut spread), "vkGetCalibratedTimestampsKHR")?
+    t.ahead = t.ticks.when(out[0].to_i64()).to_i64() - out[1].to_i64()
+}
+
+/// Number the next frame, and ask when it is shown unless too many wait for an answer. Returns what goes with `PresentInfo`.
+fn Timing.ask(mut t: Timing, read: u64, target: u64, now: u64) -> u64 needs { std.Unsafe } {
+    t.last += 1
+    t.id.write(t.last)
+    if t.waiting.len() + 8 >= ROOM.to_u64() { return t.plain }
+    t.question.write(Question { domain: t.domain })
+    t.waiting.push(Sent { id: t.last, read: read, target: target, given: now })
+    t.chained
+}
+
+/// The GPU had drawn frame `id` at `at`. What it had to spare counts from there.
+fn Timing.finished(mut t: Timing, id: u64, at: u64) { if t.waiting.find_index({ f => f.id == id }) is .Some(i) { t.waiting[i].given = at } }
+
+/// Take the answers that have come, oldest first. Each is a frame and when it was shown. Those that Windows left out because a
+/// newer one came in time have no answer, or one without a time.
+fn Timing.hear(mut t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain, mut out: Vec<(Sent, u64)>) needs { Timed, std.Unsafe } fails { screen.Broken } {
+    out.clear()
+    if t.waiting.is_empty() { return }
+    if t.refresh == 0 {
+        let r = Refresh {}
+        if Timed.refresh(t.refresh_at, g.device, chain, mut r, t.spare.raw()) == 0 { t.refresh = r.duration }
+    }
+    for i in 0..TAKEN { t.list.write_at(i, Answer { count: 4, stages: t.stages.raw() + i * 4 * std.mem.size_of<Reach>() }) }
+    let got = Answers { count: TAKEN.to_u32(), list: t.list.raw() }
+    screen.linux.ok(Timed.answers(t.answers_at, g.device, AnswerInfo { chain: chain }, mut got), "vkGetPastPresentationTimingEXT")?
+    for i in 0..got.count.to_u64() {
+        let a = t.list.read_at(i)
+        let at = t.waiting.find_index({ f => f.id == a.id }) ?? { continue }
+        let sent = t.waiting.remove(at) ?? { continue }
+        for j in 0..std.num.min(a.count, 4u32).to_u64() {
+            let reach = t.stages.read_at(i * 4 + j)
+            if reach.stage != FIRST_PIXEL || reach.time == 0 { continue }
+            let shown = if a.domain == COUNTER { t.ticks.when(reach.time.to_i64()) } else { (reach.time.to_i64() + t.ahead).to_u64() }
+            out.push((sent, shown))
+        }
+    }
+    out.sort_by_key { f => f.1 }
+}

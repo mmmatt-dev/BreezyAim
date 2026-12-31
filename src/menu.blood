@@ -416,7 +416,7 @@ const PAGE_SOUND: u64 = 5
 const PAGE_INTERFACE: u64 = 6
 const PAGE_VIDEO: u64 = 7
 /// Each page's first row, then the end.
-const FIRST: [u64; 9] = [0, 7, 19, 24, 31, 38, 43, 52, 58]
+const FIRST: [u64; 9] = [0, 7, 19, 24, 31, 38, 43, 52, 59]
 /// The sidebar's lines. Theme is only a heading, and groups everything seen or heard in a run.
 const NAV: [(str, u64); 9] = [("Aim", 0), ("Controls", 1), ("Theme", 99), ("  Arena", 2), ("  Target", 3), ("  Crosshair", 4), ("  Sound", 5), ("Interface", 6), ("Video", 7)]
 
@@ -428,7 +428,7 @@ struct Item { kind: Kind, at: u64, title: str, help: str }
 /// For the sensitivity and FOV, which are in none of them.
 const AIM_VALUE: u64 = 99
 
-const ROWS: [Item; 58] = [
+const ROWS: [Item; 59] = [
     Item { kind: .Pick, at: UNIT, title: "Units", help: "Changing units keeps your turn rate" }
     Item { kind: .Number, at: AIM_VALUE, title: "Sensitivity", help: "Click the number to type" }
     Item { kind: .List, at: AIM_VALUE, title: "Sensitivity presets", help: "Values the arrows step through" }
@@ -495,6 +495,7 @@ const ROWS: [Item; 58] = [
     Item { kind: .Number, at: FPS_LIMIT, title: "FPS limit", help: "30 to 10000, or 0 for uncapped" }
     Item { kind: .List, at: AIM_VALUE, title: "FPS limit presets", help: "Values the arrows step through" }
     Item { kind: .Pick, at: TEARING, title: "Allow tearing", help: "Fullscreen. Least lag, but edges look cut" }
+    Item { kind: .Pick, at: GPU_BOOST, title: "GPU boost", help: "Fewer missed frames, but more power" }
 ]
 /// Whether there are ways of timing frames to pick from and compare. A browser has its own.
 const TIMED: bool = !(std.os.target() is .Wasm)
@@ -521,6 +522,7 @@ const ROW_VSYNC: u64 = 54
 const ROW_LIMIT: u64 = 55
 const ROW_LIMIT_LIST: u64 = 56
 const ROW_TEARING: u64 = 57
+const ROW_BOOST: u64 = 58
 
 /// `locked` during a replay, which uses its recorded aim. `paused` when it is a run's pause menu.
 struct Menu {
@@ -546,7 +548,7 @@ fn page_of(row: u64) -> u64 {
 fn row_top(row: u64) -> f64 {
     let page = page_of(row)
     let line = (row - FIRST[page]).to_f64()
-    TOP + (if page == PAGE_CONTROLS { BIND_HEIGHT } else if page == PAGE_INTERFACE { 22.0 } else { STEP }) * line
+    TOP + (if page == PAGE_CONTROLS { BIND_HEIGHT } else if page == PAGE_INTERFACE || page == PAGE_VIDEO { 22.0 } else { STEP }) * line
 }
 
 fn Look.shown(l: Look, row: u64, monitors: [str]) -> str {
@@ -582,6 +584,7 @@ fn Look.live(l: Look, row: u64, locked: bool) -> bool {
     !(locked && page_of(row) == PAGE_AIM) && !(row == ROW_SIZE && (style == 0 || style == 5)) && !(row == ROW_GAP && (style != 1 && style != 2 && style != 7))
         && !(row == ROW_DISPLAY && (std.os.target() is .Wasm || l.choices[DISPLAY_MODE] == 0))
         && !(row == ROW_TEARING && (!can_tear() || l.choices[DISPLAY_MODE] == 0)) && !((row == ROW_LIMIT || row == ROW_LIMIT_LIST) && l.keeps_pace())
+        && !(row == ROW_BOOST && !(can_boost() && l.waits()))
 }
 
 /// The next value up or down a sorted list, going round at the ends.
@@ -695,10 +698,10 @@ fn Menu.buttons(m: Menu, look: Look, mode: u32) -> Vec<Button> {
     if m.page == PAGE_VIDEO && TIMED {
         for i in 0..3u64 {
             if i == 2 && std.os.target() is .MacOs { continue }
-            out.push(Button { act: .Preset { n: i }, x: LEFT + i.to_f64() * 95.0, y: 182.0, w: 90.0, label: PROFILES[i].clone() })
+            out.push(Button { act: .Preset { n: i }, x: LEFT + i.to_f64() * 95.0, y: 191.0, w: 90.0, label: PROFILES[i].clone() })
         }
         if mode == MODE_LIST && !m.paused {
-            out.push(Button { act: .Performance, x: LEFT, y: 209.0, w: RIGHT - LEFT, label: "Apply and open Performance Lab" })
+            out.push(Button { act: .Performance, x: LEFT, y: 214.0, w: RIGHT - LEFT, label: "Apply and open Performance Lab" })
         }
     }
     if m.page == PAGE_INTERFACE {
@@ -762,7 +765,7 @@ fn Canvas.row(mut c: Canvas, m: Menu, row: u64, look: Look, monitors: [str]) {
     c.text(LEFT + 7.0, top + 7.0, item.title, rgb)
     if m.page == PAGE_VIDEO {
         c.text(132.0, top + 7.0, "?", c.t.second)
-        if row == ROW_VSYNC || row == ROW_LIMIT || row == ROW_TEARING {
+        if row == ROW_VSYNC || row == ROW_LIMIT || row == ROW_TEARING || row == ROW_BOOST {
             let bolt = ink(c.t.main, SOLID)
             c.line(125.0, top + 5.0, 121.0, top + 11.0, 1.6, bolt)
             c.line(121.0, top + 11.0, 125.0, top + 11.0, 1.6, bolt)

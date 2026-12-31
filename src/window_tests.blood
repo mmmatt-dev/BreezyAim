@@ -1617,6 +1617,7 @@ test "the GPU draws every screen" {
             g.monitors = ["DP-1", "HDMI-A-1"]
             g.mode = MODE_LIST
             g.keep_menu(mut booth, folder, "video-fullscreen", Menu { page: PAGE_VIDEO, row: ROW_VSYNC })?
+            g.keep_menu(mut booth, folder, "video-boost", Menu { page: PAGE_VIDEO, row: ROW_BOOST })?
             g.start_page()
             g.canvas.comparison(VideoComparison {}, CompareView {})
             g.keep(mut booth, folder, "performance-start")?
@@ -2304,6 +2305,19 @@ test "Performance Lab keeps mouse to frame separate from mouse to screen" {
     b.rows[2].lag = .Some(5.0)
     assert !b.frame_only() && b.advice(0).starts_with("Tearing")
     assert b.rows[0].value(0, b.frame_only()).is_none()
+}
+
+test "GPU boost starts on, and only matters while frames wait" {
+    let l = plain_look()
+    assert Look.defaults().choices[GPU_BOOST] == 0 && l.shown(ROW_BOOST, []) == "On"
+    l.set_profile(0)
+    assert l.live(ROW_BOOST, false) == can_boost()
+    l.change(ROW_BOOST, true, 1)
+    assert l.choices[GPU_BOOST] == 1 && l.shown(ROW_BOOST, []) == "Off"
+    l.set_profile(1)
+    assert l.live(ROW_BOOST, false) == (can_boost() && l.keeps_pace()) && l.choices[GPU_BOOST] == 1
+    l.numbers[FPS_LIMIT] = 240
+    assert l.live(ROW_BOOST, false) == can_boost()
 }
 
 test "video presets and benchmark measurements" {

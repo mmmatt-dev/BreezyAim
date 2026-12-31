@@ -72,7 +72,7 @@ struct Game {
 /// Everything the picture of a run depends on. `meter` is when the FPS meter last changed.
 @derive(Eq) struct Sight {
     aim: Aim, target: Target, elapsed: u64, assisted: bool, warned: bool, mode: u32, duration: u64, shape: u64, meter: u64
-    size: (u32, u32), density: f64, fov: f64, choices: [u32; 31], numbers: [u32; 13], hud: [HudSpot; 5], usable: [bool; 3]
+    size: (u32, u32), density: f64, fov: f64, choices: [u32; 32], numbers: [u32; 13], hud: [HudSpot; 5], usable: [bool; 3]
 }
 
 // The window's own errors, in words for the player.
@@ -113,7 +113,10 @@ fn Desk.arrange(mut d: Desk, look: Look) needs { Stage } {
     let in_time = steady && d.window.can_time()
     d.window.pace(screen.Pacing { in_time: in_time, tears: look.tears() })
     d.window.watch_lag(look.choices[FPS_METER] == 0)
-    d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || look.numbers[FPS_LIMIT] != 0 })
+    let limit = look.numbers[FPS_LIMIT]
+    // On Windows, four frames a refresh are enough to choose the one it gets. With two that made lag worse.
+    let few = limit != 0 && !(std.os.target() is .Windows && limit.to_u64() * d.window.interval() >= 3990000000)
+    d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || few, idle: in_time || limit != 0, boost: look.choices[GPU_BOOST] == 0 })
 }
 
 fn refused(what: str, code: i32) -> Problem { Problem { message: screen.explain(what, code) } }
@@ -127,7 +130,7 @@ fn open_desk(look: Look) -> Desk needs { Stage, std.sys.Clock, std.sys.Env, std.
             window.fill(true, look.numbers[DISPLAY])
             window.settle()?
         }
-        let view = screen.Screen.open(window, SHEET_W, SHEET_H, letters)?
+        let view = screen.Screen.open(mut window, SHEET_W, SHEET_H, letters)?
         Desk { window: move window, view: move view }
     } catch { screen.Broken { what, code } => { fail refused(what, code) } }
 }

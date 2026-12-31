@@ -273,6 +273,7 @@ The CLI and MCP `settings` tool share these defaults. `--value` and `--sens-pres
 ./aim settings --display-mode fullscreen --display 2 --fps-limit 240 --fps-presets '[120,240,1000]'
 ./aim settings --enhanced-vsync on
 ./aim settings --display-mode fullscreen --allow-tearing on
+./aim settings --gpu-boost off
 ./aim settings --key-aimbot mouse5 --key-restart f5 --key-same-seed f6
 ./aim settings --fps-limit 1000 --fps-meter off
 ./aim settings --sound wood --single-sound glass --kill-sound bubble --tracking-hz 20

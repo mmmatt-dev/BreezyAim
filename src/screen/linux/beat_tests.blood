@@ -54,6 +54,22 @@ fn rehearse(refresh: u64, deadline: u64, eager: bool, frames: u64, gpu: Drawing)
     (missed, ages[ages.len() / 2], ages[ages.len() - 1])
 }
 
+test "slow frames while the window opens are soon forgotten" {
+    for refresh in [4170838u64, 16666667] {
+        // The first few take two refreshes and are late.
+        let b = Beat {}
+        let shown: u64 = 1000000000
+        for i in 0..OPENING + SAFE * QUICK {
+            let slow = i < 4
+            b.drew(if slow { refresh * 2 } else { 300000 })
+            shown += refresh
+            b.saw(shown, refresh, if slow { shown - refresh } else { shown }, shown - std.num.max(b.lead, 300000) + 300000, true)
+        }
+        assert b.opened && b.allow() == 300000
+        assert b.direct.at <= 4
+    }
+}
+
 test "frames settle just ahead of each refresh, from 60 to 500 Hz" {
     for refresh in [2000000u64, 2777778, 4170838, 6944444, 16666667] {
         // However late it takes frames, we end up within a few steps of that, and most tries at drawing later cost nothing.

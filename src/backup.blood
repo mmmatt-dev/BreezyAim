@@ -39,7 +39,7 @@ const PART_COMPUTER: u64 = 5
 const PART_BENCHMARKS: u64 = 6
 
 /// Settings that only fit one computer. The rest go with the player.
-const COMPUTER_KEYS: str = "display_mode display enhanced_vsync allow_tearing fps_limit fps_presets wall_image floor_image ceiling_image"
+const COMPUTER_KEYS: str = "display_mode display enhanced_vsync allow_tearing gpu_boost fps_limit fps_presets wall_image floor_image ceiling_image"
 const COMPUTER_SETTINGS: str = "computer/settings.json"
 
 /// Which parts to take.

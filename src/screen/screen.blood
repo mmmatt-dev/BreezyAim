@@ -66,7 +66,7 @@ pub const WALLS: [u64; 4] = [2, 3, 5, 6]
 pub const PICTURES: u64 = 4
 
 /// Everything a window needs from the system, whichever it is.
-pub bundle System = { linux.Vk, linux.Wl, linux.Xkb, linux.Card, linux.Found, mac.Kit, mac.Metal, windows.Win, web.Page, C }
+pub bundle System = { linux.Vk, linux.Wl, linux.Xkb, linux.Card, linux.Found, mac.Kit, mac.Metal, windows.Win, windows.Timed, web.Page, C }
 
 /// The one that belongs to this system is a list of one, because Blood cannot change an enum's payload in place.
 pub struct Window { linux: Vec<linux.Window> = [], mac: Vec<mac.Window> = [], windows: Vec<windows.Window> = [], web: Vec<web.Window> = [] }
@@ -123,8 +123,10 @@ pub fn Window.settle(mut w: Window) needs { System, std.Unsafe, std.sys.Clock } 
 /// Sleep until `at`. Sleeping can overrun by a little, so it watches the clock at the end. Longer costs CPU on
 /// every frame.
 pub fn wait_until(at: u64) needs { std.sys.Clock } {
+    // Windows wakes a program up to half a millisecond late.
+    let early: u64 = if std.os.target() is .Windows { 600000 } else { 60000 }
     let now = std.sys.Clock.now()
-    if at > now + 60000 { std.sys.Clock.sleep(std.time.nanos(at - now - 60000)) }
+    if at > now + early { std.sys.Clock.sleep(std.time.nanos(at - now - early)) }
     while std.sys.Clock.now() < at {}
 }
 
@@ -137,15 +139,16 @@ pub fn Window.wait_for_refresh(w: Window, due: u64) needs { System, std.sys.Cloc
 }
 
 @derive(Copy) pub struct Pacing { in_time: bool = false, tears: bool = false }
-@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false }
+@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false, idle: bool = false, boost: bool = false }
 @derive(Copy) pub struct Frame { picture: u64 = 0, playing: bool = false, more: bool = false }
 
 /// From now on `turn` waits until just before each refresh, or, when the picture `tears`, for the last frame to land.
 /// A Mac does the first whenever it waits for the screen.
-pub fn Window.pace(mut w: Window, pace: Pacing) needs { System } { if std.os.target() is .Wasm { web.Page.pace(if pace.in_time { 1 } else { 0 }) } else if std.os.target() is .Linux { w.linux[0].pace(pace) } }
+pub fn Window.pace(mut w: Window, pace: Pacing) needs { System } { if std.os.target() is .Wasm { web.Page.pace(if pace.in_time { 1 } else { 0 }) } else if std.os.target() is .Linux { w.linux[0].pace(pace) } else if std.os.target() is .Windows { w.windows[0].pace(pace) } }
 
 /// Wait until it is time to draw on `s`.
 pub fn Window.turn(mut w: Window, mut s: Screen) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Windows { return s.windows[0].turn(mut w.windows[0])? }
     if !(std.os.target() is .Linux) || !(w.linux[0].in_time || w.linux[0].tears) { return }
     let from = std.sys.Clock.now()
     w.linux[0].turn(s.linux[0].awake)?
@@ -156,7 +159,7 @@ pub fn Window.turn(mut w: Window, mut s: Screen) needs { System, std.Unsafe, std
 pub fn Screen.rest(mut s: Screen, at: u64) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
     if std.os.target() is .Linux { return s.linux[0].rest(at)? }
     let from = std.sys.Clock.now()
-    wait_until(at)
+    if std.os.target() is .Windows { s.windows[0].rest(at)? } else { wait_until(at) }
     if std.os.target() is .Wasm { s.web[0].waited += std.sys.Clock.now() - from } else if std.os.target() is .Windows { s.windows[0].waited += std.sys.Clock.now() - from } else { s.mac[0].waited += std.sys.Clock.now() - from }
 }
 
@@ -174,21 +177,21 @@ pub fn Screen.waits(s: Screen) -> Option<Waits> { if std.os.target() is .Windows
 pub fn Screen.about(s: Screen) -> (str, str) { if std.os.target() is .Windows { s.windows[0].about() } else if std.os.target() is .Linux { s.linux[0].about() } else { ("", "") } }
 
 /// Whether the desktop says when each frame is shown, so that `pace` works.
-pub fn Window.can_time(w: Window) -> bool { std.os.target() is .Wasm || (std.os.target() is .Linux && w.linux[0].can_time()) }
+pub fn Window.can_time(w: Window) -> bool { std.os.target() is .Wasm || (std.os.target() is .Linux && w.linux[0].can_time()) || (std.os.target() is .Windows && w.windows[0].times) }
 
 /// Keep up with input lag for `lag`, or not. It takes asking about a few frames more.
-pub fn Window.watch_lag(mut w: Window, on: bool) { if std.os.target() is .Linux { w.linux[0].lag = linux.Lag { on: on } } }
+pub fn Window.watch_lag(mut w: Window, on: bool) { if std.os.target() is .Linux { w.linux[0].lag = linux.Lag { on: on } } else if std.os.target() is .Windows { w.windows[0].lag = linux.Lag { on: on } } }
 /// How long a movement of the mouse took to be on the screen, on average since the last call. `None` when the desktop does not say.
-pub fn Window.take_lag(mut w: Window) -> Option<u64> { if std.os.target() is .Linux { w.linux[0].lag.take() } else { .None } }
+pub fn Window.take_lag(mut w: Window) -> Option<u64> { if std.os.target() is .Linux { w.linux[0].lag.take() } else if std.os.target() is .Windows { w.windows[0].lag.take() } else { .None } }
 
-/// Note when each frame was shown. Linux only.
-pub fn Window.time_frames(mut w: Window, enabled: bool) { if std.os.target() is .Linux { w.linux[0].timed = enabled } }
+/// Note when each frame was shown, on Linux and Windows.
+pub fn Window.time_frames(mut w: Window, enabled: bool) { if std.os.target() is .Linux { w.linux[0].timed = enabled } else if std.os.target() is .Windows { w.windows[0].timed = enabled } }
 /// When each frame shown had last looked for input, and when it was shown.
-pub fn Window.landed(w: Window) -> Vec<(u64, u64)> { if std.os.target() is .Linux { w.linux[0].landed.clone() } else { [] } }
+pub fn Window.landed(w: Window) -> Vec<(u64, u64)> { if std.os.target() is .Linux { w.linux[0].landed.clone() } else if std.os.target() is .Windows { w.windows[0].landed.clone() } else { [] } }
 /// When we last looked for input, how many frames are on their way to the screen, and the time between refreshes.
-pub fn Window.last_read(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].read } else { 0 } }
-pub fn Window.waiting(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].sent.len() } else { 0 } }
-pub fn Window.refresh(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].beat.refresh } else { 0 } }
+pub fn Window.last_read(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].read } else if std.os.target() is .Windows { w.windows[0].read } else { 0 } }
+pub fn Window.waiting(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].sent.len() } else if std.os.target() is .Windows { w.windows[0].waiting } else { 0 } }
+pub fn Window.refresh(w: Window) -> u64 { if std.os.target() is .Linux { w.linux[0].beat.refresh } else if std.os.target() is .Windows { w.windows[0].refresh } else { 0 } }
 
 /// The next event, oldest first.
 pub fn Window.next(mut w: Window) -> Option<Event> { if std.os.target() is .Wasm { w.web[0].next() } else if std.os.target() is .MacOs { w.mac[0].next() } else if std.os.target() is .Windows { w.windows[0].next() } else { w.linux[0].next() } }
@@ -242,15 +245,15 @@ pub fn Window.close(move w: Window) needs { System, std.Unsafe } {
 }
 
 /// Get ready to draw `Vertex` triangles to this window. `sheet` is straight RGBA.
-pub fn Screen.open(w: Window, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { System, std.Unsafe, std.sys.Env, std.sys.Fs } fails { Broken } {
+pub fn Screen.open(mut w: Window, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { System, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Broken } {
     if std.os.target() is .Wasm { Screen { web: [web.Screen.open(sheet_w, sheet_h, sheet)] } } else if std.os.target() is .MacOs { Screen { mac: [mac.Screen.open(w.mac[0], sheet_w, sheet_h, sheet)?] } }
-    else if std.os.target() is .Windows { Screen { windows: [windows.Screen.open(w.windows[0].gpu()?, sheet_w, sheet_h, sheet)?] } }
+    else if std.os.target() is .Windows { let s = windows.Screen.open(w.windows[0].gpu()?, sheet_w, sheet_h, sheet)?; w.windows[0].times = s.times(); Screen { windows: [move s] } }
     else { Screen { linux: [linux.Screen.open(w.linux[0].gpu()?, w.linux[0].ties(), w.linux[0].w, w.linux[0].h, sheet_w, sheet_h, sheet)?] } }
 }
 
 /// Wait for the screen between frames, or not. macOS shows whole frames in a window either way, so there it
 /// only matters in full screen. `tear` lets Linux change the picture part way down the screen, and `apart` says
-/// that something else keeps frames from following each other at once.
+/// that something else keeps frames from following each other at once. `idle` says that the GPU waits between them.
 pub fn Screen.sync(mut s: Screen, mut w: Window, sync: Sync) needs { System } {
     if std.os.target() is .MacOs { w.mac[0].wait_for_screen(sync.on) } else if std.os.target() is .Windows { s.windows[0].sync(sync) } else if std.os.target() is .Linux { s.linux[0].sync(sync) }
 }
@@ -274,7 +277,7 @@ pub fn Screen.begin(mut s: Screen, mut w: Window, playing: bool) -> bool needs {
         s.mac[0].waited += std.sys.Clock.now() - from
         return yes
     }
-    if std.os.target() is .Windows { return s.windows[0].begin(size.0, size.1)? }
+    if std.os.target() is .Windows { return s.windows[0].begin(mut w.windows[0], size.0, size.1, playing)? }
     // Without good word of when frames are shown, wait for the screen in the plain way.
     if w.linux[0].in_time { s.linux[0].sync(Sync { on: w.linux[0].trust.blind, apart: true }) }
     s.linux[0].begin(mut w.linux[0], size.0, size.1)?
@@ -297,18 +300,20 @@ pub fn Screen.build(mut s: Screen, room: [Corner], ends: [u32; 12]) needs { Syst
 /// shown.
 pub fn Screen.present(mut s: Screen, mut w: Window, verts: [Vertex], back: u32, eye: Option<Eye>, frame: Frame) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
     if std.os.target() is .Wasm { s.web[0].present(verts, back, eye) }
-    else if std.os.target() is .MacOs { s.mac[0].present(verts, back, eye)? } else if std.os.target() is .Windows { s.windows[0].present(verts, back, eye, frame)? } else { s.linux[0].present(mut w.linux[0], verts, back, eye, frame)? }
+    else if std.os.target() is .MacOs { s.mac[0].present(verts, back, eye)? } else if std.os.target() is .Windows { s.windows[0].present(mut w.windows[0], verts, back, eye, frame)? } else { s.linux[0].present(mut w.linux[0], verts, back, eye, frame)? }
 }
 
 /// The frames of our own that the GPU has finished, and those the desktop was given. `None` when it gets every frame as it
 /// is presented.
 pub fn Screen.progress(s: Screen) -> Option<(linux.Given, linux.Given)> {
+    if std.os.target() is .Windows { return if s.windows[0].ours_too() { .Some((s.windows[0].done, s.windows[0].given)) } else { .None } }
     if !(std.os.target() is .Linux) || !s.linux[0].shares() { .None } else { .Some((s.linux[0].done, s.linux[0].given)) }
 }
 
 /// Call after presenting a frame of play, to learn how long it took to draw. It waits for the GPU, but only when the
 /// next frame is not due for a while anyway.
-pub fn Screen.finish(s: Screen, mut w: Window) needs { System, std.sys.Clock } fails { Broken } {
+pub fn Screen.finish(mut s: Screen, mut w: Window) needs { System, std.sys.Clock } fails { Broken } {
+    if std.os.target() is .Windows { return s.windows[0].finish(mut w.windows[0])? }
     if !(std.os.target() is .Linux) || !w.linux[0].in_time || w.linux[0].trust.blind { return }
     w.linux[0].drew(s.linux[0].finish()?)
 }
