@@ -1526,6 +1526,15 @@ test "the GPU draws every screen" {
                 g.draw_menu(menu, if menu.paused { .Some(run) } else { .None })?
                 g.keep(mut booth, folder, "crosshair-${style[0]}")?
             }
+            // The biggest crosshair, beside each size of menu.
+            let small = g.look.clone()
+            g.look.choices[CROSSHAIR] = 1
+            for e in [(CROSSHAIR_SIZE, 60u32), (CROSSHAIR_THICKNESS, 20), (CROSSHAIR_GAP, 40)] { g.look.numbers[e.0] = e.1 }
+            for size in 0..3u32 {
+                g.look.choices[MENU_SIZE] = size
+                g.keep_menu(mut booth, folder, "crosshair-big-$size", Menu { page: PAGE_CROSSHAIR, row: ROW_SIZE })?
+            }
+            g.look = small
 
             // The picker, on a preset, on another colour and with some digits typed.
             let last = g.look.clone()
