@@ -16,6 +16,8 @@ pub struct Gpu {
     marks: bool
     /// It goes to sleep between frames. See awake.blood.
     sleeps: bool
+    /// Whether we can ask it to keep its clocks up, on Windows.
+    boosts: bool
     /// It says when each frame of a swapchain is shown. Windows only.
     times: bool
     /// Where the driver keeps the calls that begin and end a frame's drawing if it only has Vulkan 1.2, or 0 on 1.3.
@@ -103,6 +105,8 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     let marks = has.any({ e => e.is("VK_AMD_buffer_marker") })
     if times { for n in [c"VK_KHR_present_id2", c"VK_EXT_present_timing", c"VK_KHR_calibrated_timestamps"] { names.push(n.as_ptr()) } }
     if marks { names.push(c"VK_AMD_buffer_marker".as_ptr()) }
+    let boosts = times && has.any({ e => e.is("VK_NV_low_latency2") })
+    if boosts { names.push(c"VK_NV_low_latency2".as_ptr()) }
     let exts = scratch.list<u64>(names)
     let device_out: Option<Device> = .None
     let device = made(Vk.create_device(chosen.0, DeviceInfo { next: features, queues: queues, ext_count: names.len().to_u32(), exts: exts }, .None, mut device_out), move device_out, "vkCreateDevice")?
@@ -115,7 +119,7 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     scratch.clear()
     let begin_at = if old { address(device, c"vkCmdBeginRenderingKHR")? } else { 0 }
     let end_at = if old { address(device, c"vkCmdEndRenderingKHR")? } else { 0 }
-    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, times: times, sleeps: vendor == NVIDIA, begin_at: begin_at, end_at: end_at, scratch: move scratch }
+    Gpu { instance: instance, physical: chosen.0, device: device, queue: queue, family: chosen.1, surface: surface, pool: pool, memory: memory, name: move name, node: node, coarse: coarse, marks: marks, times: times, sleeps: vendor == NVIDIA, boosts: boosts, begin_at: begin_at, end_at: end_at, scratch: move scratch }
 }
 
 /// What a device can be asked for on top of plain Vulkan.

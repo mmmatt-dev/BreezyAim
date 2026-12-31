@@ -113,9 +113,11 @@ fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { scree
     let size = screen.linux.Extent { w: std.num.clamp(w, caps.min.w, caps.max.w), h: std.num.clamp(h, caps.min.h, caps.max.h) }
     let c = Chain { w: size.w, h: size.h, back: s.chain.back, block: screen.Block.new(16384)? }
     errdefer Chain.close(move c, s.gpu)
+    let boost = timed && s.apart && g.boosts
+    let boosted = if boost { c.block.put(Boosted {}).raw() } else { 0 }
     let out: Option<screen.linux.Swapchain> = .None
     c.swapchain = screen.linux.made(screen.linux.Vk.create_swapchain(g.device, screen.linux.SwapchainInfo {
-        surface: g.surface, min_images: image_count(s.mode, caps.min_images, caps.max_images), format: s.format.format, space: s.format.space, size: size, transform: caps.transform, mode: s.mode, old: s.chain.swapchain, flags: if timed { TIMED_CHAIN } else { 0 }
+        next: boosted, surface: g.surface, min_images: image_count(s.mode, caps.min_images, caps.max_images), format: s.format.format, space: s.format.space, size: size, transform: caps.transform, mode: s.mode, old: s.chain.swapchain, flags: if timed { TIMED_CHAIN } else { 0 }
     }, .None, mut out), move out, "vkCreateSwapchainKHR")?
     let count: u32 = 16
     let all: [u64; 16] = [0; 16]
@@ -137,6 +139,7 @@ fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { scree
     for i in 0..c.own.len() * EACH { c.submits.push(job(mut c.block, c.commands[n * EACH + i], 0, std.ffi.Ptr.null<screen.linux.Semaphore>())) }
     c.timed = timed
     if timed { s.timing[0].start(s.gpu, c.swapchain)? }
+    if boost { s.timing[0].boost(s.gpu, c.swapchain)? }
     c.record(s.paint, s.buffers)?
     let old = std.mem.replace(mut s.chain, move c)
     Chain.close(move old, s.gpu)
@@ -179,6 +182,8 @@ fn Chain.close(move c: Chain, g: screen.linux.Gpu) needs { screen.linux.Vk, scre
 /// Wait for the screen between frames, or not, and then allow tearing or not. Changes with the next frame.
 pub fn Screen.sync(mut s: Screen, sync: screen.Sync) {
     let mode = if sync.on { screen.linux.FIFO } else if sync.tear { s.torn } else { s.fast }
+    // Only frames that wait need a boost, and a swapchain has one or not.
+    if sync.apart != s.apart && s.gpu.boosts { s.stale = true }
     s.apart = sync.apart
     if mode != s.mode { s.mode = mode; s.stale = true }
 }

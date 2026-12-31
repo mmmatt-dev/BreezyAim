@@ -16,6 +16,10 @@ namespace screen.windows
 @derive(Copy) @repr(C) struct ChainClock { s: u32 = 1000208009, next: u64 = 0, chain: screen.linux.Swapchain, stage: u32 = FIRST_PIXEL, domain: u64 }
 @derive(Copy) @repr(C) struct Stamp { s: u32 = 1000184000, next: u64 = 0, domain: u32 }
 
+// The same for NVIDIA's VK_NV_low_latency2, which players know as Reflex.
+@derive(Copy) @repr(C) struct Boosted { s: u32 = 1000505007, next: u64 = 0, on: u32 = 1 }
+@derive(Copy) @repr(C) struct Boost { s: u32 = 1000505000, next: u64 = 0, low: u32 = 1, boost: u32 = 1, interval: u32 = 0 }
+
 const FIRST_PIXEL: u32 = 4
 /// Windows' own counter, as a time domain.
 const COUNTER: u32 = 3
@@ -31,6 +35,7 @@ extern service Timed {
     @indirect fn domains(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, mut out: Domains, changes: u64) -> i32
     @indirect fn answers(fp: u64, d: screen.linux.Device, info: AnswerInfo, mut out: Answers) -> i32
     @indirect fn stamps(fp: u64, d: screen.linux.Device, n: u32, @ptr info: [Stamp], @ptr mut out: [u64], mut spread: u64) -> i32
+    @indirect fn boost(fp: u64, d: screen.linux.Device, s: screen.linux.Swapchain, how: Boost) -> i32
 }
 
 /// What a frame on its way is remembered by: its number, when it had looked for input, the refresh it is for or 0, and when we
@@ -57,7 +62,7 @@ fn Ticks.when(t: Ticks, at: i64) -> u64 {
 }
 
 pub struct Timing {
-    room_at: u64, refresh_at: u64, domains_at: u64, answers_at: u64, stamps_at: u64
+    room_at: u64, refresh_at: u64, domains_at: u64, answers_at: u64, stamps_at: u64, boost_at: u64
     ticks: Ticks
     /// The clock that answers are on, and how far ours is ahead of it if that isn't Windows' counter.
     kind: u32 = 0, domain: u64 = 0, ahead: i64 = 0
@@ -75,6 +80,7 @@ fn Timing.open(g: screen.linux.Gpu) -> Timing needs { screen.linux.Vk, Win, scre
     let domains = screen.linux.address(g.device, c"vkGetSwapchainTimeDomainPropertiesEXT")?
     let answers = screen.linux.address(g.device, c"vkGetPastPresentationTimingEXT")?
     let stamps = screen.linux.address(g.device, c"vkGetCalibratedTimestampsKHR")?
+    let boost = if g.boosts { screen.linux.address(g.device, c"vkSetLatencySleepModeNV")? } else { 0 }
     let block = screen.Block.new(16384)?
     let id = block.room<u64>(1)
     let question = block.room<Question>(1)
@@ -83,13 +89,19 @@ fn Timing.open(g: screen.linux.Gpu) -> Timing needs { screen.linux.Vk, Win, scre
     let chained = block.put(Numbered { next: asks, ids: std.ffi.Ptr.as_const(id) }).raw()
     let list = block.room<Answer>(TAKEN)
     let stages = block.room<Reach>(TAKEN * 4)
-    Timing { room_at: room, refresh_at: refresh, domains_at: domains, answers_at: answers, stamps_at: stamps, ticks: Ticks.now(), waiting: Vec.with_capacity<Sent>(ROOM.to_u64())
+    Timing { room_at: room, refresh_at: refresh, domains_at: domains, answers_at: answers, stamps_at: stamps, boost_at: boost, ticks: Ticks.now(), waiting: Vec.with_capacity<Sent>(ROOM.to_u64())
         id: id, question: question, chained: chained, plain: plain, list: list, stages: stages, spare: block.room<u64>(64), block: move block }
 }
 
 fn Timing.close(move t: Timing) needs { screen.C } {
     let Timing { block, .. } = move t
     screen.Block.free(move block)
+}
+
+/// Have the GPU keep its clocks up for `chain`, if it can. With as little to do as one frame a refresh, NVIDIA's cards slow down after
+/// a few seconds, memory and all. Then some frames miss their refresh however early they are.
+fn Timing.boost(t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain) needs { Timed } fails { screen.Broken } {
+    if t.boost_at != 0 { screen.linux.ok(Timed.boost(t.boost_at, g.device, chain, Boost {}), "vkSetLatencySleepModeNV")? }
 }
 
 /// Follow a new swapchain. Frames that were on their way through the last one are forgotten.
