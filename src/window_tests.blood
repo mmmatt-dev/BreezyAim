@@ -197,6 +197,8 @@ test "theme and video settings, and dropped textures" {
             assert g.settings_menu(.Some(run))? is .Done
             assert g.look.images[0] == "assets/icon.png" && g.usable[0]
 
+            // The FPS limit only counts without Enhanced VSync.
+            g.look.choices[ENHANCED_VSYNC] = 0
             for _ in 0..6u64 { keys(mut g, [TAB]) }
             for _ in 0..6u64 { keys(mut g, [DOWN]) }
             keys(mut g, [RIGHT_KEY, TAB, DOWN, DOWN, DOWN, RIGHT_KEY, RETURN])
@@ -290,6 +292,7 @@ test "keys swap, wait for a press and reset by page" {
             assert g.look.keys == Look.defaults().keys && g.look.choices[UNIT] == 1
 
             // Type a crosshair size. Its row does nothing for a dot.
+            g.look.choices[CROSSHAIR] = 0
             for _ in 0..4u64 { keys(mut g, [TAB]) }
             g.typed.push(on(268.0, 1))
             g.typed.push(on(283.0, 0))
