@@ -20,7 +20,8 @@ struct Desk { window: screen.Window, view: screen.Screen, built: u64 = 0 }
 
 struct Game {
     shelf: Shelf = Shelf {}
-    look: Look, defaults: Look, mode: u32 = MODE_LIST, duration: u64 = 0, shape: u64 = 0
+    /// `undo` is what the player had before they reset every setting.
+    look: Look, defaults: Look, undo: Option<Look> = .None, mode: u32 = MODE_LIST, duration: u64 = 0, shape: u64 = 0
     /// One, or none when headless.
     desk: Vec<Desk>, canvas: Canvas, sound: Sound, pace: Pace, tally: WholePace = WholePace {}, watch: Watch = Watch {}
     /// When this run began on the clock, less any pauses.

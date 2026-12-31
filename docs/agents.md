@@ -279,6 +279,7 @@ The CLI and MCP `settings` tool share these defaults. `--value` and `--sens-pres
 ./aim preview-sound glass
 ./aim preview-sound glass --tracking
 ./aim settings --reset
+./aim settings --undo-reset              # bring back what the last reset replaced
 ```
 
 `theme`, `target`, `feedback`, `crosshair_colour`, `crosshair_feedback`, `crosshair_outline` and `accent` take the name of a preset or any colour as `#rrggbb`. The `#` is optional.
