@@ -6,3 +6,4 @@
 *.breezy
 !/tests/runs/*.breezy
 .wrangler/
+/aim.exe
