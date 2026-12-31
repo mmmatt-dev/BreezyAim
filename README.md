@@ -28,6 +28,8 @@ blood build -o aim
 ./aim
 ```
 
+**Older computers:** Blood needs a processor with AVX2, and so does the game unless you say otherwise. For a Linux computer without it, run `BLOOD_CPU=x86-64-v2 blood build -o aim` on a newer one, then copy `aim` over.
+
 The commands in these guides start with `./aim`, which is this build. For an installed game, [use its own path](docs/agents.md#which-command-to-use).
 
 ## Practise a tricky movement
