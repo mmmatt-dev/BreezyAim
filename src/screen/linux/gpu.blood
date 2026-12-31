@@ -100,7 +100,7 @@ pub fn Gpu.open(display: Proxy, target: Proxy) -> Gpu needs { Vk, screen.C, std.
     if old { names.push(c"VK_KHR_dynamic_rendering".as_ptr()) }
     if windowed { names.push(c"VK_KHR_swapchain".as_ptr()) }
     if node.is_some() { for n in [c"VK_KHR_external_memory_fd", c"VK_EXT_external_memory_dma_buf", c"VK_EXT_image_drm_format_modifier"] { names.push(n.as_ptr()) } }
-    let marks = std.os.target() is .Linux && has.any({ e => e.is("VK_AMD_buffer_marker") })
+    let marks = has.any({ e => e.is("VK_AMD_buffer_marker") })
     if times { for n in [c"VK_KHR_present_id2", c"VK_EXT_present_timing", c"VK_KHR_calibrated_timestamps"] { names.push(n.as_ptr()) } }
     if marks { names.push(c"VK_AMD_buffer_marker".as_ptr()) }
     let exts = scratch.list<u64>(names)

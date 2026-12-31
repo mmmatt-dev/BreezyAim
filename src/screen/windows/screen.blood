@@ -50,6 +50,8 @@ pub struct Screen {
     frame: u64 = 0, image: u32 = 0, stale: bool = true, pub held: bool = false
     /// Whether the swapchain's image is ready to draw in, and whether the next frame goes in one of our own instead.
     ready: bool = false, ours: bool = false
+    /// Whether each frame's fence says when it is finished, or its mark.
+    fenced: [bool; 2] = [true; 2]
     /// Frames that have to wait for a limit or a refresh, and the last frame given to Windows if the GPU may still be drawing it.
     apart: bool = false, late: Option<(u64, Sent)> = .None
     /// The frames drawn, and those that Windows was given. `reads` is when each frame in flight looked for input, or 0 once it is counted.
@@ -61,7 +63,7 @@ pub struct Screen {
     timing: Vec<Timing>, heard: Vec<(Sent, u64)> = [], look: u64 = 0
 }
 
-pub fn Screen.open(move gpu: screen.linux.Gpu, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { screen.linux.Vk, Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+pub fn Screen.open(move gpu: screen.linux.Gpu, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Screen needs { screen.linux.Vk, screen.linux.Found, Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     let count: u32 = 64
     let formats: [screen.linux.SurfaceFormat; 64] = [screen.linux.SurfaceFormat {}; 64]
     screen.linux.ok(screen.linux.Vk.surface_formats(gpu.physical, gpu.surface, mut count, mut formats), "vkGetPhysicalDeviceSurfaceFormatsKHR")?
@@ -101,7 +103,7 @@ fn image_count(mode: u32, least: u32, most: u32) -> u32 {
     if most == 0 { wanted } else { std.num.min(wanted, most) }
 }
 
-fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { screen.linux.Vk, Timed, screen.C, std.Unsafe } fails { screen.Broken } {
+fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { screen.linux.Vk, screen.linux.Found, Timed, screen.C, std.Unsafe } fails { screen.Broken } {
     let g: view screen.linux.Gpu = s.gpu
     let caps = screen.linux.SurfaceCaps {}
     screen.linux.ok(screen.linux.Vk.surface_caps(g.physical, g.surface, mut caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?
@@ -145,7 +147,7 @@ fn job(mut block: screen.Block, commands: u64, count: u32, signals: std.ffi.Ptr<
 }
 
 /// Record the commands for every pair of image and frame. Only while the GPU runs none of them.
-fn Chain.record(c: Chain, paint: screen.linux.Paint, buffers: [screen.linux.Mapped]) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+fn Chain.record(c: Chain, paint: screen.linux.Paint, buffers: [screen.linux.Mapped]) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     let scratch = screen.Block.new(4096)?
     defer screen.Block.free(move scratch)
     let n = c.images.len()
@@ -156,6 +158,7 @@ fn Chain.record(c: Chain, paint: screen.linux.Paint, buffers: [screen.linux.Mapp
             scratch.clear()
             let to = if i < n { (c.images[i], c.views[i]) } else { (c.own[i - n].image, c.own[i - n].view) }
             paint.record(mut scratch, cmd, to.0, to.1, screen.linux.Extent { w: c.w, h: c.h }, c.back, f >= FRAMES, buffers[f % FRAMES], screen.linux.STAGE_BOTTOM, 0, if i < n { screen.linux.LAYOUT_PRESENT } else { screen.linux.LAYOUT_COLOR })
+            if i >= n && paint.marks is .Some(m) { m.record(cmd, f % FRAMES) }
             screen.linux.ok(screen.linux.Vk.end(cmd), "vkEndCommandBuffer")?
         }
     }
@@ -193,13 +196,13 @@ pub fn Screen.about(s: Screen) -> (str, str) {
 fn Screen.idle(s: Screen) needs { screen.linux.Vk } fails { screen.Broken } { screen.linux.ok(screen.linux.Vk.wait_idle(s.gpu.device), "vkDeviceWaitIdle")? }
 
 /// Give back the image that `begin` took. A swapchain only takes it back with a frame on it.
-fn Screen.let_go(mut s: Screen) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+fn Screen.let_go(mut s: Screen) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     if s.held && s.ours { s.held = false }
     if s.held { s.draw([], s.chain.back, .None, screen.Frame {})?; s.hand_over(0)? }
 }
 
 /// Change one of the wall, floor and ceiling images.
-pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     s.let_go()?
     s.idle()?
     s.paint.hang(mut s.gpu, at, w, h, pixels)?
@@ -207,7 +210,7 @@ pub fn Screen.hang(mut s: Screen, at: u64, w: u32, h: u32, pixels: [u8]) needs {
 }
 
 /// Change the room.
-pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     s.idle()?
     s.paint.build(room, ends)?
     s.chain.record(s.paint, s.buffers)?
@@ -216,7 +219,7 @@ pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs
 
 /// Get ready to draw a `w` by `h` frame, and set `held` until it is presented. False when nothing is free yet, for example while
 /// the window is minimized: handle events and ask again. It waits first, so asking in a loop is cheap.
-pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool) -> bool needs { screen.linux.Vk, Timed, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool) -> bool needs { screen.linux.Vk, screen.linux.Found, Timed, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     if w == 0 || h == 0 { std.sys.Clock.sleep(std.time.millis(20)); return false }
     // Asking twice must not take a second image: the first would never go back.
     if s.held {
@@ -261,7 +264,15 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
 }
 
 /// Wait until the GPU is done with the buffer that the next frame goes in.
-fn Screen.wait_drawn(s: Screen) -> bool needs { screen.linux.Vk } fails { screen.Broken } {
+fn Screen.wait_drawn(s: Screen) -> bool needs { screen.linux.Vk, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    if s.paint.marks is .Some(m) && !s.fenced[s.frame] {
+        let from = std.sys.Clock.now()
+        while !m.seen(s.frame) {
+            // Only the driver can tell a long wait from a GPU that was lost. Reading the clock also has the mark read afresh each time.
+            if std.sys.Clock.now() - from > WAIT { s.idle()? }
+        }
+        return true
+    }
     let done = screen.linux.Vk.wait_fence(s.gpu.device, 1, [s.fences[s.frame]], 1, WAIT)
     screen.linux.ok(done, "vkWaitForFences")?
     done != screen.linux.TIMEOUT
@@ -312,7 +323,7 @@ fn Screen.wait_free(mut s: Screen, ns: u64) -> bool needs { screen.linux.Vk } fa
 }
 
 /// Draw and present the frame that `begin` said yes to. The same `picture` as before promises the same `verts` and `eye`.
-pub fn Screen.present(mut s: Screen, mut on: Window, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, frame: screen.Frame) needs { screen.linux.Vk, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+pub fn Screen.present(mut s: Screen, mut on: Window, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, frame: screen.Frame) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     if !s.held { return }
     let f = s.frame
     s.draw(verts, back, eye, frame)?
@@ -330,7 +341,7 @@ pub fn Screen.present(mut s: Screen, mut on: Window, verts: [screen.Vertex], bac
     s.waits.present += std.sys.Clock.now() - from
 }
 
-fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, frame: screen.Frame) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<screen.Eye>, frame: screen.Frame) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     if back != s.chain.back {
         s.idle()?
         s.chain.back = back
@@ -339,9 +350,11 @@ fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<scr
     let f = s.frame
     if frame.picture == 0 || s.holds[f] != frame.picture { s.buffers[f].fill(s.bodies[f], verts, eye, s.paint.ends)? }
     s.holds[f] = frame.picture
-    screen.linux.ok(screen.linux.Vk.reset_fence(s.gpu.device, 1, [s.fences[f]]), "vkResetFences")?
+    // Marks are cheaper than fences, and only our own images have them.
+    s.fenced[f] = !s.ours || s.paint.marks.is_none()
+    if s.fenced[f] { screen.linux.ok(screen.linux.Vk.reset_fence(s.gpu.device, 1, [s.fences[f]]), "vkResetFences")? } else if s.paint.marks is .Some(m) { m.clear(f) }
     let i = if s.ours { s.chain.images.len() + f } else { s.image.to_u64() }
-    screen.linux.ok(screen.linux.Vk.submit(s.gpu.queue, 1, s.chain.submits[i * EACH + f + (if eye.is_some() { FRAMES } else { 0 })], .Some(s.fences[f])), "vkQueueSubmit")?
+    screen.linux.ok(screen.linux.Vk.submit(s.gpu.queue, 1, s.chain.submits[i * EACH + f + (if eye.is_some() { FRAMES } else { 0 })], if s.fenced[f] { .Some(s.fences[f]) } else { .None }), "vkQueueSubmit")?
     s.held = false
     if !s.ours { s.ready = false }
     s.frame = (f + 1) % FRAMES
@@ -389,7 +402,7 @@ fn Screen.hand_over(mut s: Screen, next: u64) needs { screen.linux.Vk } fails { 
     if shown == screen.linux.OUT_OF_DATE || shown == screen.linux.SUBOPTIMAL { s.stale = true } else { screen.linux.ok(shown, "vkQueuePresentKHR")? }
 }
 
-pub fn Screen.close(move s: Screen) needs { screen.linux.Vk, screen.C, std.Unsafe } fails { screen.Broken } {
+pub fn Screen.close(move s: Screen) needs { screen.linux.Vk, screen.linux.Found, screen.C, std.Unsafe } fails { screen.Broken } {
     s.let_go()?
     s.idle()?
     let Screen { gpu, paint, chain, buffers, fences, free, timing, .. } = move s
