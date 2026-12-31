@@ -124,7 +124,7 @@ Migration `0009_sessions.sql` lets logins expire, for [the browser version's ses
 
 ### The official server
 
-`wrangler.jsonc` is for your own copy. The **Nightly** workflow [deploys the official server](development.md#releasing-a-version). To do it by hand, its database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
+`wrangler.jsonc` is for your own copy. The **Website** workflow [deploys the official server](development.md#releasing-a-version). To do it by hand, its database and Discord IDs are in `~/.config/breezyaim/server.json` on the maintainer's computer. There, use `npm run live -- deploy` instead of `npx wrangler deploy`, and the same for other Wrangler commands, such as `npm run live -- d1 migrations apply DB --remote`.
 
 Accounts are separate from how players log in. See [accounts and privacy](accounts.md).
 

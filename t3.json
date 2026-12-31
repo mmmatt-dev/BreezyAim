@@ -23,8 +23,8 @@
       "icon": "play"
     },
     {
-      "name": "Release nightly now",
-      "command": "run=$(gh workflow run nightly.yml --ref main) && gh run watch \"${run##*/}\" --exit-status",
+      "name": "Release to players",
+      "command": "run=$(gh workflow run release.yml --ref main) && gh run watch \"${run##*/}\" --exit-status",
       "icon": "build"
     }
   ]
