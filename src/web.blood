@@ -164,17 +164,21 @@ fn page_kept(answer: i32, path: str) fails { std.sys.IoError } {
 }
 
 /// Descriptors from here on are the page's, and the ones below are of files in memory.
-const PAGE_FILES: i32 = 1048576
+const PAGE_FILES: u32 = 1048576
 
 /// The page's number for a file, or `None` if it is in memory.
-fn of_page(fd: std.os.Fd) -> Option<i32> { let raw = fd.borrow().raw_fd(); if raw >= PAGE_FILES { .Some(raw - PAGE_FILES) } else { .None } }
+fn of_page(fd: std.os.Fd) -> Option<i32> { if fd.borrow().virtual_id() is .Some(id) && id >= PAGE_FILES { .Some((id - PAGE_FILES).to_i32()) } else { .None } }
+
+fn page_fd(file: i32) -> std.os.Fd fails { std.sys.IoError } {
+    std.os.Fd.virtual(PAGE_FILES + file.to_u32()) ?? fail std.sys.IoError { kind: .Other { code: 5 }, path: "" }
+}
 
 fn file_stat(len: u64) -> std.sys.Stat { std.sys.Stat { kind: .File, len: len, modified: std.time.Timestamp { ns: 0 }, inode: 0 } }
 
 fn page_open(path: str) -> std.os.Fd needs { Browser } fails { std.sys.IoError } {
     let file = Browser.open(std.bytes.of_str(path))
     if file < 0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
-    std.os.from_raw(PAGE_FILES + file)
+    page_fd(file)?
 }
 
 fn page_read(file: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { Browser } fails { std.sys.IoError } {
@@ -205,7 +209,7 @@ layer PageFs: std.sys.Fs needs { std.sys.Fs, Browser } {
     }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
         let name = path.display_safe()
-        if name.starts_with(OUTSIDE) && how is .CreateNew { return std.os.from_raw(PAGE_FILES + Browser.create(std.bytes.of_str(name))) }
+        if name.starts_with(OUTSIDE) && how is .CreateNew { return page_fd(Browser.create(std.bytes.of_str(name)))? }
         std.sys.Fs.open_mode_os(path, how, mode)?
     }
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
