@@ -840,7 +840,7 @@ fn Canvas.crosshair_preview(mut c: Canvas, p: Place, look: Look, shape: u64) {
     // A big crosshair gets a bigger card, as far as the window allows.
     let need = span * c.d / p.s
     let real_w = std.f64.min(most, std.f64.max(w, need + 16.0))
-    let real_h = if compact { 48.0 } else { std.f64.min(c.h / p.s - 176.0, std.f64.max(72.0, need + 34.0)) }
+    let real_h = if compact { 48.0 } else { std.f64.min(c.h / p.s - 176.0, std.f64.max(72.0, std.f64.min(need, real_w - 10.0) + 34.0)) }
     let h = if compact { 48.0 } else { std.f64.max(72.0, (MENU_H - 24.0 - real_h) / 2.0 - 8.0) }
     let first = if compact { 202.0 } else { (MENU_H - real_h) / 2.0 - h - 8.0 }
     // Leave space for the outline and keep ring ink below the opacity codes.

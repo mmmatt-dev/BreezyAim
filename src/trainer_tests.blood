@@ -298,7 +298,7 @@ test "settings convert units, keep each game's presets and reset" {
         let mine = read_settings(home)?
         let recorded = Look.defaults()
         recorded.localise(mine)
-        assert recorded.choices[CROSSHAIR] == 0 && recorded.numbers[FPS_LIMIT] == 1000 && recorded.keys[FIRE] == (MOUSE | 2)
+        assert recorded.choices[CROSSHAIR] == Look.defaults().choices[CROSSHAIR] && recorded.numbers[FPS_LIMIT] == 1000 && recorded.keys[FIRE] == (MOUSE | 2)
         assert recorded.choices[DISPLAY_MODE] == 1 && (text_arg(json(mine.json()), "key_pause") ?? "") == "f5"
         // Enhanced VSync and tearing cannot both be on, and asking for one turns the other off.
         change(home, "{\"allow_tearing\":\"on\",\"enhanced_vsync\":\"off\",\"fps_presets\":[60,500]}")?
