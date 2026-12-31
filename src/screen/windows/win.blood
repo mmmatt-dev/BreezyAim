@@ -24,7 +24,8 @@ namespace screen.windows
 /// MINMAXINFO.
 @derive(Copy) @repr(C) pub struct Limits { unused: Point = Point {}, full: Point = Point {}, place: Point = Point {}, least: Point = Point {}, most: Point = Point {} }
 
-pub extern service Win {
+/// Windows allows these from any thread, and the mouse has one of its own.
+pub shareable extern service Win {
     fn program(name: u64) -> u64 = "GetModuleHandleW"
     fn load(@ptr name: [u16]) -> u64 = "LoadLibraryW"
     fn error() -> u32 = "GetLastError"

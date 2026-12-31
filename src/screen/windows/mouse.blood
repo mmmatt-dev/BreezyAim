@@ -10,12 +10,17 @@ const STEPS: u64 = 4096
 /// The last of them are only for buttons and the wheel.
 const SPARE: u64 = 256
 
-/// What the two threads share, in C memory. Everything after `lock` belongs to whoever holds it.
-@derive(Copy) @repr(C) pub struct Ring {
-    lock: u64 = 0, written: u64 = 0, read: u64 = 0
+/// What the two threads share, in C memory. `share` belongs to whoever holds `lock`, which only Windows may write: it notes there who waits,
+/// so writing back an older copy would leave them waiting for ever.
+@derive(Copy) @repr(C) pub struct Ring { lock: u64 = 0, share: Share = Share {} }
+
+@derive(Copy) @repr(C) pub struct Share {
+    written: u64 = 0, read: u64 = 0
     /// Our window, to wake when the game `waits`, and the window of the mouse's thread. That is 1 if it could not be made.
     game: u64 = 0, listener: u64 = 0, waits: u32 = 0, aiming: u32 = 0
 }
+
+fn share_of(r: std.ffi.MutPtr<Ring>) -> std.ffi.MutPtr<Share> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Share>(r.raw() + 8) }
 
 fn step_at(r: std.ffi.MutPtr<Ring>, i: u64) -> std.ffi.MutPtr<Step> needs { std.Unsafe } {
     std.ffi.MutPtr.from_raw<Step>(r.raw() + std.mem.size_of<Ring>() + (i % STEPS) * std.mem.size_of<Step>())
@@ -37,9 +42,9 @@ fn listen(r: std.ffi.MutPtr<Ring>) needs { Win, std.Unsafe } {
     let _ = Win.set_priority(Win.this_thread(), 2)
     let made = Win.new_window(0, wide("STATIC"), wide(""), 0, 0, 0, 0, 0, ONLY_MESSAGES, 0, Win.program(0), 0)
     Win.take(r.raw())
-    let state = r.read()
+    let state = share_of(r).read()
     state.listener = if made is .Some(w) { w.raw } else { 1 }
-    r.write(state)
+    share_of(r).write(state)
     Win.give(r.raw())
     let .Some(window) = made else { return }
     let m = Message {}
@@ -72,7 +77,7 @@ fn note(r: std.ffi.MutPtr<Ring>, raw: Raw, at: i64) needs { Win, std.Unsafe } {
     let step = Step { at: at, dx: if absolute { 0 } else { raw.dx }, dy: if absolute { 0 } else { raw.dy }, buttons: raw.buttons.to_u32(), turn: raw.turn.to_i32() }
     if step.dx == 0 && step.dy == 0 && step.buttons == 0 { return }
     Win.take(r.raw())
-    let state = r.read()
+    let state = share_of(r).read()
     let wake: u64 = if state.waits != 0 { state.game } else { 0 }
     if state.aiming != 0 {
         let waiting = state.written - state.read
@@ -85,7 +90,7 @@ fn note(r: std.ffi.MutPtr<Ring>, raw: Raw, at: i64) needs { Win, std.Unsafe } {
         }
     }
     state.waits = 0
-    r.write(state)
+    share_of(r).write(state)
     Win.give(r.raw())
     if wake != 0 { let _ = Win.post(wake, NUDGE, 0, 0) }
 }
@@ -96,7 +101,7 @@ pub struct Mouse { block: screen.Block, ring: std.ffi.MutPtr<Ring>, thread: u64,
 fn Mouse.open(game: Hwnd) -> Mouse needs { Win, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     let block = screen.Block.new(std.mem.size_of<Ring>() + STEPS * std.mem.size_of<Step>() + 64)?
     let ring = block.room<Ring>(1)
-    ring.write(Ring { game: game.raw })
+    ring.write(Ring { share: Share { game: game.raw } })
     let rate: i64 = 1
     let base: i64 = 0
     let _ = Win.tick_rate(mut rate)
@@ -108,7 +113,7 @@ fn Mouse.open(game: Hwnd) -> Mouse needs { Win, screen.C, std.Unsafe, std.sys.Cl
     while listener == 0 {
         std.sys.Clock.sleep(std.time.millis(1))
         Win.take(ring.raw())
-        listener = ring.read().listener
+        listener = share_of(ring).read().listener
         Win.give(ring.raw())
     }
     if listener == 1 { fail screen.Broken { what: "Windows could not start listening to the mouse", code: 0 } }
@@ -118,10 +123,10 @@ fn Mouse.open(game: Hwnd) -> Mouse needs { Win, screen.C, std.Unsafe, std.sys.Cl
 /// Start or stop hearing raw steps. Stopped, the thread sleeps however much the mouse moves in other programs.
 fn Mouse.listen(m: Mouse, on: bool) -> bool needs { Win, std.Unsafe } {
     Win.take(m.ring.raw())
-    let state = m.ring.read()
+    let state = share_of(m.ring).read()
     state.aiming = if on { 1 } else { 0 }
     state.read = state.written
-    m.ring.write(state)
+    share_of(m.ring).write(state)
     Win.give(m.ring.raw())
     // The first hears it whichever thread has the focus, and the second stops it.
     Win.listen(if on { Device { flags: 0x100, target: m.listener } } else { Device { flags: 1, target: 0 } }, 1, 16) != 0
@@ -130,10 +135,10 @@ fn Mouse.listen(m: Mouse, on: bool) -> bool needs { Win, std.Unsafe } {
 /// Have the thread wake our window for the next step, unless there are some already. False if there are.
 fn Mouse.wait(m: Mouse) -> bool needs { Win, std.Unsafe } {
     Win.take(m.ring.raw())
-    let state = m.ring.read()
+    let state = share_of(m.ring).read()
     let none = state.read == state.written
     state.waits = if none { 1 } else { 0 }
-    m.ring.write(state)
+    share_of(m.ring).write(state)
     Win.give(m.ring.raw())
     none
 }
@@ -141,9 +146,9 @@ fn Mouse.wait(m: Mouse) -> bool needs { Win, std.Unsafe } {
 /// Move every step to `out`.
 fn Mouse.take(m: Mouse, mut out: Vec<Step>) needs { Win, std.Unsafe } {
     Win.take(m.ring.raw())
-    let state = m.ring.read()
+    let state = share_of(m.ring).read()
     while state.read < state.written { out.push(step_at(m.ring, state.read).read()); state.read += 1 }
-    m.ring.write(state)
+    share_of(m.ring).write(state)
     Win.give(m.ring.raw())
 }
 

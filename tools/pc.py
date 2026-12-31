@@ -4,6 +4,7 @@
     python tools/pc.py like --busy EXE --busy-fps 60 -- COMMAND    # or while a second game keeps the GPU busy
     python tools/pc.py cost EXE --set enhanced_vsync=on     # CPU of each thread, and power and use of an NVIDIA card
     python tools/pc.py upset EXE                            # resize, minimize, cover and maximize it during a play
+    python tools/pc.py session EXE                          # play from the menus with a fast mouse, pausing again and again
 
 COMMAND is often `python tools/ab.py OLD NEW --full --timed`. EXE is a built game, such as build/windows/BreezyAim.exe.
 The refresh rate has to be one that the monitor offers. It goes back afterwards, and Windows never saves the change.
@@ -177,6 +178,100 @@ def upset(args, home):
     print("Stops over 30 ms, also those for minimizing and resizing: " + (", ".join(stops) or "none"))
 
 
+class MouseInput(ctypes.Structure):
+    _fields_ = [("x", wt.LONG), ("y", wt.LONG), ("data", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
+
+
+class KeyInput(ctypes.Structure):
+    _fields_ = [("key", wt.WORD), ("scan", wt.WORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
+
+
+class Either(ctypes.Union):
+    _fields_ = [("mouse", MouseInput), ("key", KeyInput)]
+
+
+class Input(ctypes.Structure):
+    _fields_ = [("kind", wt.DWORD), ("of", Either)]
+
+
+ENTER, ESCAPE, SPACE = 0x0D, 0x1B, 0x20
+
+
+def session(args, home):
+    """Benchmarks go straight into play, so they miss what goes wrong on the way there and with a real mouse."""
+    exe = str(Path(args.exe).resolve(strict=True))
+    env = {**os.environ, "AIM_HOME": str(home), "AIM_SOUND": "null", "AIM_SERVER": "http://127.0.0.1:9"}
+    subprocess.run([exe, "settings", "--usage-stats", "off", "--display-mode", "fullscreen"], env=env, check=True, stdout=subprocess.DEVNULL)
+    for word in args.set or ["enhanced_vsync=off"]:
+        key, value = word.split("=")
+        subprocess.run([exe, "settings", f"--{key.replace('_', '-')}", value], env=env, check=True, stdout=subprocess.DEVNULL)
+    it = subprocess.Popen([exe], env=env)
+    done, moved, pauses, window, menus = threading.Event(), 0, 0, 0, ""
+
+    def ours():
+        owner = ctypes.c_uint32()
+        user.GetWindowThreadProcessId(ctypes.c_void_p(user.GetForegroundWindow()), ctypes.byref(owner))
+        return owner.value == it.pid
+
+    def move():
+        nonlocal moved
+        begin = time.perf_counter()
+        while not done.is_set():
+            # Only while the game has the focus, or it would move the player's pointer.
+            if time.perf_counter() >= begin + moved / args.rate and ours():
+                user.SendInput(1, ctypes.byref(Input(0, Either(mouse=MouseInput(x=1 if moved // 200 % 2 else -1, flags=1)))), ctypes.sizeof(Input))
+                moved += 1
+
+    def title():
+        text = ctypes.create_unicode_buffer(100)
+        user.GetWindowTextW(ctypes.c_void_p(window), text, 100)
+        return text.value
+
+    def press(key):
+        for flags in 0, 2:
+            if ours():
+                user.SendInput(1, ctypes.byref(Input(1, Either(key=KeyInput(key=key, scan=user.MapVirtualKeyW(key, 0), flags=flags)))), ctypes.sizeof(Input))
+            time.sleep(0.03)
+
+    def go(key, playing):
+        """Press a key that leads into a scenario, or back to the menus. The title says when it has, so no key comes too early."""
+        press(key)
+        late = time.perf_counter() + 3
+        while (title() != menus) != playing:
+            if it.poll() is not None or time.perf_counter() > late:
+                what = "stopped" if it.poll() is not None else "froze" if not answers() else f"lost a key press, or another window took it ({'not ' * (not ours())}in front)"
+                sys.exit(f"The game {what} at pause {pauses + 1} of {args.pauses}, after {moved} steps of the mouse")
+            time.sleep(0.005)
+
+    def answers():
+        """Whether its window still takes messages."""
+        out = ctypes.c_size_t()
+        return bool(user.SendMessageTimeoutW(ctypes.c_void_p(window), 0, None, None, 0, 1000, ctypes.byref(out)))
+
+    user.GetForegroundWindow.restype = ctypes.c_void_p
+    try:
+        threading.Thread(target=ab.keep_in_front, args=[it], daemon=True).start()
+        time.sleep(2.5)
+        if not ours():
+            sys.exit("Another window kept the focus")
+        window = user.GetForegroundWindow()
+        menus = title()
+        go(ENTER, True)
+        threading.Thread(target=move, daemon=True).start()
+        for pauses in range(args.pauses):
+            time.sleep(0.1)
+            press(SPACE)
+            time.sleep(1)
+            go(ESCAPE, False)
+            time.sleep(0.1)
+            go(ESCAPE, True)
+    finally:
+        done.set()
+        it.kill()
+        it.wait()
+    print(f"It took {moved} steps of the mouse and {args.pauses} pauses")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     kinds = parser.add_subparsers(dest="kind", required=True)
@@ -186,17 +281,20 @@ def main():
     p.add_argument("--busy", metavar="EXE", help="play this game in a small window behind, for up to 50 seconds")
     p.add_argument("--busy-fps", type=int, default=0, help="its FPS limit (default none)")
     p.add_argument("command", nargs="+")
-    for name, about in ("cost", "CPU and GPU use of a play"), ("upset", "disturb a game while it plays"):
+    for name, about in ("cost", "CPU and GPU use of a play"), ("upset", "disturb a game while it plays"), ("session", "play from the menus, with pauses"):
         p = kinds.add_parser(name, help=about)
         p.add_argument("exe")
         p.add_argument("--set", action="append", default=[], metavar="SETTING=VALUE")
         if name == "cost":
             p.add_argument("--seconds", type=float, default=8)
+        if name == "session":
+            p.add_argument("--rate", type=int, default=1000, help="how often the mouse moves a second (default 1000)")
+            p.add_argument("--pauses", type=int, default=12)
     args = parser.parse_args()
     if not ab.WINDOWS:
         parser.error("this only works on Windows")
     with tempfile.TemporaryDirectory(prefix="aim-pc-", ignore_cleanup_errors=True) as home:
-        sys.exit({"like": like, "cost": cost, "upset": upset}[args.kind](args, home))
+        sys.exit({"like": like, "cost": cost, "upset": upset, "session": session}[args.kind](args, home))
 
 
 if __name__ == "__main__":

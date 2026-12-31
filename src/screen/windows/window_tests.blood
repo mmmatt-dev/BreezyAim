@@ -59,6 +59,34 @@ test "a mouse that outruns the game loses no distance and no presses" {
     assert keep(STEPS, Step { buttons: 1 }, Step { buttons: 2 }) == .Lose && keep(STEPS, Step { dx: 1 }, Step { dx: 1 }) == .Join
 }
 
+test "the mouse's thread and the game never leave each other waiting" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Win, screen.C, std.Unsafe, std.tasks.PoolTasks } {
+        let block = screen.Block.new(std.mem.size_of<Ring>() + STEPS * std.mem.size_of<Step>() + 64)?
+        let ring = block.room<Ring>(1)
+        ring.write(Ring { share: Share { aiming: 1 } })
+        let at = ring.raw()
+        let m = Mouse { block: move block, ring: ring, thread: 0, listener: 0, rate: 1, base: 0, base_ns: 0 }
+        let sent: i64 = 1000000
+        let far: i64 = 0
+        // Writing the lock itself back froze the game within seconds of moving the mouse. Here it would never end.
+        scope {
+            let mouse = fork { provide { Win, std.Unsafe } { for i in 0..sent { note(std.ffi.MutPtr.from_raw<Ring>(at), Raw { dx: 1 }, i) } } }
+            let steps: Vec<Step> = []
+            while far < sent {
+                if m.wait() { continue }
+                steps.clear()
+                m.take(mut steps)
+                for s in steps { far += s.dx.to_i64() }
+            }
+            std.tasks.Task.join_ok(move mouse)
+        }
+        assert far == sent
+        let Mouse { block: used, .. } = move m
+        screen.Block.free(move used)
+    }
+}
+
 test "structures of the timing extension have the sizes that Vulkan expects" {
     assert std.mem.size_of<Numbered>() == 32 && std.mem.size_of<Question>() == 48 && std.mem.size_of<Questions>() == 32 && std.mem.size_of<Reach>() == 16
     assert std.mem.size_of<Answer>() == 72 && std.mem.size_of<AnswerInfo>() == 32 && std.mem.size_of<Answers>() == 48 && std.mem.size_of<Refresh>() == 32
