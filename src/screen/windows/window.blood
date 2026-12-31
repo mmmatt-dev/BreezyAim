@@ -152,8 +152,6 @@ pub fn Window.open(title: str, wide_: u32, high: u32, aside: bool) -> Window nee
     let _ = Win.set_extra(window, -21, inbox.raw())
     let w = Window { window: window, program: program, block: move block, inbox: inbox, mouse: Mouse.open(window)?, aside: aside, events: Vec.with_capacity<screen.Event>(1024) }
     Win.take_drops(window, 1)
-    // WM_SETICON, small and large. Without it there is none in a title bar that first comes after full screen.
-    for size in 0..2u64 { let _ = Win.usual(window, 0x80, size, Win.icon(program, 1).to_i64()) }
     w.measure()
     w
 }
@@ -237,6 +235,8 @@ pub fn Window.fill(mut w: Window, on: bool, monitor: u32) needs { Win } {
         let _ = Win.set_extra(w.window, -16, STYLE.to_u64() | (if w.shown { VISIBLE } else { 0 }))
         let _ = Win.place(w.window, w.before)
         let _ = Win.move_to(w.window, 0, 0, 0, 0, 0, 0x27)
+        // WM_SETICON, small and large. A title bar that first comes after full screen has none by itself.
+        for size in 0..2u64 { let _ = Win.usual(w.window, 0x80, size, Win.icon(w.program, 1).to_i64()) }
     }
     w.filling = on
     w.monitor = monitor
