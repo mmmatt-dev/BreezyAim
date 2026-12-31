@@ -4,7 +4,7 @@
 
 Use Clang and [Blood](https://github.com/anomalyco/blood#readme) on one of these:
 
-- **Linux** x86-64 with a Wayland desktop and a Vulkan 1.3 graphics driver. The game draws with Vulkan, talks to Wayland directly and plays sound through ALSA, so it links to `libvulkan`, `libwayland-client`, `libxkbcommon` and `libasound`.
+- **Linux** x86-64 with a Wayland desktop and a graphics driver with Vulkan 1.3, or 1.2 with `VK_KHR_dynamic_rendering`. The game draws with Vulkan, talks to Wayland directly and plays sound through ALSA, so it links to `libvulkan`, `libwayland-client`, `libxkbcommon` and `libasound`.
 - **macOS** on Apple silicon, with Xcode or its command line tools. The game draws with Metal in an AppKit window and plays sound through CoreAudio. It needs no permissions.
 
 `blood check` reads the code for both. `blood build --target x86_64-unknown-linux-gnu --emit ir -o /tmp/aim-linux` on a Mac compiles the Linux version without linking it.

@@ -115,8 +115,7 @@ fn make(p: Proxy, op: u32, what: std.ffi.Ptr<Interface>, args: [u64]) -> Proxy n
 }
 
 fn find(g: Gpu, name: std.ffi.CStr) -> u64 needs { Vk } fails { screen.Broken } {
-    let .Some(p) = Vk.find(g.device, name) else { fail screen.Broken { what: "the driver lacks a call it should have", code: 0 } }
-    p.raw()
+    address(g.device, name)?
 }
 
 /// Whether both of these are in the same library.
