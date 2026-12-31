@@ -18,7 +18,7 @@ namespace screen.windows
 
 // The same for NVIDIA's VK_NV_low_latency2, which players know as Reflex.
 @derive(Copy) @repr(C) struct Boosted { s: u32 = 1000505007, next: u64 = 0, on: u32 = 1 }
-@derive(Copy) @repr(C) struct Boost { s: u32 = 1000505000, next: u64 = 0, low: u32 = 1, boost: u32 = 1, interval: u32 = 0 }
+@derive(Copy) @repr(C) struct Boost { s: u32 = 1000505000, next: u64 = 0, low: u32, boost: u32, interval: u32 = 0 }
 
 const FIRST_PIXEL: u32 = 4
 /// Windows' own counter, as a time domain.
@@ -98,10 +98,11 @@ fn Timing.close(move t: Timing) needs { screen.C } {
     screen.Block.free(move block)
 }
 
-/// Have the GPU keep its clocks up for `chain`, if it can. With as little to do as one frame a refresh, NVIDIA's cards slow down after
+/// Have the GPU keep its clocks up for `chain`, or no longer. With as little to do as one frame a refresh, NVIDIA's cards slow down after
 /// a few seconds, memory and all. Then some frames miss their refresh however early they are.
-fn Timing.boost(t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain) needs { Timed } fails { screen.Broken } {
-    if t.boost_at != 0 { screen.linux.ok(Timed.boost(t.boost_at, g.device, chain, Boost {}), "vkSetLatencySleepModeNV")? }
+fn Timing.boost(t: Timing, g: screen.linux.Gpu, chain: screen.linux.Swapchain, on: bool) needs { Timed } fails { screen.Broken } {
+    let n: u32 = if on { 1 } else { 0 }
+    screen.linux.ok(Timed.boost(t.boost_at, g.device, chain, Boost { low: n, boost: n }), "vkSetLatencySleepModeNV")?
 }
 
 /// Follow a new swapchain. Frames that were on their way through the last one are forgotten.

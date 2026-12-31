@@ -13,6 +13,8 @@ const WAIT: u64 = 100000000
 /// Everything that depends on the window's size. Each image and frame pair has its own finished commands.
 struct Chain {
     swapchain: screen.linux.Swapchain = screen.linux.Swapchain.none(), w: u32 = 0, h: u32 = 0, back: u32 = 0, timed: bool = false
+    /// Whether the GPU can be asked to keep its clocks up for this one, and whether it was.
+    boosts: bool = false, boosted: bool = false
     images: Vec<screen.linux.Image> = [], views: Vec<screen.linux.ImageView> = []
     /// Images that nobody gets to see, one for each frame in flight. Their commands come after those of the swapchain's.
     own: Vec<Own> = []
@@ -113,8 +115,8 @@ fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { scree
     let size = screen.linux.Extent { w: std.num.clamp(w, caps.min.w, caps.max.w), h: std.num.clamp(h, caps.min.h, caps.max.h) }
     let c = Chain { w: size.w, h: size.h, back: s.chain.back, block: screen.Block.new(16384)? }
     errdefer Chain.close(move c, s.gpu)
-    let boost = timed && s.idle && g.boosts
-    let boosted = if boost { c.block.put(Boosted {}).raw() } else { 0 }
+    c.boosts = timed && s.idle && g.boosts
+    let boosted = if c.boosts { c.block.put(Boosted {}).raw() } else { 0 }
     let out: Option<screen.linux.Swapchain> = .None
     c.swapchain = screen.linux.made(screen.linux.Vk.create_swapchain(g.device, screen.linux.SwapchainInfo {
         next: boosted, surface: g.surface, min_images: image_count(s.mode, caps.min_images, caps.max_images), format: s.format.format, space: s.format.space, size: size, transform: caps.transform, mode: s.mode, old: s.chain.swapchain, flags: if timed { TIMED_CHAIN } else { 0 }
@@ -139,7 +141,6 @@ fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { scree
     for i in 0..c.own.len() * EACH { c.submits.push(job(mut c.block, c.commands[n * EACH + i], 0, std.ffi.Ptr.null<screen.linux.Semaphore>())) }
     c.timed = timed
     if timed { s.timing[0].start(s.gpu, c.swapchain)? }
-    if boost { s.timing[0].boost(s.gpu, c.swapchain)? }
     c.record(s.paint, s.buffers)?
     let old = std.mem.replace(mut s.chain, move c)
     Chain.close(move old, s.gpu)
@@ -227,6 +228,8 @@ pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs
 /// Get ready to draw a `w` by `h` frame, and set `held` until it is presented. False when nothing is free yet, for example while
 /// the window is minimized: handle events and ask again. It waits first, so asking in a loop is cheap.
 pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool) -> bool needs { screen.linux.Vk, screen.linux.Found, Timed, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+    // It would go on in a menu, or while the window is minimized.
+    if !playing || w == 0 || h == 0 { s.boost(false)? }
     if w == 0 || h == 0 { std.sys.Clock.sleep(std.time.millis(20)); return false }
     // Asking twice must not take a second image: the first would never go back.
     if s.held {
@@ -248,6 +251,7 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
         if !s.make(w, h, timed)? { std.sys.Clock.sleep(std.time.millis(20)); return false }
         s.stale = false
     }
+    if playing { s.boost(true)? }
     if std.sys.Clock.now() >= s.look { s.hear(mut on)? }
     let from = std.sys.Clock.now()
     let drawn = s.wait_drawn()?
@@ -366,6 +370,13 @@ fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<scr
     s.held = false
     if !s.ours { s.ready = false }
     s.frame = (f + 1) % FRAMES
+}
+
+/// Have the GPU keep its clocks up, or no longer.
+fn Screen.boost(mut s: Screen, on: bool) needs { Timed } fails { screen.Broken } {
+    if !s.chain.boosts || s.chain.boosted == on { return }
+    s.timing[0].boost(s.gpu, s.chain.swapchain, on)?
+    s.chain.boosted = on
 }
 
 /// How often to ask for word of frames.

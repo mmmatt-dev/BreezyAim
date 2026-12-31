@@ -147,7 +147,7 @@ In plays of 42 seconds, 3 of 10,069 refreshes showed the last frame again with E
 1. Ask the driver about past frames before it is time to draw. It takes up to 0.25 ms, and used to start every frame that much too late.
 2. Count from when a frame should have started, not from when it did. Windows wakes a program up to half a millisecond late.
 3. Keep the GPU awake between frames, as on Linux.
-4. Keep its clocks up, with NVIDIA's Reflex Boost (VK_NV_low_latency2). After three or four seconds of so little work the card went from P0 to P5, its memory from 9,501 to 810 MHz. Then some frames missed their refresh however early they were, up to 128 of 1,200. This takes 94 W instead of 33 W. Uncapped play takes 215 W.
+4. Keep its clocks up, with NVIDIA's Reflex Boost (VK_NV_low_latency2). After three or four seconds of so little work the card went from P0 to P5, its memory from 9,501 to 810 MHz. Then some frames missed their refresh however early they were, up to 128 of 1,200. This takes 94 W instead of 33 W, and uncapped play takes 215 W. It goes off outside play, or the pause menu would take 94 W as well instead of 19. Check that with `nvidia-smi` after changing it.
 
 **What is left:**
 
@@ -165,7 +165,7 @@ In plays of 42 seconds, 3 of 10,069 refreshes showed the last frame again with E
 
 - **Keep the game in front.** Behind another window it gets 6,000 FPS or 30 ms of lag. `tools/ab.py --full` does that. A small window over the game makes no difference.
 - **A swapchain that says when its frames are shown takes two a refresh at most.** So the lag of modes that hand over more, such as tearing or the uncapped play of older builds, can't be measured this way.
-- **Times for torn frames aren't to be trusted.** Some are from before the movement.
+- **Times for torn frames aren't to be trusted.** Some are from before the movement, so benchmarks leave them out.
 - **The monitor and the mouse are not in these numbers.** They end when the first pixel leaves for the monitor.
 
 ## Memory
