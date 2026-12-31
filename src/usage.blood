@@ -150,11 +150,13 @@ const USAGE_NOTICE: str = "BreezyAim counts which features and scenarios get use
 
 fn Game.usage_page(mut g: Game, hot: Act) needs { Stage, std.sys.Clock } fails { Problem } { g.message_page("BreezyAim", "Anonymous usage stats are on", USAGE_NOTICE, usage_buttons(), hot)? }
 
-/// Once, before anything is noted: what is counted, and a way out.
+/// Once, before anything is noted: what is counted, and a way out. On a Mac, a link or a file reaches the game once its window is open.
+/// It goes first, as on other systems, and the notice comes the next time. Until then nothing is noted.
 fn Game.usage_notice(mut g: Game, home: str) needs { Stage, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     if !g.counting || g.unattended || !g.look.shares_usage() || read_usage(home).told { return }
     let hot = Act.None
     loop {
+        if g.linked() { return }
         g.usage_page(hot)?
         let act = match g.wait()? {
             .Close => { g.closed = true; return }
