@@ -159,6 +159,7 @@ In plays of 42 seconds, 3 of 10,069 refreshes showed the last frame again with E
 - **Sending frames ahead** (`ahead.blood`), which is worth 7% on Linux. Windows does the waiting itself, and slowly: 9,200 FPS and up to 350 ms of lag.
 - **A fence every few frames, or only near the refresh.** Marks alone gave the most FPS and the least lag.
 - **Presenting a hidden picture before the frame for Windows**, to have the clean-up out of the way. The hand-over then took 29 us instead of 395, but 5 to 20 of 1,200 refreshes were repeated instead of 0 or 1, and lag went up.
+- **Raising the priority** of the game's thread or of the whole program, with every core kept busy by other programs. Uncapped lag is then 5.5 to 6 ms and 1 to 3% of refreshes are repeated either way. With half of the cores busy there is no difference to an idle PC.
 - **DLSS** hasn't been tried. It takes far longer than our whole frame.
 
 **Measuring:**
