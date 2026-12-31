@@ -176,6 +176,7 @@ A real AMD or Intel card hasn't been tried. Without `VK_EXT_present_timing` ever
 - **A fence every few frames, or only near the refresh.** Marks alone gave the most FPS and the least lag.
 - **Presenting a hidden picture before the frame for Windows**, to have the clean-up out of the way. The hand-over then took 29 us instead of 395, but 5 to 20 of 1,200 refreshes were repeated instead of 0 or 1, and lag went up.
 - **Raising the priority** of the game's thread or of the whole program, with every core kept busy by other programs. Uncapped lag is then 5.5 to 6 ms and 1 to 3% of refreshes are repeated either way. With half of the cores busy there is no difference to an idle PC.
+- **Asking for GPU priority** (`VK_KHR_global_priority`, high or realtime). While another program drew 3 ms frames at 60 FPS, mouse to screen went from about 2.8 to between 3.7 and 5 ms with or without it, and repeated refreshes varied from none to 5% either way. The other program or something else had the focus in those runs, so it may differ when the game has it.
 - **DLSS** hasn't been tried. It takes far longer than our whole frame.
 
 **Measuring:**
@@ -184,6 +185,8 @@ A real AMD or Intel card hasn't been tried. Without `VK_EXT_present_timing` ever
 - **A swapchain that says when its frames are shown takes two a refresh at most.** So the lag of modes that hand over more, such as tearing or the uncapped play of older builds, can't be measured this way.
 - **Times for torn frames aren't to be trusted.** Some are from before the movement, so benchmarks leave them out.
 - **The monitor and the mouse are not in these numbers.** They end when the first pixel leaves for the monitor.
+
+**Replays** are quick enough. A 60 second run takes 9.6 ms to simulate and 1.5 ms to load on Windows, and a whole command such as `summary` or `technique` takes 9 to 34 ms, 8 of which are only starting the program. `sweep.blood` could check runs in the game faster too, but nobody would notice.
 
 ## Memory
 
