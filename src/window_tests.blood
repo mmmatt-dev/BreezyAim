@@ -600,11 +600,45 @@ test "Escape pauses in Scenarios and Resume keeps the run across settings and br
             let .Some(row) = play_session(mut g, home, launch)? else { fail Problem { message: "Expected a resumed run" } }
             assert row.complete && row.seed == 42 && g.typed.is_empty() && g.live.is_empty()
             assert g.shelf.paused.is_empty() && g.look.choices[UNIT] == 1
+            assert g.shelf.paused_view is .Some(held) && held.0 == row.variant && held.1.seed == 42
             let runs = Runs.open(home)?
             assert runs.rows.len() == 1
             let saved = runs.load(row.run)?
             assert saved.rules.base.name == "Test range" && saved.rules.rate == 10000000
             assert saved.replay(0, 0)?.score.elapsed == saved.rules.duration
+        }
+    } }
+}
+
+test "Scenarios keeps the view of a paused run, but previews other versions" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            let e = entry("Test range", 0)
+            e.refresh(g.look)
+            let c = make_rules(e.base, e.setup(), 42, g.look)?.engine()
+            let run = Run.new(c)
+            run.aim.yaw = -0.28
+            run.aim.pitch = 0.1
+            g.draw_browser([e.clone()], 0, .None, Editor {}, "")?
+            let preview = g.canvas.eye
+            g.start_canvas()
+            g.draw_arena(run, false, Trail {})
+            let playing = g.canvas.eye
+            assert playing != preview
+            g.shelf.paused = "Paused"
+            g.shelf.paused_key = e.key.clone()
+            g.shelf.paused_view = .Some((e.variant.clone(), run.clone()))
+            g.draw_browser([e.clone()], 0, .None, Editor {}, "")?
+            assert g.canvas.eye == playing
+            // Another version, or no paused run any more.
+            g.shelf.paused_view = .Some(("other", run.clone()))
+            g.draw_browser([e.clone()], 0, .None, Editor {}, "")?
+            assert g.canvas.eye == preview
+            g.shelf.paused_view = .Some((e.variant.clone(), run.clone()))
+            g.shelf.paused = ""
+            g.draw_browser([e.clone()], 0, .None, Editor {}, "")?
+            assert g.canvas.eye == preview
         }
     } }
 }

@@ -58,6 +58,7 @@ fn play_attempt(mut g: Game, rules: Rules, mode: u32, mut pause: Option<PausedRu
     if entry is .Some(item) && g.to_list && !g.closed && g.restart is .Default && result.run.score.elapsed < c.duration {
         g.shelf.paused = "Paused   ${cut(ascii(item.name), 26)}   ${stamp(result.run.score.elapsed)} / ${stamp(c.duration)}"
         g.shelf.paused_key = item.key.clone()
+        g.shelf.paused_view = .Some((rules.variant.clone(), result.run.clone()))
         pause = .Some(PausedRun { attempt: move result, rules: rules.clone(), entry: item.to_owned(), trial: trial.clone(),
             tally: g.tally.clone(), cursor: g.cursor, last_apply: g.last_apply, began: began, origin: origin })
         return .None

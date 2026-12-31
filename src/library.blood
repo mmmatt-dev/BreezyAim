@@ -145,6 +145,8 @@ enum Overlay { List, Groups, Create, Save, Delete { n: u64 }, Share { n: u64 }, 
 
 struct Shelf {
     paused: str = "", paused_key: str = ""
+    /// The version and view of the run that `paused` describes. Only shown while there is one.
+    paused_view: Option<(str, Run)> = .None
     board: Rankings = Rankings {}
     /// The game can become this version, and whether a worker is still finding out.
     update: Option<Update> = .None, looking: bool = false
