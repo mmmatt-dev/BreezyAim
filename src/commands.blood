@@ -118,7 +118,7 @@ const DETAILS: [(str, str); 85] = [
     ("fps_limit", "Frames per second, or 0 for uncapped. Unused with Enhanced VSync"), ("fps_presets", "JSON list of up to 8 FPS limits"),
     ("enhanced_vsync", "One frame a refresh, drawn as late as possible. Turns tearing off"),
     ("allow_tearing", "Experimental. Less delay in full screen, but the picture tears. Turns Enhanced VSync off"),
-    ("gpu_boost", "Windows with an NVIDIA card. Keeps the GPU's clocks up during play with Enhanced VSync or an FPS limit. Fewer missed frames, but more power"),
+    ("gpu_boost", "Windows with an NVIDIA card. Keeps the GPU's clocks up during play with Enhanced VSync, or an FPS limit of at least four times the refresh rate. Fewer missed frames, but more power"),
     ("fps_meter", "Show FPS, average input lag where the system can measure it, p99 frame time, which 99% of frames are faster than, and average wait"),
     ("crosshair_feedback", "Crosshair colour while on target"), ("feedback", "Target colour while on target"),
     ("display", "Monitor for fullscreen, or 0 for automatic"),
