@@ -201,7 +201,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Blood
 
-The game is built with Blood 0.0.27. Its runtime, standard library, image package and MCP packages are part of the program, and the Blood skill in `.agents/skills/blood` comes from the same project.
+The game is built with Blood 0.0.28. Its runtime, standard library, image package and MCP packages are part of the program, and the Blood skill in `.agents/skills/blood` comes from the same project.
 
 ```text
 MIT License
