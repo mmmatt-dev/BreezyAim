@@ -52,8 +52,8 @@ pub struct Screen {
     ready: bool = false, ours: bool = false
     /// Whether each frame's fence says when it is finished, or its mark.
     fenced: [bool; 2] = [true; 2]
-    /// Frames that have to wait for a limit or a refresh, and the last frame given to Windows if the GPU may still be drawing it.
-    apart: bool = false, late: Option<(u64, Sent)> = .None
+    /// Whether Windows gets every frame, whether frames wait for a limit or a refresh, and the last frame given to Windows if the GPU may still be drawing it.
+    apart: bool = false, idle: bool = false, late: Option<(u64, Sent)> = .None
     /// The frames drawn, and those that Windows was given. `reads` is when each frame in flight looked for input, or 0 once it is counted.
     pub done: screen.linux.Given = screen.linux.Given {}, pub given: screen.linux.Given = screen.linux.Given {}, reads: [u64; 2] = [0; 2]
     /// How long we have waited in all for an image, a refresh or a frame's time.
@@ -113,7 +113,7 @@ fn Screen.make(mut s: Screen, w: u32, h: u32, timed: bool) -> bool needs { scree
     let size = screen.linux.Extent { w: std.num.clamp(w, caps.min.w, caps.max.w), h: std.num.clamp(h, caps.min.h, caps.max.h) }
     let c = Chain { w: size.w, h: size.h, back: s.chain.back, block: screen.Block.new(16384)? }
     errdefer Chain.close(move c, s.gpu)
-    let boost = timed && s.apart && g.boosts
+    let boost = timed && s.idle && g.boosts
     let boosted = if boost { c.block.put(Boosted {}).raw() } else { 0 }
     let out: Option<screen.linux.Swapchain> = .None
     c.swapchain = screen.linux.made(screen.linux.Vk.create_swapchain(g.device, screen.linux.SwapchainInfo {
@@ -183,8 +183,9 @@ fn Chain.close(move c: Chain, g: screen.linux.Gpu) needs { screen.linux.Vk, scre
 pub fn Screen.sync(mut s: Screen, sync: screen.Sync) {
     let mode = if sync.on { screen.linux.FIFO } else if sync.tear { s.torn } else { s.fast }
     // Only frames that wait need a boost, and a swapchain has one or not.
-    if sync.apart != s.apart && s.gpu.boosts { s.stale = true }
+    if sync.idle != s.idle && s.gpu.boosts { s.stale = true }
     s.apart = sync.apart
+    s.idle = sync.idle
     if mode != s.mode { s.mode = mode; s.stale = true }
 }
 
@@ -234,7 +235,7 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
     }
     let holds = playing && s.holds(mut on)
     // Without good word of when frames are shown, wait for the screen in the plain way.
-    if on.in_time { s.sync(screen.Sync { on: on.trust.blind, apart: true }) }
+    if on.in_time { s.sync(screen.Sync { on: on.trust.blind, apart: true, idle: true }) }
     // Menus come between plays, and are not worth another swapchain.
     let timed = !s.timing.is_empty() && (on.timed || on.in_time || holds || !playing && s.chain.timed)
     if s.stale || w != s.chain.w || h != s.chain.h || timed != s.chain.timed {
@@ -379,6 +380,9 @@ fn Screen.hear(mut s: Screen, mut on: Window) needs { Timed, std.Unsafe, std.sys
     on.waiting = s.timing[0].waiting.len()
     for f in s.heard { on.saw(f.0, f.1) }
 }
+
+/// Sleep until `at`, without letting the GPU doze off.
+pub fn Screen.rest(s: Screen, at: u64) needs { screen.linux.Vk, std.sys.Clock } fails { screen.Broken } { screen.linux.rest(s.awake, at)? }
 
 /// How long the driver may take to say when frames were shown.
 const ASKING: u64 = 400000

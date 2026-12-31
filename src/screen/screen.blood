@@ -139,7 +139,7 @@ pub fn Window.wait_for_refresh(w: Window, due: u64) needs { System, std.sys.Cloc
 }
 
 @derive(Copy) pub struct Pacing { in_time: bool = false, tears: bool = false }
-@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false }
+@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false, idle: bool = false }
 @derive(Copy) pub struct Frame { picture: u64 = 0, playing: bool = false, more: bool = false }
 
 /// From now on `turn` waits until just before each refresh, or, when the picture `tears`, for the last frame to land.
@@ -159,7 +159,7 @@ pub fn Window.turn(mut w: Window, mut s: Screen) needs { System, std.Unsafe, std
 pub fn Screen.rest(mut s: Screen, at: u64) needs { System, std.Unsafe, std.sys.Clock } fails { Broken } {
     if std.os.target() is .Linux { return s.linux[0].rest(at)? }
     let from = std.sys.Clock.now()
-    wait_until(at)
+    if std.os.target() is .Windows { s.windows[0].rest(at)? } else { wait_until(at) }
     if std.os.target() is .Wasm { s.web[0].waited += std.sys.Clock.now() - from } else if std.os.target() is .Windows { s.windows[0].waited += std.sys.Clock.now() - from } else { s.mac[0].waited += std.sys.Clock.now() - from }
 }
 
@@ -253,7 +253,7 @@ pub fn Screen.open(mut w: Window, sheet_w: u32, sheet_h: u32, sheet: [u8]) -> Sc
 
 /// Wait for the screen between frames, or not. macOS shows whole frames in a window either way, so there it
 /// only matters in full screen. `tear` lets Linux change the picture part way down the screen, and `apart` says
-/// that something else keeps frames from following each other at once.
+/// that something else keeps frames from following each other at once. `idle` says that the GPU waits between them.
 pub fn Screen.sync(mut s: Screen, mut w: Window, sync: Sync) needs { System } {
     if std.os.target() is .MacOs { w.mac[0].wait_for_screen(sync.on) } else if std.os.target() is .Windows { s.windows[0].sync(sync) } else if std.os.target() is .Linux { s.linux[0].sync(sync) }
 }

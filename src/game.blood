@@ -113,7 +113,10 @@ fn Desk.arrange(mut d: Desk, look: Look) needs { Stage } {
     let in_time = steady && d.window.can_time()
     d.window.pace(screen.Pacing { in_time: in_time, tears: look.tears() })
     d.window.watch_lag(look.choices[FPS_METER] == 0)
-    d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || look.numbers[FPS_LIMIT] != 0 })
+    let limit = look.numbers[FPS_LIMIT]
+    // On Windows, four frames a refresh are enough to choose the one it gets. With two that made lag worse.
+    let few = limit != 0 && !(std.os.target() is .Windows && limit.to_u64() * d.window.interval() >= 3990000000)
+    d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || few, idle: in_time || limit != 0 })
 }
 
 fn refused(what: str, code: i32) -> Problem { Problem { message: screen.explain(what, code) } }
