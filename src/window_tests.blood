@@ -1440,6 +1440,25 @@ test "the GPU draws every screen" {
                 g.keep_menu(mut booth, folder, "settings-${std.text.lower(name[name.len() - 1])}", Menu { page: page, row: FIRST[page] })?
             }
 
+            g.draw_layout(Layout {}, .None)?
+            g.keep(mut booth, folder, "hud-layout")?
+            g.draw_layout(Layout {}, .Some(run))?
+            g.keep(mut booth, folder, "hud-layout-paused")?
+            g.look.hud[HUD_TIME] = HudSpot { placed: true, x: 0, y: 0, size: 150 }
+            g.look.hud[HUD_AMMO] = HudSpot { placed: true, x: 5000, y: 10000 }
+            g.look.hud[HUD_FPS] = HudSpot { placed: true, x: 0, y: 10000 }
+            g.look.choices[SHOW_MAP] = 1
+            g.draw_layout(Layout { over: .Some(HUD_TIME) }, .None)?
+            g.keep(mut booth, folder, "hud-layout-moved")?
+            g.draw_layout(Layout { grip: .Some((1.0, 1.0)), guides: [.Some(640.0), .None] }, .None)?
+            g.keep(mut booth, folder, "hud-layout-dragging")?
+            g.start_canvas()
+            g.canvas.controls = viewer.covers(g.canvas)
+            g.draw_run(run)
+            Viewer { ns: 420 * MS, end: c.duration * MS }.draw(mut g.canvas, .None)
+            g.keep(mut booth, folder, "hud-moved-replay")?
+            g.look = plain_look()
+
             // Aim and Controls.
             let sens = Act.Edit { field: .Row { row: ROW_SENS } }
             g.keep_menu(mut booth, folder, "aim-hover", Menu { row: ROW_SENS, hot: sens })?

@@ -1,0 +1,130 @@
+/// Moving the HUD's widgets, and settings from before they could move.
+namespace aim
+
+test "HUD places read back as written, and nonsense is refused" {
+    for text in ["default", "default,150", "50,70", "0,100,50", "12.34,99.99,300"] {
+        assert read_spot(text) is .Some(s) && s.text() == text
+    }
+    assert read_spot(" 50 , 70 , 100 ") is .Some(s) && s.text() == "50,70"
+    for text in ["", "50", "usual", "-1,50", "50,100.1", "nan,50", "50,inf", "50,50,49", "50,50,301", "50,50,100,1", "default,50,50", "50,,50"] {
+        assert read_spot(text).is_none()
+    }
+}
+
+test "older settings and replays keep their HUD, and a moved one is saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let home = fresh("hud")?
+        defer { let _ = (try std.sys.Fs.remove_tree(home)).ok() }
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write_atomic(settings_path(home), "{\"hud_size\":3,\"show_score\":\"off\"}")?
+        // The score's switch used to hide the map too.
+        let old = read_settings(home)?
+        assert old.hud == ([HudSpot {}; 7]) && old.numbers[HUD_SIZE] == 3 && !old.shows(HUD_MAP) && old.shows(HUD_AMMO)
+        let _ = settings_command(home, json("{\"hud_ammo\":\"25,80,150\",\"show_map\":\"on\"}"))?
+        let new = read_settings(home)?
+        assert new.hud[HUD_AMMO] == (HudSpot { placed: true, x: 2500, y: 8000, size: 150 }) && new.shows(HUD_MAP) && !new.shows(HUD_SCORE)
+        let bad: Option<str> = try settings_command(home, json("{\"hud_ammo\":\"left\"}"))
+        assert bad.is_none() && read_settings(home)?.hud == new.hud
+
+        // A replay only mentions what was moved.
+        let saved = new.saved()
+        assert saved.contains("hud_ammo") && !saved.contains("hud_time")
+        let rules = make_rules(still(1.0), Setup {}, 3, new)?
+        let events = [move_at(MS, 1.0, 0.0)]
+        let runs = Runs.open(home)?
+        let row = runs.save_played(rules, new, simulate(rules, events).score, events, "player", .None)?
+        assert runs.load(row.run)?.meta.look()?.hud == new.hud
+    }
+}
+
+fn drag(mut g: Game, x: f64, y: f64, to_x: f64, to_y: f64) {
+    g.typed.push(tap(x, y))
+    // Some way off first, then there, as a mouse would.
+    g.typed.push(.Point { x: (x + to_x) / 2.0, y: (y + to_y) / 2.0 })
+    g.typed.push(.Point { x: to_x, y: to_y })
+    g.typed.push(.Button { button: 1, down: false, x: to_x, y: to_y, at: 0 })
+}
+
+test "widgets drag, snap, share a line, resize and hide, and cancelling puts them back" {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, screen.System, speaker.System } {
+        provide { std.sys.Env.Fixed(quiet()) } {
+            let g = Game.open(plain_look())?
+            // Opened from Interface. Ammo goes past the bottom right corner, and stays on the screen.
+            for _ in 0..PAGE_INTERFACE { keys(mut g, [TAB]) }
+            keys(mut g, ['h'])
+            drag(mut g, 640.0, 508.0, 1500.0, 900.0)
+            keys(mut g, [RETURN, RETURN])
+            assert g.settings_menu(.None)? is .Done
+            assert g.look.hud[HUD_AMMO] == (HudSpot { placed: true, x: 10000, y: 10000 })
+            for size in [(800u32, 600u32), (3440, 1440)] {
+                g.canvas.start(size.0, size.1)
+                g.draw_widgets(.None)
+                let b = g.canvas.boxes[HUD_AMMO]
+                assert close_to(b[0] + b[2], g.canvas.w - 8.0) && close_to(b[1] + b[3], g.canvas.h - 8.0)
+            }
+
+            // Close to the middle it snaps to it, and close to its usual place it goes back there.
+            g.start_canvas()
+            g.draw_widgets(.None)
+            let b = g.canvas.boxes[HUD_AMMO]
+            drag(mut g, b[0] + 5.0, b[1] + 5.0, 640.0 - b[2] / 2.0 + 8.0, 600.0)
+            keys(mut g, [RETURN])
+            assert g.edit_hud(.None)?
+            assert g.look.hud[HUD_AMMO].x == 5000 && g.look.hud[HUD_AMMO].placed
+            b = g.canvas.boxes[HUD_AMMO]
+            drag(mut g, b[0] + 5.0, b[1] + 5.0, b[0] + 7.0, 503.0)
+            keys(mut g, [RETURN])
+            assert g.edit_hud(.None)?
+            assert g.look.hud == ([HudSpot {}; 7])
+
+            // The timer leaves the score's line, and joins it again when dropped on it.
+            let line = g.canvas.boxes[HUD_SCORE]
+            let time = g.canvas.boxes[HUD_TIME]
+            assert line[1] == time[1] && line[0] > time[0] + time[2]
+            drag(mut g, time[0] + 5.0, time[1] + 5.0, 700.0, 250.0)
+            keys(mut g, [RETURN])
+            assert g.edit_hud(.None)?
+            assert g.look.hud[HUD_TIME].placed && !g.look.hud[HUD_SCORE].placed
+            let alone = g.canvas.boxes[HUD_SCORE]
+            assert close_to(alone[0] + alone[2] / 2.0, 640.0)
+            drag(mut g, 700.0, 250.0, 640.0, 30.0)
+            keys(mut g, [RETURN])
+            assert g.edit_hud(.None)?
+            assert g.look.hud == ([HudSpot {}; 7])
+
+            // Scroll over the ammo, step it with the keys and hide it.
+            g.typed.push(.Point { x: 640.0, y: 508.0 })
+            g.typed.push(.Wheel { dx: 0.0, dy: -1.0, at: 0 })
+            keys(mut g, [RIGHT_KEY, SPACE, RETURN])
+            assert g.edit_hud(.None)?
+            assert g.look.hud[HUD_AMMO].size == 110 && g.look.hud[HUD_AMMO].placed && !g.look.shows(HUD_AMMO)
+            let before = g.look.hud
+            keys(mut g, [SPACE, 'r', UP, ESCAPE])
+            assert g.edit_hud(.None)?
+            assert g.look.hud == before && !g.look.shows(HUD_AMMO)
+            g.look.reset(PAGE_INTERFACE, plain_look())
+            assert g.look.hud == ([HudSpot {}; 7]) && g.look.shows(HUD_AMMO)
+            // Closing the window from the editor drops what the menu changed.
+            for _ in 0..PAGE_INTERFACE { keys(mut g, [TAB]) }
+            keys(mut g, ['h', RIGHT_KEY])
+            assert g.settings_menu(.None)? is .Closed && g.look.hud == ([HudSpot {}; 7])
+        }
+    } }
+}
+
+test "a replay's controls push widgets up and leave the rest alone" {
+    let g = bench_game(1, 0)
+    g.look.hud[HUD_AMMO] = HudSpot { placed: true, x: 5000, y: 10000 }
+    g.canvas.start(1280, 720)
+    g.draw_widgets(.None)
+    let free = g.canvas.boxes
+    let v = Viewer { end: MS }
+    g.canvas.start(1280, 720)
+    g.canvas.controls = v.covers(g.canvas)
+    let top = (g.canvas.controls ?? [0.0; 3])[1]
+    g.draw_widgets(.None)
+    assert free[HUD_AMMO][1] > top && g.canvas.boxes[HUD_AMMO][1] + free[HUD_AMMO][3] <= top
+    for at in [HUD_TIME, HUD_SCORE, HUD_PROGRESS, HUD_FPS, HUD_MESSAGE] { assert g.canvas.boxes[at] == free[at] }
+    v.hidden = true
+    assert v.covers(g.canvas).is_none()
+}

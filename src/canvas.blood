@@ -53,15 +53,19 @@ struct Canvas {
     /// The last room, where each part of it ends, what it was made from, and how many there have been.
     corners: Vec<screen.Corner>, ends: [u32; 12] = [0; 12], decor: Option<Decor> = .None, built: u64 = 0
     hud: Hud
+    /// Where each HUD widget was last drawn: its left, top, width and height. For the layout editor.
+    boxes: [[f64; 4]; 7] = [[0.0; 4]; 7]
+    /// The left, top and right of a replay's controls, which widgets keep off.
+    controls: Option<[f64; 3]> = .None
 }
 
 /// The last HUD drawn in play and what it was made from, without the progress bar. Its text changes a few times a
 /// second, and frames come thousands of times.
-struct Hud { tally: Option<Tally> = .None, text: str = "", sign: Option<Sign> = .None, meter: str = "", out: Vec<screen.Vertex> }
+struct Hud { tally: Option<Tally> = .None, time: str = "", score: str = "", sign: Option<Sign> = .None, meter: str = "", out: Vec<screen.Vertex> }
 /// Everything its text depends on.
 @derive(Copy, Eq) struct Tally { travel: f64, points: f64, elapsed: u64, hit: u64, duration: u64, watching: bool, assisted: bool, time: u32, score: u32 }
 /// Everything its letters depend on besides the text and the meter's.
-@derive(Copy, Eq) struct Sign { w: f64, d: f64, x: f64, size: u32, opacity: u32, muted: u32, metered: bool, meter_top: f64 }
+@derive(Eq) struct Sign { w: f64, h: f64, d: f64, spots: [HudSpot; 3], controls: Option<[f64; 3]>, x: f64, size: u32, opacity: u32, muted: u32, metered: bool, meter_top: f64 }
 
 fn Canvas.new() -> Canvas {
     Canvas { t: Skin.new(0), out: Vec.with_capacity<screen.Vertex>(screen.VERTICES), corners: Vec.with_capacity<screen.Corner>(screen.CORNERS), hud: Hud { out: Vec.with_capacity<screen.Vertex>(1024) } }
@@ -86,6 +90,7 @@ fn Canvas.clear(mut c: Canvas) { c.out.clear(); c.eye = .None }
 fn Canvas.start(mut c: Canvas, w: u32, h: u32) {
     c.w = w.to_f64()
     c.h = h.to_f64()
+    c.controls = .None
     c.frame(0.0, 0.0, 1.0)
 }
 
@@ -187,7 +192,11 @@ fn Canvas.typed(mut c: Canvas, x: f64, y: f64, text: str, rgb: u32) {
 
 /// Loud text centred on `x` with capitals `7 * scale` tall, outlined to stand out from any arena.
 fn Canvas.label(mut c: Canvas, x: f64, y: f64, text: str, scale: f64, rgb: u32) {
-    let left = x - width(LOUD, text, scale) / 2.0
+    c.label_from(x - width(LOUD, text, scale) / 2.0, y, text, scale, rgb)
+}
+
+/// The same from its left edge.
+fn Canvas.label_from(mut c: Canvas, left: f64, y: f64, text: str, scale: f64, rgb: u32) {
     if c.opacity >= 100 { c.glyphs(left, y, LOUD, text, scale, ink(DARK, OUTLINE)) }
     c.glyphs(left, y, LOUD, text, scale, ink(rgb, c.faded(GLYPH)))
 }
@@ -338,39 +347,50 @@ fn Canvas.health(mut c: Canvas, x: f64, y: f64, half: f64, health: f64) {
 /// The most shots that get a block each. A bigger magazine is one bar.
 const MOST_BLOCKS: f64 = 12.0
 
-/// What is left in the gun, as a number and a bar. It sits far enough below the crosshair to leave aiming clear, and near
-/// enough to see without looking away. The bar fills up again during a reload.
-fn Canvas.magazine(mut c: Canvas, run: Run, opacity: u32) {
-    let d = c.d
+@derive(Copy) struct Ammo { rounds: f64, magazine: f64, part: f64, reloading: bool = false }
+
+fn Run.ammo(r: Run) -> Ammo {
+    let wait = r.gun.ready.to_f64() - (r.score.elapsed * MS).to_f64()
+    Ammo { rounds: r.gun.rounds, magazine: r.magazine, reloading: r.gun.reloading, part: if r.gun.reloading { 1.0 - wait / r.reload.to_f64() } else { r.gun.rounds / r.magazine } }
+}
+
+/// What is left in the gun, as a number and a bar. It usually sits far enough below the crosshair to leave aiming clear,
+/// and near enough to see without looking away. The bar fills up again during a reload.
+fn Canvas.magazine(mut c: Canvas, a: Ammo, look: Look) {
+    let spot = look.hud[HUD_AMMO]
+    let d = c.d * spot.scale()
     let wide = 92.0 * d
     let high = 8.0 * d
-    let wait = run.gun.ready.to_f64() - (run.score.elapsed * MS).to_f64()
-    let part = if run.gun.reloading { 1.0 - wait / run.reload.to_f64() } else { run.gun.rounds / run.magazine }
-    let blocks = if run.magazine > MOST_BLOCKS { 1.0 } else { std.f64.max(1.0, std.f64.ceil(run.magazine)) }
+    let blocks = if a.magazine > MOST_BLOCKS { 1.0 } else { std.f64.max(1.0, std.f64.ceil(a.magazine)) }
     let step = wide / blocks
     // A beam has seconds left instead of shots.
-    let count = if run.gun.reloading { "0" } else { "${std.f64.ceil(std.f64.max(0.0, run.gun.rounds)).to_u64()}" }
+    let count = if a.reloading { "0" } else { "${std.f64.ceil(std.f64.max(0.0, a.rounds)).to_u64()}" }
     let size = 3.0 * d
-    let gap = 8.0 * d
     let words = width(LOUD, count, size)
-    let left = std.f64.floor((c.w - words - gap - wide) / 2.0 + words + gap)
-    let top = std.f64.floor(c.h * 0.7)
-    c.opacity = opacity
-    c.label(left - gap - words, top + high / 2.0 - 4.0 * size, count, size, if run.gun.reloading { c.t.main } else { WHITE })
+    // A longer number gets more room.
+    let gap = 8.0 * d + words / 2.0
+    let whole = words + gap + wide + 2.0 * d
+    // The number is taller than the bar, which is 8 below its top.
+    let at = c.put(HUD_AMMO, spot, whole, 21.0 * d, ((c.w - whole) / 2.0 + d - words / 4.0, std.f64.floor(c.h * 0.7) - 8.0 * d))
+    let left = std.f64.floor(at.0 + words + gap)
+    let top = std.f64.round(at.1 + 8.0 * d)
+    let rgb = if a.reloading { c.t.main } else { WHITE }
+    c.opacity = look.numbers[HUD_OPACITY]
+    c.label_from(left - gap - words, top + high / 2.0 - 4.0 * size, count, size, rgb)
     c.fill(left - 2.0 * d, top - 2.0 * d, wide + 4.0 * d, high + 4.0 * d, DARK)
     for i in 0..blocks.to_u64() {
         let x = left + step * i.to_f64()
         let room = step - if i + 1 == blocks.to_u64() { 0.0 } else { 2.0 * d }
         c.fill(x, top, room, high, SPENT)
-        c.fill(x, top, room * std.f64.clamp(part * blocks - i.to_f64(), 0.0, 1.0), high, if run.gun.reloading { c.t.main } else { WHITE })
+        c.fill(x, top, room * std.f64.clamp(a.part * blocks - i.to_f64(), 0.0, 1.0), high, rgb)
     }
     c.opacity = 100
 }
 
 @derive(Copy) struct HudState { lab: u64 = 0, offset: u64 = 0, watching: bool = false, assisted: bool = false, stacked: bool = false, meter_top: f64 = 0.0 }
 
-/// A run's progress in words, with `gap` between them.
-fn Look.progress(l: Look, s: Score, duration: u64, state: HudState, gap: str) -> str {
+/// The time left in words, with `gap` between the parts. A replay says that it is one here.
+fn Look.time_text(l: Look, s: Score, duration: u64, state: HudState, gap: str) -> str {
     if state.lab > 0 {
         let left = lab_duration() * (LAB_MODES - state.lab + 1)
         let seconds = (left.saturating_sub(state.offset + s.elapsed) + 999) / 1000
@@ -382,23 +402,27 @@ fn Look.progress(l: Look, s: Score, duration: u64, state: HudState, gap: str) ->
         std.text.push_f64(mut text, (duration - s.elapsed).to_f64() / 1000.0, 1)
         text.push(" s")
     }
-    if state.assisted || l.choices[SHOW_SCORE] == 0 {
-        if !text.is_empty() { text.push(gap) }
-        let score = s.value()
-        if state.assisted { text.push("AIMBOT, NO SCORE") } else if s.counted {
-            text.push(points(score))
-            if s.movement {
-                text.push(gap)
-                std.text.push_f64(mut text, s.travel / 100.0, 1)
-                text.push(" m")
-                if s.custom_walk { text.push(gap); text.push(if s.turns == 1 { "1 turn" } else { "${s.turns} turns" }) }
-            }
-        } else {
-            if score < 100.0 { text.push("0") }
-            if score < 10.0 { text.push("0") }
-            std.text.push_f64(mut text, score, 1)
-            text.push("%")
+    text
+}
+
+/// The score in words, which with movement has the distance and turns too.
+fn Look.score_text(l: Look, s: Score, state: HudState, gap: str) -> str {
+    let text = ""
+    if state.lab > 0 || !state.assisted && l.choices[SHOW_SCORE] != 0 { return text }
+    let score = s.value()
+    if state.assisted { text.push("AIMBOT, NO SCORE") } else if s.counted {
+        text.push(points(score))
+        if s.movement {
+            text.push(gap)
+            std.text.push_f64(mut text, s.travel / 100.0, 1)
+            text.push(" m")
+            if s.custom_walk { text.push(gap); text.push(if s.turns == 1 { "1 turn" } else { "${s.turns} turns" }) }
         }
+    } else {
+        if score < 100.0 { text.push("0") }
+        if score < 10.0 { text.push("0") }
+        std.text.push_f64(mut text, score, 1)
+        text.push("%")
     }
     text
 }
@@ -411,7 +435,10 @@ fn Canvas.hud(mut c: Canvas, look: Look, x: f64, s: Score, duration: u64, state:
     c.opacity = look.numbers[HUD_OPACITY]
     if state.stacked {
         let size = d * look.numbers[HUD_SIZE].to_f64()
-        let text = look.progress(s, duration, state, "\n")
+        let text = look.time_text(s, duration, state, "\n")
+        let score = look.score_text(s, state, "\n")
+        if !text.is_empty() && !score.is_empty() { text.push("\n") }
+        text.push(score)
         // There is less room here, so each number gets a line.
         if metered { text.push("\n"); text.push(meter.replace("  ", "\n")) }
         let y = 25.0 * d
@@ -422,36 +449,43 @@ fn Canvas.hud(mut c: Canvas, look: Look, x: f64, s: Score, duration: u64, state:
             y += 12.0 * scale
         }
     } else {
-        let sign = Sign { w: c.w, d: d, x: x, size: look.numbers[HUD_SIZE], opacity: c.opacity, muted: c.t.muted, metered: metered, meter_top: state.meter_top }
-        let same = c.hud.sign == .Some(sign) && c.hud.meter == meter
+        let sign = Sign { w: c.w, h: c.h, d: d, spots: [look.hud[HUD_TIME], look.hud[HUD_SCORE], look.hud[HUD_FPS]], controls: c.controls, x: x, size: look.numbers[HUD_SIZE], opacity: c.opacity, muted: c.t.muted, metered: metered, meter_top: state.meter_top }
+        let same = c.hud.sign is .Some(last) && last == sign && c.hud.meter == meter
         let tally = Tally { travel: s.travel, points: s.value(), elapsed: s.elapsed, hit: s.hit, duration: duration, watching: state.watching, assisted: state.assisted, time: look.choices[SHOW_TIME], score: look.choices[SHOW_SCORE] }
         if c.hud.tally != .Some(tally) {
             c.hud.tally = .Some(tally)
-            let text = look.progress(s, duration, state, "    ")
-            if text != c.hud.text { c.hud.text = move text; same = false }
+            let time = look.time_text(s, duration, state, "    ")
+            let score = look.score_text(s, state, "    ")
+            if time != c.hud.time { c.hud.time = move time; same = false }
+            if score != c.hud.score { c.hud.score = move score; same = false }
         }
         if same { c.out.append_copy(c.hud.out) } else {
-            c.hud.sign = .Some(sign)
             c.hud.meter.clear()
             c.hud.meter.push(meter)
             c.write_hud(sign)
+            c.hud.sign = .Some(move sign)
         }
     }
     if look.choices[SHOW_PROGRESS] == 0 {
         let elapsed = if state.lab == 0 { s.elapsed } else { (state.lab - 1) * lab_duration() + state.offset + s.elapsed }
         let total = if state.lab == 0 { duration } else { LAB_MODES * lab_duration() }
-        c.fill(0.0, 0.0, c.w * elapsed.to_f64() / total.to_f64(), 4.0 * d, c.t.main)
+        let spot = look.hud[HUD_PROGRESS]
+        let high = 4.0 * d * spot.scale()
+        let at = c.put(HUD_PROGRESS, spot, c.w, high, (0.0, 0.0))
+        c.fill(at.0, at.1, c.w * elapsed.to_f64() / total.to_f64(), high, c.t.main)
     }
     c.opacity = 100
 }
 
-/// A short message in screen pixels, below the middle of the HUD.
+/// A short message in screen pixels, usually below the middle of the HUD.
 fn Canvas.toast(mut c: Canvas, text: str, look: Look) {
     let d = c.d
-    let size = std.f64.min(2.0 * d, (c.w - 48.0 * d) / width(BODY, text, 1.0))
+    let spot = look.hud[HUD_MESSAGE]
+    let size = std.f64.min(2.0 * d * spot.scale(), (c.w - 48.0 * d) / (width(BODY, text, 1.0) + 13.0))
     let wide = width(BODY, text, size) + 13.0 * size
-    let left = std.f64.floor((c.w - wide) / 2.0)
-    let top = std.f64.floor((37.0 + 12.0 * look.numbers[HUD_SIZE].to_f64()) * d)
+    let at = c.put(HUD_MESSAGE, spot, wide, 17.0 * size, ((c.w - wide) / 2.0, (37.0 + 12.0 * look.numbers[HUD_SIZE].to_f64()) * d))
+    let left = std.f64.floor(at.0)
+    let top = std.f64.floor(at.1)
     c.box(left - d, top - d, wide + 2.0 * d, 17.0 * size + 2.0 * d, 6.0 * size, c.t.second)
     c.box(left, top, wide, 17.0 * size, 5.5 * size, DARK)
     c.glyphs(left + 6.5 * size, top + 5.0 * size, BODY, text, size, ink(WHITE, GLYPH))
@@ -462,24 +496,66 @@ fn Canvas.write_hud(mut c: Canvas, sign: Sign) {
     let d = sign.d
     let size = d * sign.size.to_f64()
     let from = c.out.len()
-    let text = c.hud.text.clone()
+    let time = c.hud.time.clone()
+    let score = c.hud.score.clone()
     let meter = c.hud.meter.clone()
-    c.label(sign.x, 25.0 * d, text, size, WHITE)
+    // What is at the usual place reaches this far right, and the FPS meter keeps clear of it.
+    let reach = 0.0
+    if sign.spots[0].same_place(sign.spots[1]) || time.is_empty() || score.is_empty() {
+        // Both on one line, or the only one there is.
+        let sizes: [f64; 2] = [size * sign.spots[0].scale(), size * sign.spots[1].scale()]
+        let first = width(LOUD, time, sizes[0])
+        let second = width(LOUD, score, sizes[1])
+        let gap = if time.is_empty() || score.is_empty() { 0.0 } else { width(LOUD, "    ", std.f64.max(sizes[0], sizes[1])) }
+        let high = 7.0 * std.f64.max(if time.is_empty() { 0.0 } else { sizes[0] }, if score.is_empty() { 0.0 } else { sizes[1] })
+        let wide = first + gap + second
+        let spot = if time.is_empty() { sign.spots[1] } else { sign.spots[0] }
+        let at = c.put(HUD_TIME, spot, wide, high, (sign.x - wide / 2.0, 25.0 * d))
+        if !spot.placed && wide > 0.0 { reach = at.0 + wide }
+        c.boxes[HUD_TIME] = [at.0, at.1 + (high - 7.0 * sizes[0]) / 2.0, first, 7.0 * sizes[0]]
+        c.boxes[HUD_SCORE] = [at.0 + first + gap, at.1 + (high - 7.0 * sizes[1]) / 2.0, second, 7.0 * sizes[1]]
+    } else {
+        for i in 0u64..2 {
+            let k = size * sign.spots[i].scale()
+            let wide = width(LOUD, if i == 0 { time } else { score }, k)
+            let at = c.put(HUD_TIME + i, sign.spots[i], wide, 7.0 * k, (sign.x - wide / 2.0, 25.0 * d))
+            if !sign.spots[i].placed { reach = at.0 + wide }
+        }
+    }
+    c.label_from(c.boxes[HUD_TIME][0], c.boxes[HUD_TIME][1], time, size * sign.spots[0].scale(), WHITE)
+    c.label_from(c.boxes[HUD_SCORE][0], c.boxes[HUD_SCORE][1], score, size * sign.spots[1].scale(), WHITE)
+    c.boxes[HUD_FPS] = [0.0; 4]
     if sign.metered {
-        // Smaller on a small window, and a line lower when both would not fit side by side.
-        let scale = std.f64.min(size, d * std.f64.max(if c.w < 900.0 * d { 1.0 } else { 2.0 }, std.f64.floor(c.w / (640.0 * d))))
-        let y = std.f64.max(25.0 * d, sign.meter_top)
+        // Smaller on a small window.
+        let spot = sign.spots[2]
+        let scale = std.f64.min(size, d * std.f64.max(if c.w < 900.0 * d { 1.0 } else { 2.0 }, std.f64.floor(c.w / (640.0 * d)))) * spot.scale()
         // Line by line, without `split`, which allocates. 10 ends a line.
+        let wide = 0.0
+        let first = 0.0
+        let lines: u64 = 0
         let start: u64 = 0
+        while start < meter.len() {
+            let end = std.text.find_byte_in(meter, start, meter.len(), 10)
+            let w = width(LOUD, meter[start..end], scale)
+            if lines == 0 { first = w }
+            wide = std.f64.max(wide, w)
+            lines += 1
+            start = end + 1
+        }
+        let right = c.w - 16.0 * d
+        let y = std.f64.max(25.0 * d, sign.meter_top)
+        // A line lower when it would not fit beside the time and score. All digits are equally wide, so this does not go back and forth.
+        if y == 25.0 * d && reach > 0.0 && reach + 16.0 * d > right - first { y += 12.0 * size }
+        let at = c.put(HUD_FPS, spot, wide, scale * (12.0 * lines.to_f64() - 5.0), (right - wide, y))
+        // Its lines end together on the right of the screen, start together on the left and are centred between.
+        let side = if spot.placed { spot.x.to_f64() / FULL_WAY.to_f64() } else { 1.0 }
+        y = at.1
+        start = 0
         while start < meter.len() {
             let end = std.text.find_byte_in(meter, start, meter.len(), 10)
             let line = meter[start..end]
             start = end + 1
-            let half = width(LOUD, line, scale) / 2.0
-            let middle = c.w - 16.0 * d - half
-            // All digits are equally wide, so this does not go back and forth.
-            if y == 25.0 * d && !text.is_empty() && sign.x + width(LOUD, text, size) / 2.0 + 16.0 * d > middle - half { y += 12.0 * size }
-            c.label(middle, y, line, scale, c.t.muted)
+            c.label_from(at.0 + (wide - width(LOUD, line, scale)) * side, y, line, scale, c.t.muted)
             y += 12.0 * scale
         }
     }
