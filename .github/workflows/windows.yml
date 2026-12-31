@@ -1,6 +1,6 @@
 name: Windows
 
-# Only runs when someone starts it, with `gh workflow run windows.yml --ref BRANCH`, or for a nightly release. A minute on this Blacksmith machine uses 4 of the 3,000
+# Only runs when someone starts it, with `gh workflow run windows.yml --ref BRANCH`, or for a release. A minute on this Blacksmith machine uses 4 of the 3,000
 # free ones we get each billing period.
 on:
   workflow_dispatch:

@@ -1,0 +1,75 @@
+name: Website
+
+# Tests the website and puts it online when a change to it reaches `main`, and after each release of the game.
+# On another branch, `gh workflow run website.yml --ref BRANCH` only tests it.
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/website.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npx wrangler deploy --dry-run
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    # One at a time, because each may change the database.
+    concurrency: website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+        shell: bash # Fails if any part of a pipe does
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - name: Deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SERVER_CONFIG: ${{ secrets.SERVER_CONFIG }}
+          BREEZYAIM_SERVER_CONFIG: ${{ runner.temp }}/server.json
+        run: |
+          trap 'rm -f "$BREEZYAIM_SERVER_CONFIG" wrangler.live.json' EXIT
+          (umask 077 && printf '%s\n' "$SERVER_CONFIG" > "$BREEZYAIM_SERVER_CONFIG")
+          # Anyone can read this log, and Wrangler lists the settings in it.
+          jq -r '.database_id, .vars[] | splits(" +") | select(. != "") | "::add-mask::" + .' "$BREEZYAIM_SERVER_CONFIG"
+          npm run live -- d1 migrations apply DB --remote
+          npm run live -- deploy | sed '/env\./d'
+      - name: Check that it answers
+        run: |
+          # The desktop client does not follow redirects, including on the old address.
+          for host in breezyaim.com breezyaim.mmmattaus.workers.dev; do
+              for page in / /download /play/ /api/boards /releases/windows.json; do
+                  url="https://$host$page"
+                  status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors --output /dev/null --write-out '%{http_code}' "$url")
+                  [[ "$status" == 200 ]] || { echo "$url returned $status"; exit 1; }
+              done
+          done

@@ -6,10 +6,10 @@
     python3 tools/release.py serve                     # hand out build/release on this computer, to try an update
     python3 tools/release.py upload                    # send build/release to players. Needs `npx wrangler login`, or the key in `put`
     python3 tools/release.py web                       # send build/web and build/replay, the browser version and the replay viewer, to the website
-    python3 tools/release.py next                      # the version to release now, for .github/workflows/nightly.yml
+    python3 tools/release.py next                      # the version to release now, for .github/workflows/release.yml
 
 The key stays in ~/.config/breezyaim/update-key.pem, or where AIM_UPDATE_KEY says. Whoever has it can put a program on every player's
-PC, and without it nobody can update the copies that are out there. The nightly release has a copy in the
+PC, and without it nobody can update the copies that are out there. The Release workflow has a copy in the
 UPDATE_KEY secret on GitHub. Keep a backup offline and never commit it.
 """
 import argparse, functools, hashlib, http.server, json, os, pathlib, re, shutil, subprocess, sys, urllib.request
