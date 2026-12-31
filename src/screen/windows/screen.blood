@@ -55,7 +55,8 @@ pub struct Screen {
     /// Whether each frame's fence says when it is finished, or its mark.
     fenced: [bool; 2] = [true; 2]
     /// Whether Windows gets every frame, whether frames wait for a limit or a refresh, and the last frame given to Windows if the GPU may still be drawing it.
-    apart: bool = false, idle: bool = false, late: Option<(u64, Sent)> = .None
+    /// `boost` is whether to keep the GPU's clocks up meanwhile.
+    apart: bool = false, idle: bool = false, boost: bool = false, late: Option<(u64, Sent)> = .None
     /// The frames drawn, and those that Windows was given. `reads` is when each frame in flight looked for input, or 0 once it is counted.
     pub done: screen.linux.Given = screen.linux.Given {}, pub given: screen.linux.Given = screen.linux.Given {}, reads: [u64; 2] = [0; 2]
     /// How long we have waited in all for an image, a refresh or a frame's time.
@@ -187,6 +188,7 @@ pub fn Screen.sync(mut s: Screen, sync: screen.Sync) {
     if sync.idle != s.idle && s.gpu.boosts { s.stale = true }
     s.apart = sync.apart
     s.idle = sync.idle
+    s.boost = sync.boost
     if mode != s.mode { s.mode = mode; s.stale = true }
 }
 
@@ -229,7 +231,7 @@ pub fn Screen.build(mut s: Screen, room: [screen.Corner], ends: [u32; 12]) needs
 /// the window is minimized: handle events and ask again. It waits first, so asking in a loop is cheap.
 pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool) -> bool needs { screen.linux.Vk, screen.linux.Found, Timed, screen.C, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     // It would go on in a menu, or while the window is minimized.
-    if !playing || w == 0 || h == 0 { s.boost(false)? }
+    if !playing || !s.boost || w == 0 || h == 0 { s.set_boost(false)? }
     if w == 0 || h == 0 { std.sys.Clock.sleep(std.time.millis(20)); return false }
     // Asking twice must not take a second image: the first would never go back.
     if s.held {
@@ -238,7 +240,7 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
     }
     let holds = playing && s.holds(mut on)
     // Without good word of when frames are shown, wait for the screen in the plain way.
-    if on.in_time { s.sync(screen.Sync { on: on.trust.blind, apart: true, idle: true }) }
+    if on.in_time { s.sync(screen.Sync { on: on.trust.blind, apart: true, idle: true, boost: s.boost }) }
     // Menus come between plays, and are not worth another swapchain.
     let timed = !s.timing.is_empty() && (on.timed || on.in_time || holds || !playing && s.chain.timed)
     if s.stale || w != s.chain.w || h != s.chain.h || timed != s.chain.timed {
@@ -251,7 +253,7 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
         if !s.make(w, h, timed)? { std.sys.Clock.sleep(std.time.millis(20)); return false }
         s.stale = false
     }
-    if playing { s.boost(true)? }
+    if playing && s.boost { s.set_boost(true)? }
     if std.sys.Clock.now() >= s.look { s.hear(mut on)? }
     let from = std.sys.Clock.now()
     let drawn = s.wait_drawn()?
@@ -373,7 +375,7 @@ fn Screen.draw(mut s: Screen, verts: [screen.Vertex], back: u32, eye: Option<scr
 }
 
 /// Have the GPU keep its clocks up, or no longer.
-fn Screen.boost(mut s: Screen, on: bool) needs { Timed } fails { screen.Broken } {
+fn Screen.set_boost(mut s: Screen, on: bool) needs { Timed } fails { screen.Broken } {
     if !s.chain.boosts || s.chain.boosted == on { return }
     s.timing[0].boost(s.gpu, s.chain.swapchain, on)?
     s.chain.boosted = on

@@ -139,7 +139,7 @@ pub fn Window.wait_for_refresh(w: Window, due: u64) needs { System, std.sys.Cloc
 }
 
 @derive(Copy) pub struct Pacing { in_time: bool = false, tears: bool = false }
-@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false, idle: bool = false }
+@derive(Copy) pub struct Sync { on: bool, tear: bool = false, apart: bool = false, idle: bool = false, boost: bool = false }
 @derive(Copy) pub struct Frame { picture: u64 = 0, playing: bool = false, more: bool = false }
 
 /// From now on `turn` waits until just before each refresh, or, when the picture `tears`, for the last frame to land.

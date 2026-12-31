@@ -25,7 +25,7 @@ fn video_help(row: u64, l: Look, hot: Act) -> (str, str) {
         return ("Allow tearing in fullscreen.", "Fast turns can split target edges.")
     }
     if std.os.target() is .Wasm && row != ROW_VSYNC {
-        if row == ROW_DISPLAY || row == ROW_TEARING { return ("This needs the desktop game.", "A browser decides it here.") }
+        if row == ROW_DISPLAY || row == ROW_TEARING || row == ROW_BOOST { return ("This needs the desktop game.", "A browser decides it here.") }
         if row == ROW_LIMIT || row == ROW_LIMIT_LIST { return ("The browser sets the frame rate.", "Energy Saver can hold it at 30 FPS.") }
         return ("Fullscreen starts at your next click.", "A bolt marks input lag settings.")
     }
@@ -37,6 +37,11 @@ fn video_help(row: u64, l: Look, hot: Act) -> (str, str) {
         if std.os.target() is .MacOs { return ("Tearing is experimental.", "Unavailable on macOS.") }
         if !l.live(row, false) { return ("Tearing needs fullscreen.", "Low lag switches it on for you.") }
         return ("Experimental. Can lower input lag.", "Fast turns can split target edges.")
+    }
+    if row == ROW_BOOST {
+        if !can_boost() { return ("Keeps an NVIDIA card's clocks up.", "Only for Windows.") }
+        if !l.waits() { return ("Uncapped play doesn't need it.", "It is for Enhanced VSync and limits.") }
+        return ("NVIDIA only. Fewer missed frames.", "Turn it off to use less GPU power.")
     }
     if row == ROW_LIMIT || row == ROW_LIMIT_LIST {
         if l.keeps_pace() { return ("Enhanced VSync sets the pace.", "Turn it off to set a frame cap.") }
