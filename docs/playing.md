@@ -9,9 +9,9 @@
 
 ## Static flicks
 
-**Shortsnap**, **Midsnap** and **Widesnap** practise flicking between targets that stand still. There are always four. In Shortsnap they're close together, Midsnap is medium range, and Widesnap needs the longest flicks. **Novice**, **Easy** and **Hard** only change the size of the targets.
+**Shortsnap**, **Midsnap** and **Widesnap** practise flicking between targets that stand still. You start with four. Each hit scores 100 points and a new target appears after a short delay. In Shortsnap they're close together, Midsnap is medium range, and Widesnap needs the longest flicks. **Novice**, **Easy** and **Hard** only change the size of the targets.
 
-The gun holds four shots. A hit puts its own shot back and one you missed earlier, so you only have to reload after missing several times close together.
+Click once per shot. The gun holds four shots. A hit puts its own shot back and one you missed earlier, so you only have to reload after missing several times close together.
 
 ## Starting a run
 
@@ -44,7 +44,7 @@ You can rebind the game controls except **Esc**. Click **Scenarios** at the top 
 
 ## Finding scenarios and scores
 
-Click a row to select its scenario. The arena behind the panels shows a still from the selected setup. Use **Search scenarios** to filter by name or tag. Tags such as **Static** and **Tracking** are below the name of the selected scenario. Click one to list every scenario that has it, and again to clear the search. Use the mouse wheel or up and down arrows to change selections, and **Page Up** or **Page Down** to move 15 at a time. **Esc** goes to the selected scenario's ready screen, and **Esc** there comes back to the list.
+Click a row to select its scenario. The arena behind the panels shows a still from the selected setup. If you have a run paused on that setup, you see where you left off. Use **Search scenarios** to filter by name or tag. Tags such as **Static** and **Tracking** are below the name of the selected scenario. Click one to list every scenario that has it, and again to clear the search. Use the mouse wheel or up and down arrows to change selections, and **Page Up** or **Page Down** to move 15 at a time. **Esc** goes to the selected scenario's ready screen, and **Esc** there comes back to the list.
 
 **By type** puts every level of a scenario together, and **By difficulty** puts every scenario of a level together. Click a heading to open it at the scenario most like the one you had selected. Left and right step through a scenario's levels in either view. Copies that you save stay with the type they came from, and everything else of yours is under **Your scenarios**. The game remembers which view you chose.
 
@@ -60,9 +60,9 @@ On the **Wall** tab, set **Targets** (1 to 12), **Target size** as a percentage,
 
 ## Movement drills
 
-In scenarios with [movement scoring](agents.md#movement-scoring), use **WASD** to move relative to your view. Amber rails mark the boundary. The scorecard shows total distance and how much you covered while hitting.
+In scenarios with [movement scoring](agents.md#movement-scoring), use **WASD** to move relative to your view. Amber rails mark the boundary. Holding two opposite keys cancels movement along that axis.
 
-Turn at least 90 degrees. The HUD counts qualifying turns. Holding two opposite keys cancels movement along that axis.
+The scorecard shows your total distance and either the distance you covered while hitting or the number of qualifying turns. For a turn to count, change direction by at least 90 degrees and cover the minimum distance on each leg.
 
 ## Tuning a scenario
 
@@ -98,7 +98,7 @@ A scenario opens on its ready screen, which waits for you. Press **Space** to st
 
 ![Aimbot preview with replay controls](images/preview.png)
 
-The HUD shows seconds left and the percentage of elapsed time spent firing on target. An FPS meter in the corner updates twice a second:
+By default, the HUD shows seconds left and a progress bar that fills as time passes. The FPS meter in the corner updates twice a second.
 
 - **FPS** is the average.
 - **Input lag** is how long a movement of the mouse took to be on the screen, on average. It is measured, from when the desktop says it showed each frame, and it includes the wait until the next frame. What your mouse and your monitor add on their own is not in it. A Mac or a desktop that doesn't say when frames are shown leaves it out.
@@ -124,7 +124,7 @@ Once you have joined the [online leaderboards](leaderboards.md), new personal be
 - **Previous best** and **Your runs** use completed player runs on this exact version, speed, size, distance, acceleration, elevation, shape, duration and racing line. The seed can vary. Click a row to see its graph. Click **This run** to return to the original graph. The small play button beside each row opens that replay.
 - **Grade** compares each score with your last 100 scored runs through the open scorecard. **S** marks your all-time best for that setup, including ties. For other scores, **A** is the top 10%, **B** the next 20%, **C** the middle 40%, **D** the next 20% and **F** the bottom 10%. Ties share the higher grade. Assisted runs get no grade.
 - **This run** is a curve of the score you'd get if you played the whole run like each moment. A bell curve centered on that moment weights nearby time most heavily. It counts time without firing as zero and adjusts for the start and end of the run. The white dashes show the graphed run’s score. If you have earlier scores, gold dashes show your personal best including the completed run. On a new record, the two colors alternate along the same line. Hover for the exact value, or click to open the replay paused at that instant. **Run graph** in the replay viewer shows the same curve above the controls.
-- **Watch back** opens the replay two seconds before your best or weakest moment. The first two seconds of a run never count, since you start away from the target.
+- **Watch back** opens the replay two seconds before your best or weakest moment. It skips the first two seconds when choosing those moments.
 - **Technique** measures how you moved, beside the average of up to ten earlier runs with this setup. Point at a line to see what it means. Click over- or under-aiming, overflicks or underflicks to watch the worst one.
   - **Over-aiming** and **under-aiming** are the turns where your first movement after the target changed direction ended past it or short of it. Some under-aiming is good, because the target may come back to you.
   - **Overflicks** and **underflicks** are the same for flicks to a target that appeared, blinked or replaced one you killed.
@@ -143,14 +143,14 @@ Once you have joined the [online leaderboards](leaderboards.md), new personal be
 
 ## Settings and textures
 
-Click **Settings** in the scenario browser or press **F1**. Pick a page in the sidebar or step through them with **Tab**. Chevrons, sliders and the arrow keys change values, and you can click most numbers to type. **Enter** applies and **Esc** cancels. **Reset page** previews the defaults for the open page only. You can change settings while paused. Replays follow the recorded aim settings and look. Settings are written to `settings.json` when the attempt ends or you leave the browser. Playback changes are temporary.
+Click **Settings** in the scenario browser or press **F1**. Pick a page in the sidebar or step through them with **Tab**. Chevrons, sliders and the arrow keys change values, and you can click most numbers to type. **Enter** applies and **Esc** cancels. **Reset page** previews the defaults for the open page only. You can change settings while paused. Replays follow the recorded aim settings and look. Playback changes are temporary.
 
 **Profiles** hold a full set of settings each, for example one for flicks and one for tracking. In the scenario browser's settings, click the profile's name at the top right.
 
 - Click a profile to use it, or press **Up** and **Down**. You see its settings at once.
 - **New copy** starts one with the settings that you have now. **New from defaults** starts one with the game's own, and leaves yours in the old profile. Type a name and press **Enter**.
 - **Rename** and **Delete** are for the one in use. You can have up to eight, and always keep at least one.
-- **Done** goes back to the settings. **Apply** there saves all of this, and **Cancel** undoes it.
+- **Done** goes back to the settings. Choose **Apply** to save your edits straight away or **Cancel** to discard them.
 
 Your usage stats choice, your replay shortcuts and how the scenario list is grouped are the same in every profile.
 

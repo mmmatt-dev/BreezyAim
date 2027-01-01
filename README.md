@@ -1,6 +1,6 @@
 <h1><img src="assets/title.svg" width="560" alt="BreezyAim"></h1>
 
-BreezyAim is a free, open source mouse tracking trainer for Windows, Linux and Apple silicon Macs. It also runs in desktop Chrome, Edge, Firefox and Safari. Keep your crosshair on a moving target and hold fire. The more time you spend hitting it, the higher your score.
+BreezyAim is a free, open source aim trainer for Windows, Linux and Apple silicon Macs. It also runs in desktop Chrome, Edge, Firefox and Safari. Hold fire and track a moving target, or [flick between still targets](docs/playing.md#static-flicks) and click each one.
 
 You can slow down a tricky turn, practise the same path until you get it right, then ask an agent to look through the replay and tell you where you lost the target.
 
