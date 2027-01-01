@@ -9,11 +9,6 @@ namespace screen.windows
 const FRAMES: u64 = 2
 /// How long to wait for the GPU or an image before giving the caller a turn.
 const WAIT: u64 = 100000000
-/// Have only one frame on its way when drawing one takes this many times longer than preparing it. That costs the FPS as little.
-const WORTH: u64 = 20
-
-/// An average that follows `x`.
-fn nearer(average: u64, x: u64) -> u64 { average - average / 16 + x / 16 }
 
 /// Everything that depends on the window's size. Each image and frame pair has its own finished commands.
 struct Chain {
@@ -272,7 +267,7 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32, playing: bool
     if drawn { s.count(mut on, s.frame) }
     let then = std.sys.Clock.now()
     s.ours = false
-    if playing && drawn && s.work > s.prepare * WORTH {
+    if playing && drawn && s.work > s.prepare * screen.linux.WORTH {
         // The GPU is so much slower than the CPU that a second frame would only wait behind this one and get older.
         let last = (s.frame + FRAMES - 1) % FRAMES
         if !s.wait_drawn(last)? { return false }
@@ -324,7 +319,7 @@ fn Screen.holds(s: Screen, mut on: Window) -> bool needs { std.sys.Clock } {
 fn Screen.count(mut s: Screen, mut on: Window, f: u64) needs { std.sys.Clock } {
     if s.reads[f] == 0 { return }
     let now = std.sys.Clock.now()
-    s.work = nearer(s.work, now - std.num.max(s.done.at, s.sent[f]))
+    s.work = screen.linux.nearer(s.work, now - std.num.max(s.done.at, s.sent[f]))
     s.done = screen.linux.Given { frames: s.done.frames + 1, at: now, read: s.reads[f] }
     s.reads[f] = 0
     if s.late is .Some(l) && l.0 == f {
@@ -366,7 +361,7 @@ pub fn Screen.present(mut s: Screen, mut on: Window, verts: [screen.Vertex], bac
     let f = s.frame
     s.draw(verts, back, eye, frame)?
     s.sent[f] = std.sys.Clock.now()
-    s.prepare = nearer(s.prepare, s.sent[f].saturating_sub(s.began))
+    s.prepare = screen.linux.nearer(s.prepare, s.sent[f].saturating_sub(s.began))
     s.reads[f] = on.read
     if s.ours { return }
     let from = std.sys.Clock.now()

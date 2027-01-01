@@ -200,5 +200,8 @@ fn Hold.look(mut h: Hold, mut b: Beat, now: u64) -> Next {
     .Keep
 }
 
+/// When to give the desktop the frame we keep, or `None` if that depends on news of the last one.
+fn Hold.time(h: Hold, b: Beat) -> Option<u64> { if h.on && !h.given { .Some(h.target.saturating_sub(h.lead(b) + b.refresh / STEPS / 4)) } else { .None } }
+
 /// The refresh that the frame just given is for, or 0 while the desktop gets them all.
 fn Hold.due(h: Hold) -> u64 { if h.on { h.target } else { 0 } }

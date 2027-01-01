@@ -18,6 +18,8 @@ struct Pretend {
     stuck: u64 = 0, stall: u64 = 0
     /// So do this many at the start.
     rough: u64 = 0
+    /// How far apart our frames come.
+    every: u64 = 25000
 }
 
 /// A frame the desktop has: when it looked for input, which refresh it is for, when we gave it, and whether we asked.
@@ -56,7 +58,7 @@ fn Desk.draw(mut d: Desk, now: u64, tick: u64) {
 /// frames were at most, all counted in the last half, and how many frames the desktop got for each refresh.
 @derive(Copy) struct Seen { repeats: u64 = 0, usual: u64 = 0, oldest: u64 = 0, uneven: u64 = 0, each: u64 = 0 }
 
-/// Play `refreshes` refreshes at 40,000 frames a second, `holding` some back or not.
+/// Play `refreshes` refreshes at 40,000 frames a second or as an FPS limit has it, `holding` some back or not.
 fn Pretend.play(p: Pretend, refreshes: u64, holding: bool) -> Seen {
     let b = Beat {}
     let h = Hold {}
@@ -73,15 +75,20 @@ fn Pretend.play(p: Pretend, refreshes: u64, holding: bool) -> Seen {
     let ages: Vec<u64> = []
     let out = Seen {}
     let other = start
+    let next_frame = start + p.every
     for n in 1..refreshes + 1 {
         let tick = start + n * p.refresh
         let counts = n > refreshes / 2
         while now < tick {
             // Our next frame. While a slow one is being drawn, the one before is the newest.
-            now += 25000
-            frames += 1
-            if p.often != 0 && frames % p.often == 0 { late = now + p.slow }
-            if now >= late { read = now - 25000 }
+            // Under a limit, we also wake up for the one we keep.
+            now = if p.every > 25000 && holding && h.time(b) is .Some(at) && at > now { std.num.min(at, next_frame) } else { next_frame }
+            if now == next_frame {
+                next_frame += p.every
+                frames += 1
+                if p.often != 0 && frames % p.often == 0 { late = now + p.slow }
+                if now >= late { read = now - 25000 }
+            }
             while !d.waiting.is_empty() && d.waiting[0].1 != 0 && now >= d.waiting[0].1 {
                 let (given, taken) = d.waiting[0]
                 let _ = try d.waiting.remove(0)
@@ -135,6 +142,19 @@ test "a desktop that would show every frame a refresh late gets one just in time
             assert after.usual < p.need + p.reply + refresh / 4
             assert after.repeats <= 4
             assert after.each <= before.each / 4
+        }
+    }
+}
+
+test "an FPS limit of four frames a refresh or more is enough to choose from" {
+    for refresh in [2777778u64, 4170838, 6944444, 16666667] {
+        // Not quite in step with the screen, as a limit never is.
+        for every in [refresh / 4 - 777, refresh / 9] {
+            let p = Pretend { refresh: refresh, every: every }
+            let before = p.play(4000, false)
+            let after = p.play(4000, true)
+            assert after.usual + refresh / 2 < before.usual && after.repeats <= 4
+            assert after.each <= 2
         }
     }
 }

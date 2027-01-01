@@ -88,8 +88,20 @@ About half a refresh of that is only the wait for a movement to be in a picture 
 
 1. **Copied frames.** NVIDIA's driver holds Hyprland up for 2 ms every 500 frames or so that it copies. We allow for that with every frame, because the alternative is a repeated refresh each time. Being able to tell when the next one is due would save 1.5 ms.
 2. **Other windows that keep moving**, such as a notification sliding in. Each costs up to about three repeated refreshes, and then every frame is handed over again for a while.
-3. **Cards that use the swapchain**, and an FPS limit, get none of this. With a limit of 240 on a 240 Hz screen, lag is 5 to 9 ms, depending on when the frames happen to come.
+3. **Cards that use the swapchain**, and an FPS limit below four times the refresh rate, get none of this. With a limit of 240 on a 240 Hz screen, lag is 5 to 9 ms, depending on when the frames happen to come.
 4. **Take in input later when the GPU is the limit.** A frame waits up to 15 us for the GPU after looking for input. This matters most with tearing.
+
+**A high FPS limit holds frames back too**, as on Windows. Four frames a refresh are enough to choose the newest from, and the game wakes up between two to hand it over. At 1,000 FPS that takes no more CPU time, as long as it sleeps until the GPU is done and doesn't keep asking. Mouse to screen p50 on virtual monitors in January 2027:
+
+| Refresh rate and limit | Every frame handed over | Held back |
+|---|---:|---:|
+| 60 Hz, 240 FPS | 26.9 ms | 15.7 ms |
+| 60 Hz, 600 FPS | 25.8 ms | 12.2 ms |
+| 144 Hz, 600 FPS | 11.3 ms | 6.7 ms |
+| 240 Hz, 1,000 FPS | 6.9 ms | 4.3 ms |
+| 240 Hz, 2,000 FPS | 6.7 ms | 3.2 ms |
+
+**On a slow graphics card only one uncapped frame is on its way at a time**, as on Windows, because a second would wait behind it and get older. With 3 ms a frame at 240 Hz that took mouse to screen from 13.3 to 10.7 ms at p50 and from 23.5 to 13.7 ms at p99. FPS went from 351 to 345. Windows gets to 5.4 ms by also starting a frame just in time for the refresh, which Linux doesn't do yet. An RTX 3080 never needs any of this, not even at 4K.
 
 **Enhanced VSync now has about the same lag as uncapped play**, for 27 W instead of 210 W on an RTX 3080. The card used to go to sleep between frames, and then took 1 to 3 ms over the next one instead of 0.2. Its clock had little to do with it. Now we give it empty jobs while a frame waits (`awake.blood`). At 360 Hz it never had time to go to sleep. Mouse to screen p50 and power use:
 

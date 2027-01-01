@@ -98,11 +98,16 @@ fn Desk.present(mut d: Desk, c: Canvas, frame: screen.Frame) needs { Stage, std.
 }
 
 fn Desk.rest(mut d: Desk, at: u64) needs { Stage, std.sys.Clock } fails { Problem } {
-    try { d.view.rest(at)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+    try { d.view.rest(mut d.window, at)? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
 }
 
 fn Desk.grab(mut d: Desk) needs { Stage } fails { Problem } {
     try { d.window.grab()? } catch { screen.Broken { what, code } => { fail refused(what, code) } }
+}
+
+/// Whether an FPS limit leaves enough frames to choose the one that the desktop gets each refresh. Four do. With two that made lag worse.
+fn Desk.chooses(d: Desk, look: Look) -> bool needs { Stage } {
+    look.numbers[FPS_LIMIT].to_u64() * d.window.interval() >= 3990000000 && !look.keeps_pace() && (std.os.target() is .Windows || std.os.target() is .Linux && !look.tears())
 }
 
 /// Fill a monitor or not, and time frames to the screen, as the settings say.
@@ -114,8 +119,7 @@ fn Desk.arrange(mut d: Desk, look: Look) needs { Stage } {
     d.window.pace(screen.Pacing { in_time: in_time, tears: look.tears() })
     d.window.watch_lag(look.choices[FPS_METER] == 0)
     let limit = look.numbers[FPS_LIMIT]
-    // On Windows, four frames a refresh are enough to choose the one it gets. With two that made lag worse.
-    let few = limit != 0 && !(std.os.target() is .Windows && limit.to_u64() * d.window.interval() >= 3990000000)
+    let few = limit != 0 && !d.chooses(look)
     d.view.sync(mut d.window, screen.Sync { on: steady && !in_time, tear: look.tears(), apart: in_time || few, idle: in_time || limit != 0, boost: look.choices[GPU_BOOST] == 0 })
 }
 
@@ -696,7 +700,7 @@ fn Game.draw(mut g: Game, run: Run) -> bool needs { Stage, std.sys.Clock, std.sy
     g.picture(run)
     let limit = if g.look.keeps_pace() { 0 } else { g.look.numbers[FPS_LIMIT] }
     let more = !g.look.keeps_pace() && limit == 0 && run.score.elapsed < g.duration
-    if !g.desk.is_empty() { g.desk[0].present(g.canvas, screen.Frame { picture: g.drawn, playing: true, more: more })? }
+    if !g.desk.is_empty() { g.desk[0].present(g.canvas, screen.Frame { picture: g.drawn, playing: true, more: more, choose: run.score.elapsed < g.duration && g.desk[0].chooses(g.look) })? }
     let waited = if g.desk.is_empty() { 0 } else { g.desk[0].view.waited() }
     if g.pace.count(std.sys.Clock.now(), waited) {
         let lag: Option<u64> = if g.desk.is_empty() { .None } else { g.desk[0].window.take_lag() }
