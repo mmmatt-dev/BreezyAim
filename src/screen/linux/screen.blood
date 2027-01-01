@@ -5,6 +5,8 @@ namespace screen.linux
 pub const FRAMES: u64 = 2
 /// How long after plain VSync our own images may have the window's surface.
 const SETTLED: u64 = 250000000
+/// Have only one frame on its way when drawing one takes this many times longer than preparing it. That costs the FPS as little.
+pub const WORTH: u64 = 20
 
 /// Everything that depends on the window's size. Each image and frame pair has its own finished commands, and with our own
 /// images a second set of them for pictures that the room covers.
@@ -72,7 +74,12 @@ pub struct Screen {
     pub late: Option<Late> = .None, pub given: Given = Given {}, pub done: Given = Given {}
     /// The newest finished frame, while it is held back until just before a refresh.
     kept: Option<Late> = .None
+    /// How long the GPU takes over a frame and how long we take to prepare one, on average. When we began this one, and gave the GPU each.
+    work: u64 = 0, prepare: u64 = 0, began: u64 = 0, sent: [u64; 2] = [0; 2]
 }
+
+/// An average that follows `x`.
+pub fn nearer(average: u64, x: u64) -> u64 { average - average / 16 + x / 16 }
 
 fn Gpu.semaphore(g: Gpu) -> Semaphore needs { Vk } fails { screen.Broken } {
     let out: Option<Semaphore> = .None
@@ -282,18 +289,21 @@ pub fn Screen.begin(mut s: Screen, mut on: Window, w: u32, h: u32) -> bool needs
         if s.taken && !s.wait_free()? { return false }
         s.idle()?
         // A frame that is still to be handed over goes first, as its image is about to go.
-        s.land(mut on, false)?
+        s.land(mut on, false, false)?
         s.rebuild(mut on, w, h)?
     }
     let f = s.frame
     if !s.drawn(f, WAIT)? { return false }
     if s.chain.swapchain.raw == 0 {
+        // The GPU is so much slower than the CPU that this frame would only wait behind the last one and get older.
+        if s.work > s.prepare * WORTH { s.land(mut on, true, true)? }
+        s.began = std.sys.Clock.now()
         if !s.ahead.is_empty() && s.ahead[0].waiting() { s.image = s.ahead[0].image().to_u32(); s.held = true; return true }
         try {
             let free = s.share[0].take()?
             if free.is_none() {
                 // The desktop lets go of an old image when it gets a new one.
-                s.land(mut on, false)?
+                s.land(mut on, false, false)?
                 s.share[0].wait()
                 free = s.share[0].take()?
             }
@@ -396,14 +406,19 @@ pub fn Screen.present(mut s: Screen, mut w: Window, verts: [screen.Vertex], back
         return s.show()?
     }
     s.draw(verts, back, eye, frame.picture, frame.more)?
+    let sent = std.sys.Clock.now()
+    s.sent[late.frame] = sent
+    if frame.more { s.prepare = nearer(s.prepare, sent - s.began) }
     s.share[0].drawing(late.image)
+    // Under a high FPS limit there are enough frames to choose from too, though the GPU rests between them.
+    let choose = frame.more || frame.choose
     // While frames tear, the next one waits until this one is shown, so there is nothing to prepare meanwhile.
     let ahead = frame.more && !w.torn
     if ahead { s.nudge() }
-    s.land(mut w, frame.more)?
+    s.land(mut w, choose, frame.more)?
     s.late = .Some(late)
     if ahead { return }
-    s.land(mut w, frame.more)?
+    s.land(mut w, choose, frame.more)?
     s.nudge()
 }
 
@@ -414,14 +429,18 @@ fn Screen.nudge(mut s: Screen) needs { Vk, screen.C, std.Unsafe } {
 }
 
 /// Hand over the last frame if that is still to be done, as soon as the GPU has finished it. Being woken for that takes
-/// longer than a frame often has left, so in a `hurry` watch for it instead, for up to 0.2 ms.
-fn Screen.land(mut s: Screen, mut w: Window, hurry: bool) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+/// longer than a frame often has left, so in a `hurry` watch for it instead, for up to 0.2 ms. With `choose`, `Hold` says whether to
+/// keep it for now.
+fn Screen.land(mut s: Screen, mut w: Window, choose: bool, hurry: bool) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     let .Some(l) = s.late else { return }
     let from = std.sys.Clock.now()
     let patience: u64 = if hurry { 0 } else { WAIT }
+    // Under an FPS limit there is time to sleep, but not past when the one we keep is due. Asking the driver more often than that
+    // took 12% of a core at 1,000 FPS.
+    if choose && !hurry && s.kept.is_some() { patience = if w.hold.time(w.beat) is .Some(at) { std.num.clamp(at.saturating_sub(from), 50000, WAIT) } else { 1000000 } }
     loop {
         // A slow frame must not keep the desktop waiting for the one before.
-        if hurry && s.kept is .Some(k) {
+        if choose && s.kept is .Some(k) {
             let next = w.next_hold(std.sys.Clock.now())
             if next != .Keep { s.give(mut w, k, next == .Ask)? }
         }
@@ -429,8 +448,10 @@ fn Screen.land(mut s: Screen, mut w: Window, hurry: bool) needs { Showing, std.U
         if std.sys.Clock.now() - from > 200000 { patience = if s.kept.is_some() { 50000 } else { WAIT } }
     }
     s.late = .None
+    // It may have waited for the frame before.
+    s.work = nearer(s.work, std.sys.Clock.now() - std.num.max(s.done.at, s.sent[l.frame]))
     s.done.count(l)
-    let next: Next = if hurry { w.next_hold(std.sys.Clock.now()) } else { .Give }
+    let next: Next = if choose { w.next_hold(std.sys.Clock.now()) } else { .Give }
     if next == .Keep {
         s.drop_kept()
         s.kept = .Some(l)
@@ -537,8 +558,14 @@ pub fn Screen.finish(s: Screen) -> u64 needs { Vk, std.sys.Clock } fails { scree
 }
 
 /// Sleep until `at`, when the next frame is due. Until the GPU is done with the last one, that is no waiting.
-pub fn Screen.rest(mut s: Screen, at: u64) needs { Vk, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
+pub fn Screen.rest(mut s: Screen, mut w: Window, at: u64) needs { Showing, std.Unsafe, std.sys.Clock } fails { screen.Broken } {
     let from = std.sys.Clock.now()
+    // The next frame would come too late for the refresh that the one we keep is for.
+    if s.kept is .Some(k) && w.hold.time(w.beat) is .Some(then) && then < at {
+        rest(s.awake, then)?
+        let next = w.next_hold(std.sys.Clock.now())
+        if next != .Keep { s.give(mut w, k, next == .Ask)? }
+    }
     let done = true
     // Being woken from this takes as long as from any sleep.
     if s.chain.swapchain.raw != 0 { done = s.drawn((s.frame + FRAMES - 1) % FRAMES, at.saturating_sub(from + 60000))? }
