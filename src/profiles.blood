@@ -263,7 +263,7 @@ fn profiles_command(home: str, args: std.json.Value) -> str needs { std.sys.Fs }
 const PROFILES_TOP: f64 = 5.0
 const PROFILE_ROWS: f64 = 52.0
 
-/// What the menu shows of them, and the name being typed. `whole` until something is typed, which then takes the place of all of it.
+/// What the menu shows of them, and the name being typed. `whole` while all of it is selected.
 struct ProfilePanel { names: Vec<str> = [], at: u64 = 0, open: bool = false, typed: Option<str> = .None, whole: bool = false, notice: str = "" }
 
 /// None in a run or a replay, which have settings of their own.
@@ -357,11 +357,9 @@ fn Game.panel_event(mut g: Game, mut m: Menu, e: screen.Event, x: f64, y: f64) -
                 else if sym == 0xff0d || sym == 0xff8d { let _ = g.name_profile(mut m) }
                 else {
                     let paste = if ctrl && sym == 'v' { g.paste() } else { "" }
-                    let next = if m.profiles.whole { "" } else { typed.clone() }
-                    edit_name(mut next, sym, text, ctrl, paste)
+                    let next = typed.clone()
                     // Shift and the like change nothing.
-                    if m.profiles.whole && next.is_empty() && sym != 0xff08 && sym != 0xffff { return .None }
-                    m.profiles.whole = false
+                    if !edit_name(mut next, mut m.profiles.whole, sym, text, ctrl, paste) { return .None }
                     m.profiles.typed = .Some(cut(next, PROFILE_NAME))
                 }
                 return .Some(.None)

@@ -152,6 +152,8 @@ struct Shelf {
     update: Option<Update> = .None, looking: bool = false
     home: str = "", groups: Vec<Collection> = [], group: u64 = 0, page: u64 = 0
     query: str = "", searching: bool = false, overlay: Overlay = .List, typed: str = ""
+    /// Ctrl+A selected all of the search or the name.
+    whole: bool = false
     /// Good news, where an error would be, until the player does something else.
     note: str = ""
     /// The ID of the link to the player's own scenario in the dialog, once it has one.
