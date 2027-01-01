@@ -1,4 +1,4 @@
-// A file on its way from one of our pages to another: dropped on the game for the files page to open, or a replay to play in the game. In a
+// Files on their way from one of our pages to another: what was dropped on the game for the files page to open, or a replay to play in the game. In a
 // database of its own, so that it is never part of the library. The replay viewer has a copy of this.
 async function passing(act) {
     const request = indexedDB.open('breezyaim-dropped', 1), done = it => new Promise((yes, no) => { it.onsuccess = () => yes(it.result); it.onerror = () => no(it.error) })

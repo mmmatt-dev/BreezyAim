@@ -277,29 +277,37 @@ try {
     const again = await download(() => click('backup'))
     assert.ok(aim('many', 'restore', again, '--check').parts.filter(p => p.part === 'runs').every(p => p.already_had === all && !p.different))
 
-    // The tar from before still works both ways, and doesn't replace anything either.
-    const tar = await download(() => click('all'))
+    // Runs as files go through the same checks as those in a backup.
+    const scenes = join(root, 'tests/runs/scenarios'), sceneFiles = readdirSync(scenes).map(name => join(scenes, name)), runFile = id => join(root, 'tests/runs', `${id}.breezy`)
+    const add = async (...files) => { await pick('pick', ...files); await idle('the files are added'); return words('said') }
     await empty()
-    await pick('pick', tar)
-    await idle('the tar is added', 60000)
-    assert.match(await words('said'), new RegExp(`Added ${all.toLocaleString('en-US')} runs`))
-    await run(`import('./files.js').then(async f => f.store('/aim/runs/${second}.breezy', await f.read('/aim/runs/${first}.breezy')))`)
-    await pick('pick', tar)
-    await idle('the tar is added again', 60000)
-    assert.match(await words('said'), new RegExp(`You have ${(all - 1).toLocaleString('en-US')} runs of these already\\. Kept your own ${second}\\.breezy`))
+    assert.match(await add(runFile(first)), /Its scenario is missing[\s\S]*Add a run together with its scenario/)
+    const half = readFileSync(runFile(first))
+    mkdirSync(join(temp, 'half'))
+    writeFileSync(join(temp, 'half', `${first}.breezy`), half.subarray(0, half.length >> 1))
+    assert.match(await add(join(temp, 'half', `${first}.breezy`), ...sceneFiles), /Couldn’t add 1 file: .*Damaged/)
+    assert.deepEqual((await paths()).filter(p => p.endsWith('.breezy')), [], 'neither was saved')
+    await run(`import('./files.js').then(f => f.store('/aim/runs/${second}.breezy', Uint8Array.fromBase64('${readFileSync(runFile(runs[2])).toString('base64')}')))`)
+    said = await add(...runs.map(runFile), ...sceneFiles)
+    assert.match(said, new RegExp(`Added ${runs.length - 1} runs\\. 1 runs differ from yours`))
+    assert.equal((await kept())[`runs/${first}.breezy`], half.toString('base64'))
+    assert.equal(await run(`document.querySelectorAll('#runs tbody tr').length`), runs.length)
 
     // What is dropped on the game opens here.
     await empty()
-    const drop = async (name, bytes) => {
+    const drop = async (...files) => {
         await send('Page.navigate', { url: `${website.address}/play/` })
         await until('the game opens', `document.title === 'BreezyAim'`)
-        await run(`(() => { const dataTransfer = new DataTransfer(); dataTransfer.items.add(new File([Uint8Array.fromBase64('${bytes.toString('base64')}')], '${name}')); dispatchEvent(new DragEvent('drop', { dataTransfer, cancelable: true })) })()`)
+        await run(`(() => { const dataTransfer = new DataTransfer(); for (const [name, bytes] of ${JSON.stringify(files.map(([name, bytes]) => [name, bytes.toString('base64')]))}) dataTransfer.items.add(new File([Uint8Array.fromBase64(bytes)], name)); dispatchEvent(new DragEvent('drop', { dataTransfer, cancelable: true })) })()`)
     }
-    await drop('dropped.breezybackup', raw)
+    await drop(['dropped.breezybackup', raw])
     await until('its preview opens', `location.pathname.endsWith('files.html') && document.getElementById('preview')?.hidden === false`)
     assert.match(await words('from'), /^dropped\.breezybackup/)
     await restore()
-    await drop('dropped.breezy', readFileSync(replay))
+    await empty()
+    await drop(...[runFile(first), ...sceneFiles].map(path => [path.split('/').pop(), readFileSync(path)]))
+    await until('the dropped run is added', `location.pathname.endsWith('files.html') && /^Added 1 run\\./.test(document.getElementById('said')?.innerText)`)
+    await drop(['dropped.breezy', readFileSync(replay)])
     await until('the dropped replay opens', `location.pathname.endsWith('files.html') && !!${about}`)
     // Somebody who takes part with all their runs gets a backup back. None of what comes out of it may go up by itself, and the login stays.
     await empty()
@@ -317,17 +325,13 @@ try {
     await open()
     await put('online/1.header', 'X-BreezyAim-Session: 1')
     await put('online/1.account', '{"login":"1","on":true,"chosen":1,"since":""}')
-    const scenes = join(root, 'tests/runs/scenarios'), loose = [...runs.map(r => join(root, 'tests/runs', `${r}.breezy`)), ...readdirSync(scenes).map(name => join(scenes, name))]
-    await pick('pick', ...loose)
-    await idle('the runs are added')
-    assert.match(await words('said'), new RegExp(`Added ${runs.length} runs\\. They aren’t uploaded by themselves`))
+    const loose = [...runs.map(runFile), ...sceneFiles]
+    assert.match(await add(...loose), new RegExp(`Added ${runs.length} runs\\. Restored runs aren't uploaded`))
     const added = await online('account'), { since, ...rest } = JSON.parse(added)
-    assert.deepEqual(rest, { login: '1', on: true, chosen: 1 })
+    assert.deepEqual(rest, { login: '1', on: true, chosen: 1, leaving: false })
     assert.match(since, /^\d{8}T\d{12}Z$/)
     assert.ok(since > runs.at(-1).slice(0, 22), since)
-    await pick('pick', ...loose)
-    await idle('the runs are looked at again')
-    assert.doesNotMatch(await words('said'), /uploaded/)
+    assert.match(await add(...loose), new RegExp(`^You have ${runs.length} runs of these already\\.$`))
     assert.equal(await online('account'), added)
     assert.deepEqual(errors, [])
     assert.ok(existsSync(whole))

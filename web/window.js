@@ -211,17 +211,17 @@ export function open(canvas, { memory, bytes, text, keep, add, lost, shaders }) 
     })
     addEventListener('blur', () => { down.clear(); blur() })
 
-    // Files dropped on the page. Pictures go to the setting they land on, and the game starts again to take in a scenario, a group or a run.
-    // Backups and shared replays open on the files page.
+    // Files dropped on the page. Pictures go to the setting they land on, and the game starts again to take in a scenario or a group.
+    // Runs, backups and shared replays open on the files page.
 
     addEventListener('dragover', e => e.preventDefault())
     addEventListener('drop', async e => {
         e.preventDefault()
         const file = e.dataTransfer?.files[0], x = e.clientX * density, y = e.clientY * density
         if (!file) return
-        if (/\.(sce|json|breezy|breezybackup|tar)$/i.test(file.name)) {
-            const { runs, scenarios, groups } = await add(e.dataTransfer.files)
-            if (runs || scenarios || groups) location.reload()
+        if (/\.(sce|json|breezy|breezybackup)$/i.test(file.name)) {
+            const { scenarios, groups } = await add(e.dataTransfer.files)
+            if (scenarios || groups) location.reload()
             return
         }
         if (file.size > 32e6) return

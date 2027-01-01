@@ -48,9 +48,6 @@ export function about(bytes) {
     } catch { return null }
 }
 
-/** Whether two files have the same bytes. */
-const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
-
 export const sceneOf = id => `${RUNS}scenarios/${id}.json`
 
 /** What the scenario of a run is called. */
@@ -58,99 +55,27 @@ export async function titled(meta) {
     try { return JSON.parse(text(await read(sceneOf(meta.scene)))).base.name } catch { return 'Missing scenario' }
 }
 
-/** One file of a tar, padded to its blocks of 512 bytes. */
-export function packed(name, bytes, seconds) {
-    const head = new Uint8Array(512), put = (at, text) => head.set(new TextEncoder().encode(text), at)
-    put(0, name)
-    put(100, '0000644\0'); put(108, '0000000\0'); put(116, '0000000\0')
-    put(124, `${bytes.length.toString(8).padStart(11, '0')}\0`)
-    put(136, `${seconds.toString(8).padStart(11, '0')}\0`)
-    put(148, '        0')
-    put(257, 'ustar\x0000')
-    put(148, `${head.reduce((a, b) => a + b).toString(8).padStart(6, '0')}\0 `)
-    return [head, bytes, new Uint8Array(-bytes.length & 511)]
-}
-
-/** The files in a tar, one at a time, so that a large one is never in memory as a whole. */
-async function* unpacked(tar) {
-    const whole = reader(tar)
-    for (let at = 0; at + 512 <= tar.size;) {
-        const head = (await whole(at, 512)).slice(), word = (from, to) => text(head.subarray(from, to)).split('\0')[0], size = parseInt(word(124, 136), 8)
-        if (!head[0] || !(size >= 0) || at + 512 + size > tar.size) return
-        const from = at + 512
-        // Folders and other things have no '0' here. Older tars leave it out for files.
-        if (head[156] === 48 || head[156] === 0) yield { name: word(0, 100), size, bytes: async () => (await whole(from, size)).slice() }
-        at = from + Math.ceil(size / 512) * 512
-    }
-}
-
-async function* loose(list) {
-    for (const file of list) {
-        if (/\.tar$/i.test(file.name)) yield* unpacked(file)
-        else yield { name: file.name, size: file.size, file, bytes: async () => new Uint8Array(await file.arrayBuffer()) }
-    }
-}
-
-/** Larger files than any of these are something else, and stay unread. */
+/** A larger run is something else, and stays unread. */
 const MOST = 64 << 20
 
-const LOGIN = /^\/aim\/online\/.*\.account$/
-
-/** Runs from outside were never meant for the leaderboards, so if `run` could go up, only runs from now on count: `hold_uploads` in
- *  `src/restore.blood`. Returns the time in a run's ID that anything older is held back from, and whether that changed something. */
-async function holdUploads(run) {
-    const at = run.slice(0, 22), now = `${new Date().toISOString().replace(/[-:.Z]/g, '')}000Z`
-    // From a computer whose clock was ahead.
-    const since = at >= now ? `${at}+` : now
-    let held = false
-    for (const path of (await list()).filter(p => LOGIN.test(p))) {
-        let choice
-        try { choice = JSON.parse(text(await read(path))) } catch { continue }
-        if (!choice?.login || choice.since && at < choice.since) continue
-        await store(path, new TextEncoder().encode(JSON.stringify({ ...choice, since })))
-        held = true
-    }
-    return { since, held }
-}
-
-/** Take runs and scenarios from outside, also out of a tar. The game imports scenarios and groups when it starts. A run needs the scenario it was
- *  played on, from `runs/scenarios`, and `alone` lists those without. What is here already stays: `had` counts runs that are the same, and
- *  `differ` lists other ones with the same name. `held` says that personal bests among them won't be uploaded by themselves. `later` has backups and shared replays, which `web/shelf.js` opens. */
+/** Sort out files from outside. The game imports scenarios and groups when it starts. The rest is for `web/shelf.js`: `runs` has private runs and
+ *  the scenarios they were played on, and `later` has backups and shared replays. */
 export async function add(list) {
-    const said = { runs: 0, had: 0, scenarios: 0, groups: 0, alone: [], differ: [], refused: [], later: [], held: false }
-    let since = ''
-    list = [...list]
-    // The scenarios first, wherever they are, because the runs need them.
-    for await (const { name: path, size, bytes, file } of loose(list)) {
-        const name = path.split('/').pop()
-        if (SCENE.test(name) && size <= MOST) { const id = sceneOf(name.slice(0, 20)); if (!await read(id)) await store(id, await bytes()) }
-        else if (/\.json$/i.test(name) && size <= 8 << 20) { await store(`/aim/inbox/${name}`, await bytes()); said.scenarios++ }
-        else if (file && /\.(breezybackup|zip)$/i.test(name)) said.later.push(file)
+    const said = { scenarios: 0, groups: 0, runs: [], later: [], refused: [] }
+    for (const file of list) {
+        const { name, size } = file
+        if (SCENE.test(name)) said.runs.push(file)
+        else if (/\.json$/i.test(name) && size <= 8 << 20) { await store(`/aim/inbox/${name}`, new Uint8Array(await file.arrayBuffer())); said.scenarios++ }
+        else if (/\.(breezybackup|zip)$/i.test(name)) said.later.push(file)
         else if (/\.breezy$/i.test(name) && size <= (NAME.test(name) ? MOST : 8 << 20)) {
-            // A group is JSON, and a shared replay starts with BZY.
-            const raw = await bytes()
-            if (privateRun(raw) && NAME.test(name)) continue
-            if (text(raw.subarray(0, 3)) === 'BZY') said.later.push(file ?? new File([raw], name))
+            // A group is JSON, and a replay starts with BZY.
+            const raw = new Uint8Array(await file.arrayBuffer())
+            if (privateRun(raw) && NAME.test(name)) said.runs.push(file)
+            else if (text(raw.subarray(0, 3)) === 'BZY') said.later.push(file)
             else if (size <= 2 << 20 && /^\s*\{/.test(text(raw.subarray(0, 64)))) { await store(`/aim/inbox/${name}`, raw); said.groups++ }
             else said.refused.push(name)
         }
         else said.refused.push(name)
-    }
-    for await (const { name: path, size, bytes } of loose(list)) {
-        const name = path.split('/').pop()
-        if (!NAME.test(name) || size > MOST) continue
-        const raw = await bytes()
-        if (!privateRun(raw)) continue
-        const about_ = about(raw), mine = about_ && await read(RUNS + name)
-        if (!about_) said.refused.push(name)
-        else if (mine) { if (same(mine, raw)) said.had++; else said.differ.push(name) }
-        else if (about_.scene && !await read(sceneOf(about_.scene))) said.alone.push(name)
-        else {
-            // Before the run can be found by something that uploads personal bests.
-            if (name.slice(0, 22) >= since) { const now = await holdUploads(name); since = now.since; said.held ||= now.held }
-            await store(RUNS + name, raw)
-            said.runs++
-        }
     }
     return said
 }

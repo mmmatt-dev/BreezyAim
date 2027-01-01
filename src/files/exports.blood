@@ -4,7 +4,7 @@
 namespace aim.files
 
 /// Do one thing with what the browser has kept, and end with `Browser.answer`: JSON, with an `error` if it didn't work. `web/shelf.js` has
-/// the same numbers for `what`. `name` is a run to share, or the file with the backup. `display` also takes its display settings.
+/// the same numbers for `what`. `name` is a run to share, the file with the backup, or the files with runs to add. `display` also takes its display settings.
 @export("aim_files_do") pub fn act(what: u32, name: [u8], display: u32) {
     provide { std.Unsafe } {
         provide { aim.Browser, std.sys.MemFs, std.tasks.PoolTasks, aim.PageClock, aim.PageEnv, aim.PageStdio } {
@@ -19,7 +19,8 @@ namespace aim.files
                         2 => aim.web_share(named)?
                         3 => aim.web_restore(named, display != 0, .Look)?
                         4 => aim.web_restore(named, display != 0, .Keep)?
-                        _ => aim.web_restore(named, display != 0, .Replace)?
+                        5 => aim.web_restore(named, display != 0, .Replace)?
+                        _ => aim.web_add(named)?
                     }
                 }
             } catch {

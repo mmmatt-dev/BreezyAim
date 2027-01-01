@@ -47,17 +47,16 @@
     <h2>Runs</h2>
     <div class="row">
         <button id="add">Add files</button>
-        <button id="all" disabled>Download all runs</button>
-        <input id="pick" type="file" multiple accept=".json,.breezy,.tar,.breezybackup" hidden>
+        <input id="pick" type="file" multiple accept=".json,.breezy,.breezybackup" hidden>
     </div>
     <p id="said" class="quiet" role="status"></p>
-    <p class="quiet">Add scenarios (.json), groups (.breezy) or a run archive (.tar). Open a shared replay (.breezy) to watch it without adding it to your history.</p>
+    <p class="quiet">Add scenarios (.json) or groups (.breezy). Open a shared replay (.breezy) to watch it without adding it to your history.</p>
     <div class="scroll"><table id="runs" hidden>
         <thead><tr><th>Played</th><th>Scenario</th><th>Score</th><th><span hidden>What to do with it</span></th></tr></thead>
         <tbody></tbody>
     </table></div>
     <p><button id="more" class="plain" hidden>Show more</button></p>
-    <p class="quiet"><strong>Share replay</strong> saves a <code>.breezy</code> copy without your private settings. To let an agent look at your runs, restore a backup in the desktop game, or download them all and unpack them into its <code>runs</code> folder.</p>
+    <p class="quiet"><strong>Share replay</strong> saves a <code>.breezy</code> copy without your private settings. To let an agent look at your runs, restore a backup in the desktop game.</p>
 </main>
 <dialog id="watch" aria-label="Replay"><form method="dialog"><button>Close</button> <button id="practise" type="button">Play this scenario</button> <label title="The target makes the same moves as in this replay"><input id="same" type="checkbox"> Same seed</label></form></dialog>
 <script type="module" src="shelf.js"></script>
