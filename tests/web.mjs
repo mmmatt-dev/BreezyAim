@@ -424,21 +424,6 @@ try {
     await click(...card(58, 289))
     await until('the files page opens', `location.pathname.endsWith('/files.html') && document.querySelectorAll('#runs tbody tr').length >= 1`)
     await shoot('files')
-    await run(`HTMLAnchorElement.prototype.click = function () { window.took = fetch(this.href).then(r => r.arrayBuffer()) }; document.getElementById('all').click()`)
-    await until('the runs are packed', `!!window.took`)
-    writeFileSync(join(temp, 'runs.tar'), Buffer.from(await run(`took.then(b => btoa(Array.from(new Uint8Array(b), c => String.fromCharCode(c)).join('')))`), 'base64'))
-    execFileSync('tar', ['-xf', join(temp, 'runs.tar'), '-C', temp])
-    assert.deepEqual(readFileSync(join(temp, name)), Buffer.from(text, 'base64'))
-    assert.equal(readFileSync(join(temp, 'scenarios', `${about.scene}.json`), 'utf8'), scene)
-    // What came out goes back in, but a run without its scenario does not.
-    const tar = readFileSync(join(temp, 'runs.tar')).toString('base64')
-    const again = await run(`(async () => {
-        const files = await import('./files.js'), take = (name, text) => files.add([new File([Uint8Array.from(atob(text), c => c.charCodeAt(0))], name)])
-        for (const path of await files.list()) if (path.startsWith(files.RUNS)) await files.erase(path)
-        return [await take('${name}', '${text}'), await take('runs.tar', '${tar}'), await files.list()]
-    })()`)
-    assert.deepEqual(again[0].alone, [name])
-    assert.ok(again[1].runs >= 1 && !again[1].refused.length && again[2].includes(`/aim/runs/${name}`), JSON.stringify(again))
     // What got used went out between runs, without cookies.
     if (!process.env.SITE) {
         const reports = website.posts.filter(([path]) => path === '/api/usage').map(([, body, headers]) => { assert.ok(!headers.cookie && !headers.authorization); return JSON.parse(body) })

@@ -71,7 +71,7 @@ struct ZipIn { path: str, len: u64, items: Map<str, ZipItem> = Map.new() }
 priv fn broken_zip() -> Problem { Problem { message: "This backup is damaged or incomplete" } }
 
 /// Exactly `len` bytes from `at`.
-priv fn part_of_file(path: str, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+fn part_of_file(path: str, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)

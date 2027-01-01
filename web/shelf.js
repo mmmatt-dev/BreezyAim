@@ -22,7 +22,7 @@ const link = (textContent, act) => Object.assign(document.createElement('a'), { 
 // The game's own code for backups and replays.
 
 /** What `aim_files_do` can do, as `src/files/exports.blood` numbers them. */
-const DO = { backUp: 0, backUpSmall: 1, share: 2, look: 3, keep: 4, replace: 5 }
+const DO = { backUp: 0, backUpSmall: 1, share: 2, look: 3, keep: 4, replace: 5, add: 6 }
 let compiled
 const compile = () => compiled ??= load('files').catch(e => { compiled = undefined; throw e instanceof TooOld ? new Error('This needs a newer browser. Update yours, or use a current Chrome, Edge or Firefox') : new Error('Could not load this part of the page. Check your connection', { cause: e }) })
 
@@ -218,29 +218,10 @@ const receive = file => during('Opening the replay…', async () => {
     await watch(await bytesOf(file), file.name)
 }, by('said'))
 
-/** What `files.add` left for this page: a backup, or a shared replay. */
+/** A backup or a shared replay. */
 const open = file => /\.breezy$/i.test(file.name) ? receive(file) : look(file)
 
 // The runs.
-
-/** Runs with the scenarios they were played on, as `runs` has them on a desktop. */
-async function pack(name, paths, far = () => {}) {
-    const tar = files.collector(), now = Math.floor(Date.now() / 1000), scenes = new Set()
-    const put = async path => {
-        const bytes = await files.read(path)
-        if (bytes) for (const part of files.packed(path.slice(RUNS.length), bytes, now)) tar.add(part)
-        return bytes
-    }
-    let n = 0
-    for (const path of paths) {
-        const bytes = await put(path), scene = bytes && files.about(bytes)?.scene
-        if (scene) scenes.add(files.sceneOf(scene))
-        far(++n / paths.length)
-    }
-    for (const path of scenes) await put(path)
-    tar.add(new Uint8Array(1024))
-    save(name, await tar.done())
-}
 
 const PAGE = 100
 let shown = PAGE
@@ -249,7 +230,6 @@ const runsIn = all => all.filter(p => p.startsWith(RUNS) && /\.breezy$/.test(p))
 
 async function show() {
     const all = await files.list(), names = runsIn(all), rows = []
-    by('all').disabled = !names.length
     by('runs').hidden = !names.length
     by('more').hidden = names.length <= shown
     by('more').textContent = `Show more of ${count(names.length, 'run')}`
@@ -264,7 +244,6 @@ async function show() {
         row.lastChild.append(
             link('Watch', () => during('Opening the replay…', async () => { const { name, blob } = await shared(id); await watch(await bytesOf(blob), name) }, by('said'))),
             link('Share replay', () => during('Saving the replay…', async () => { const { name, blob } = await shared(id); save(name, blob); by('said').textContent = `Downloaded ${name}. Anyone can watch it on the replay page or in the game.` }, by('said'))),
-            link('Download', () => during('Packing the run…', () => pack(`${id}.tar`, [path]), by('said'))),
         )
         rows.push(row)
     }
@@ -297,22 +276,27 @@ function showCopies(all) {
     }))
 }
 
-by('all').onclick = () => during('Packing your runs…', async far => pack('breezyaim-runs.tar', runsIn(await files.list()), far), by('said'))
-
 async function add(list) {
     if (busy) return
     let later = []
     list = [...list]
-    await during('Adding files…', async () => {
-        const said = [], { runs, had, scenarios, groups, alone, differ, refused, held, ...more } = await files.add(list)
+    await during('Adding files…', async far => {
+        const said = [], { runs, scenarios, groups, refused, ...more } = await files.add(list)
         later = more.later
-        if (runs) said.push(`Added ${count(runs, 'run')}.`)
-        if (held) said.push('They aren’t uploaded by themselves. To put your saved bests on the leaderboards, use Add saved bests on the Account page.')
-        if (had) said.push(`You have ${count(had, 'run')} of these already.`)
+        if (runs.length) {
+            const outside = new Map(runs.map(file => [OUTSIDE + file.name, { blob: file }]))
+            let read = 0
+            const heard = () => far(++read / outside.size)
+            const { parts, notes, skipped, skipped_count } = await files.alone(() => ask(DO.add, { name: [...outside.keys()].map(last).join('\n'), outside, heard }))
+            const added = parts.reduce((n, p) => n + p.added, 0), had = parts.reduce((n, p) => n + p.already_had, 0)
+            if (added) said.push(`Added ${count(added, 'run')}.`)
+            if (had) said.push(`You have ${count(had, 'run')} of these already.`)
+            said.push(...notes)
+            if (skipped_count) said.push(`Couldn’t add ${count(skipped_count, 'file')}: ${skipped.slice(0, 3).join('; ')}.`)
+            if (skipped.some(why => /scenario is missing/.test(why))) said.push('Add a run together with its scenario file from runs/scenarios.')
+        }
         if (scenarios) said.push(`${count(scenarios, 'scenario')} will be in the list when you press Play, if the game can play ${scenarios > 1 ? 'them' : 'it'}.`)
         if (groups) said.push(`Press Play to add the group${groups > 1 ? 's' : ''}.`)
-        if (differ.length) said.push(`Kept your own ${differ.join(', ')}, which ${differ.length > 1 ? 'differ' : 'differs'}.`)
-        if (alone.length) said.push(`Add ${alone.join(', ')} together with the scenario file from runs/scenarios.`)
         if (refused.length) said.push(`Couldn't use ${refused.join(', ')}.`)
         if (later.length > 1) said.push(`Only opened ${later[0].name}. Open the others one at a time.`)
         by('said').textContent = said.join(' ')
@@ -330,7 +314,11 @@ await show()
 if (location.hash === '#dropped') {
     // From the game, which can't open these itself.
     history.replaceState(null, '', location.pathname)
-    const file = await files.passed().catch(console.warn)
-    if (!file) by('did').textContent = 'That file could not be passed on from the game. Drop it here instead.'
-    else { await open(file); if (/\.breezy$/i.test(file.name)) await files.forget().catch(console.warn) }
+    const dropped = await files.passed().catch(console.warn)
+    if (!dropped) by('did').textContent = 'That file could not be passed on from the game. Drop it here instead.'
+    else {
+        await add(dropped)
+        // The preview of a backup comes back after a reload.
+        if (by('preview').hidden) await files.forget().catch(console.warn)
+    }
 } else files.forget().catch(console.warn)

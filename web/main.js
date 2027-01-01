@@ -59,11 +59,11 @@ function login(what, gone) {
     }).finally(() => channel.close())
 }
 
-/** Take what was dropped on the game. The files page opens backups and shared replays. */
+/** Take what was dropped on the game. The files page adds runs, and opens backups and shared replays. */
 async function add(list) {
-    const said = await files.add(list)
-    if (!said.later.length) return said
-    await files.pass(said.later[0]).catch(console.warn)
+    const said = await files.add(list), rest = [...said.runs, ...said.later]
+    if (!rest.length) return said
+    await files.pass(rest).catch(console.warn)
     location.href = 'files.html#dropped'
     return {}
 }

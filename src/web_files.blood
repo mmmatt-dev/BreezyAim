@@ -43,6 +43,13 @@ fn web_restore(path: str, display: bool, how: Taking) -> str needs { std.tasks.T
     std.json.encode(out)
 }
 
+/// Add runs that the player picked as files. `names` has one on each line.
+fn web_add(names: str) -> str needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let r = add_runs(WEB_HOME, OUTSIDE, names.split("\n"))?
+    let _ = Runs.open(WEB_HOME)?
+    std.json.encode(r)
+}
+
 @derive(std.Json) struct WebShared { path: str }
 
 /// Write one saved run to a file for others.
