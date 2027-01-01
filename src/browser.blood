@@ -231,6 +231,14 @@ fn Canvas.fit_note(mut c: Canvas, x: f64, y: f64, w: f64, text: str, rgb: u32) {
     c.glyphs(x, y + (NOTE - size) * 4.0, BODY, text, size, ink(rgb, GLYPH))
 }
 
+/// A name or a search while it is typed, in a box of colour `back`. `whole` shows that all of it is selected.
+fn Canvas.typing(mut c: Canvas, x: f64, y: f64, w: f64, text: str, whole: bool, back: u32) {
+    let shown = "${text}_"
+    let size = std.f64.min(NOTE, w / std.f64.max(1.0, width(BODY, shown, 1.0)))
+    if whole { c.fill(x - 1.0, y - 2.0, width(BODY, text, size) + 1.0, 10.0, mix(back, c.t.main, 50)) }
+    c.fit_note(x, y, w, shown, WHITE)
+}
+
 fn Canvas.chip(mut c: Canvas, b: Button, title: str, hot: Act, active: bool) {
     c.box(b.x, b.y, b.w, b.h, 4.0, if active { c.t.main } else if hot == b.act { c.t.button } else { c.t.tile })
     let w = std.f64.min(width(BODY, title, NOTE), b.w - 6.0)
@@ -314,7 +322,8 @@ fn Canvas.library_list(mut c: Canvas, s: Shelf, entries: Vec<Entry>, at: u64, vi
     c.loud(8.0, 40.0, "Scenarios", t.main)
     c.note_to(179.0, 41.0, "${visible.len()} total", t.muted)
     c.box(7.0, 53.0, 174.0, 17.0, 4.0, if s.searching || hot == .Search { t.button } else { t.well })
-    c.fit_note(12.0, 58.5, 164.0, if s.searching { "${s.query}_" } else if s.query.is_empty() { "Search scenarios" } else { s.query.clone() }, if s.searching { WHITE } else { t.muted })
+    if s.searching { c.typing(12.0, 58.5, 164.0, s.query, s.whole, t.button) }
+    else { c.fit_note(12.0, 58.5, 164.0, if s.query.is_empty() { "Search scenarios" } else { s.query.clone() }, t.muted) }
     c.note_to(177.0, 94.0, "Best", t.muted)
     if visible.is_empty() { c.note_in(94.0, 143.0, "No matching scenarios", t.muted) }
     for b in buttons {
@@ -501,7 +510,7 @@ fn Canvas.group_dialog(mut c: Canvas, s: Shelf, e: Entry, buttons: Vec<Button>, 
         c.fit_note(155.0, 84.0, 263.0, if s.overlay == .Save { "Adjusted from ${e.name}" } else { "Starts with ${e.name}" }, t.muted)
         c.note(155.0, 116.0, "Name", t.second)
         c.box(155.0, 130.0, 265.0, 28.0, 5.0, t.well)
-        c.fit_note(162.0, 141.0, 250.0, "${s.typed}_", WHITE)
+        c.typing(162.0, 141.0, 250.0, s.typed, s.whole, t.well)
         c.note(155.0, 172.0, if s.overlay == .Save { "Separate scores. The original stays as it was." } else { "Play any member as often as you like." }, WHITE)
     }
     c.fit_note(155.0, 242.0, 264.0, ascii(error), ALARM)
@@ -551,11 +560,17 @@ priv fn nearby(visible: Vec<u64>, at: u64, down: bool, page: bool) -> Act {
     .Pick { n: visible[((i / step + (if down { 1 } else { count - 1 })) % count) * step] }
 }
 
-fn edit_name(mut name: str, sym: u32, text: u8, ctrl: bool, paste: str) {
-    if sym == 0xff08 && !name.is_empty() { name = name[..name.len() - 1].clone() }
-    else if ctrl && sym == 'a' { name = "" }
-    else if ctrl && sym == 'v' { name.push(cut(ascii(paste), 32 - name.len())) }
-    else if !ctrl && text >= 32 && text < 127 && name.len() < 32 { std.text.push_byte(mut name, text) }
+/// One key for a name or a search. While `whole` is on all of it is selected, so what comes next takes its place. False if nothing changed.
+fn edit_name(mut name: str, mut whole: bool, sym: u32, text: u8, ctrl: bool, paste: str) -> bool {
+    if ctrl && sym == 'a' { whole = !name.is_empty(); return true }
+    let erase = sym == 0xff08 || (whole && sym == 0xffff)
+    let more = ""
+    if ctrl && sym == 'v' { more = ascii(paste) } else if !erase && !ctrl && text >= 32 && text < 127 { std.text.push_byte(mut more, text) }
+    if !erase && more.is_empty() { return false }
+    if whole { name = "" } else if erase && !name.is_empty() { name = name[..name.len() - 1].clone() }
+    whole = false
+    name.push(cut(more, 32 - std.num.min(32, name.len())))
+    true
 }
 
 /// Where the group that `old` has at `n` is in `groups`. Both count from 1, and 0 is none.
@@ -738,13 +753,13 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                             g.shelf.searching = false
                             if sym == 0xff1b { g.shelf.query = "" }
                         } else {
-                            edit_name(mut g.shelf.query, sym, text, ctrl, paste)
+                            let _ = edit_name(mut g.shelf.query, mut g.shelf.whole, sym, text, ctrl, paste)
                             let matches = g.shelf.visible(entries)
                             if !matches.is_empty() { at = matches[0] }
                         }
                     } else if sym == 0xff1b { act = .Back }
                     else if sym == 0xff0d || sym == 0xff8d { act = .Confirm }
-                    else { edit_name(mut g.shelf.typed, sym, text, ctrl, paste); said = "" }
+                    else { let _ = edit_name(mut g.shelf.typed, mut g.shelf.whole, sym, text, ctrl, paste); said = "" }
                     break
                 }
                 if g.shelf.overlay != .List {
@@ -818,7 +833,7 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                     let count = (g.shelf.groups.len() + GROUP_PAGE - 1) / GROUP_PAGE
                     g.shelf.page = (g.shelf.page + (if up { 1 } else { count - 1 })) % count
                 }
-                .NewGroup => { g.shelf.overlay = .Create; g.shelf.typed = "" }
+                .NewGroup => { g.shelf.overlay = .Create; g.shelf.typed = ""; g.shelf.whole = false }
                 .ShareGroup { n } => { g.shelf.overlay = .Share { n: n }; return .Send { at: at, act: act } }
                 .CopyLink | .StopLink | .SaveFile => { return .Send { at: at, act: act } }
                 .RemoveGroup { n } => { g.shelf.overlay = .Delete { n: n } }
@@ -854,8 +869,8 @@ fn Game.browse_with(mut g: Game, mut entries: Vec<Entry>, selected: u64, error: 
                 let matches = g.shelf.visible(entries)
                 if !matches.contains(at) && !matches.is_empty() { at = matches[0] }
             }
-            .Search => { g.use("search"); g.shelf.searching = true }
-            .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = "" }
+            .Search => { g.use("search"); g.shelf.searching = true; g.shelf.whole = false }
+            .SaveAs => { g.shelf.overlay = .Save; g.shelf.typed = ""; g.shelf.whole = false }
             // One of ours is a link at once. The player's own has more to say, so the dialog opens with its link copied.
             .ShareScenario => {
                 if !entries[at].base.ours() { g.shelf.overlay = .ShareScenario; g.shelf.link = "" }
@@ -925,4 +940,16 @@ fn Entry.adjust_wall(mut e: Entry, act: Act) {
         _ => {}
     }
     e.wall = .Some(w)
+}
+
+test "selected names are replaced, erased or left alone" {
+    let name = "Flicks"
+    let whole = false
+    assert edit_name(mut name, mut whole, 'a', 0, true, "") && whole && name == "Flicks"
+    // Shift, and a paste of nothing.
+    assert !edit_name(mut name, mut whole, 0xffe1, 0, false, "") && !edit_name(mut name, mut whole, 'v', 0, true, "") && whole && name == "Flicks"
+    assert edit_name(mut name, mut whole, 'v', 0, true, "Tracking") && !whole && name == "Tracking"
+    assert edit_name(mut name, mut whole, 0xff08, 0, false, "") && name == "Trackin"
+    assert edit_name(mut name, mut whole, 'a', 0, true, "") && edit_name(mut name, mut whole, 0xff08, 0, false, "") && name.is_empty() && !whole
+    assert edit_name(mut name, mut whole, 'a', 0, true, "") && !whole
 }

@@ -1043,6 +1043,21 @@ test "clicking a tag lists the scenarios that have it, and again lists them all"
                 assert g.browse(mut list, at, "")? is .Play { at: same } && same == at
                 assert g.shelf.query == want
             }
+            // Ctrl+A selects the search, and the next key takes its place.
+            for erase in [0xff08u32, 0xffff] {
+                let select = screen.Event.Key { sym: 'a', text: 0, ctrl: true, shift: false, repeat: false, at: 0 }
+                g.shelf = Shelf { home: g.shelf.home.clone(), query: "Widesnap", searching: true }
+                g.typed.push(select)
+                type_in(mut g, "Mid")
+                keys(mut g, [RETURN, RETURN])
+                let _ = g.browse(mut list, at, "")?
+                assert g.shelf.query == "Mid"
+                g.shelf.searching = true
+                g.typed.push(select)
+                keys(mut g, [erase, RETURN, RETURN])
+                let _ = g.browse(mut list, at, "")?
+                assert g.shelf.query.is_empty()
+            }
         }
     } }
 }
@@ -1759,6 +1774,12 @@ test "the GPU draws every screen" {
             g.shelf.typed = "Control Lite"
             g.draw_browser(list, 0, .None, Editor {}, "")?
             g.keep(mut booth, folder, "browser-save")?
+            g.shelf.whole = true
+            g.draw_browser(list, 0, .None, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-save-selected")?
+            g.shelf = Shelf { query: "glide", searching: true, whole: true }
+            g.draw_browser(list, 0, .None, Editor {}, "")?
+            g.keep(mut booth, folder, "browser-search-selected")?
             g.shelf = Shelf {}
             for i in 1..SKINS.len() {
                 g.look.choices[ACCENT] = i.to_u32()
